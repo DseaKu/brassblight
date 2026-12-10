@@ -1,77 +1,110 @@
-# Next step: Add 3 enemies, a basic attack, simple enemy AI, and a win/loss outcome
+# Next step: Hit chance with cover and flanking, plus visible opening events and reasons for rejected actions
 
 ## Why
-- **No enemies exist.** In `game/core/src/game.rs`, `Game::new` creates only the three squad units, and `Action` has only `Move` and `EndTurn`. All three logs agree: the only successful actions in `runs/cycle-0001/sessions/p{1,2,3}/log.jsonl` are `move` and `end_turn`. p3 tried `attack` and got `unknown action` (log line 10). This means MVP 1 ("3 units against 3 enemies … basic actions") cannot be tested yet. All three reports rate the build "Boring" for this reason.
-- **Leftover AP display (a confusing UI bug, reported by all 3 players and confirmed in code).** `begin_turn` refills AP only for the unit whose turn starts. Units that are not active keep showing last turn's leftover AP. p1 saw Brask and Cog at 2/3 while Ada was active and thought it was a reset bug. Ending a turn also never says that unused AP is lost.
-- **Unclear move text (all 3 reports).** The move description says "Move one hex to (1, -2)", but the argument is an absolute target hex. p1 had to work this out by trial.
-- **Claims that were not confirmed and need no fix:**
-  - p3 said the round 1 log is "missing". This is expected: `log` returns the last n events, and p3 asked for n=10.
-  - The reported action counts are too high. p1 claims about 17 moves, but its log has 8 successful moves. p2 claims about 14, but its log has 5.
-  - Reports say the turn order "never changes". That is correct for the current rules: speed is fixed and nobody dies.
-- **Metrics note.** `action_kinds` also counts rejected inputs. p3's `attack: 1` and p2's `fly: 1` were both rejected. Read it with this in mind. This step does not change the harness.
-- **No crashes or rule errors.** Rock, occupied hexes and off-map hexes were all rejected correctly in the logs, for example p2 `move 1 -2` (rock) and `move 1 0` (occupied).
+- **The "skipped" round-1 turn of Blightling a is not a game bug, but the player never sees that turn.** All 4 reports say Blightling a "skipped its round-1 turn silently". The logs disagree. The `start` entry (line 1) of every session log shows that Blightling a took its round-1 turn and moved 3 hexes. In p1 it moved to (3, -2), in p2 to (-2, 2), in p3 to (2, -1) and in p4 to (1, -1). These events happen inside `Game::new`, before the player's first call. `observe` shows no events, and `act` only shows events from the current action. The only way to see the opening events is the `log` tool, and no player found them. This is a real visibility bug: the design requires that "agents must see everything that a human can see".
+- **Rejected actions give no reason.** All 8 rejections in this cycle return the same text, `'<action>' is not a legal action now`:
+  - p1 log line 4, p4 line 3 and p3 line 15: attack with 1 AP.
+  - p1 line 6 (`move 9 9`) and p2 line 13 (`move 5 5`): off-map or non-adjacent moves.
+  - p4 line 4: move to an occupied hex.
+  - p2 line 12: attack on a target that is not adjacent.
+
+  p1 wrote that the attack was "not offered … and the rule is not stated anywhere". p1, p3 and p4 were all confused about attacks that were missing with 1 AP. The attack rules (2 AP, adjacent targets only) appear only indirectly in the `actions` list.
+- **Claims checked against the logs. They are correct behaviour; only the explanation is missing:**
+  - p4 said Blightling b "ignored an attack" in round 1. Log line 9 shows that it moved twice to (1, 1), which is next to Brask, and then had 1 AP left. An attack needs 2 AP, so it could not attack.
+  - The same holds for p1's Blightling c in round 1 (log line 11).
+  - p3 saw Blightling a end its turn with "1 AP unused" after an attack. That follows the rules: enemies also pay 2 AP per attack.
+- **MVP 1 is not finished.** Hit chance and cards are still missing. The last step named hit chance as the next step. Every attack always hits right now, and p2 and p4 point this out ("flat 3 damage with no roll", "no terrain effects … affect combat"). Scrub has no effect at all (p2). The design (§3.3) says that cover and flanking change the hit chance. This step makes scrub useful as cover and makes positioning matter, which p4 named as the most interesting decision.
+- **Balance and metrics, as context only.**
+  - p2, p3 and p4 won in rounds 3, 4 and 5 with no squad losses. p1 reached the call limit in round 4 with 2 of 3 enemies dead. There were 8 rejections in 112 actions and no crashes.
+  - Players call the game "too easy" and "repetitive". This step does not tune the stats; hit chance changes the pace first. The leftover 1 AP that players complain about is a task for the later card step.
 
 ## Tasks
-1. **AP clarity fix** (`game/core/src/game.rs`):
-   - On `EndTurn`, set the ending unit's AP to 0.
-   - The result text names any AP that was not used, for example `Ada ends the turn (1 AP unused, lost).`
-   - Add the line `Rule: unused AP is lost at the end of a turn.` to the `render_text` header.
-2. **Move description:** change it to `Move to the adjacent hex (q, r) (<terrain>). Arguments are absolute target coordinates.`
-3. **Enemies** (`game.rs`):
-   - In `Game::new`, spawn 3 units with `Faction::Enemy`, ids 4, 5 and 6, named `Blightling a`, `Blightling b` and `Blightling c`.
-   - Stats: speed 6, 4 and 2; max_ap 3; max_hp 8.
-   - Positions use the seeded `rng`, drawn **after** map generation so that the same seed still gives the same map. Candidate hexes must be passable, not occupied, reachable from (0,0) by BFS over passable hexes, and at distance ≥ 4 from (0,0).
-   - Sort the candidates by `Hex` order and pick with `rng.below(len)`, removing each pick from the list. If there are fewer than 3 candidates, fill up with the farthest reachable hexes.
-   - Enemies join the speed order. Ties keep the existing rule: lower unit index first, so squad before enemies.
-4. **Basic attack:**
-   - Add `Action::Attack { target: u32 }`. The text form is `attack <unit id>`. It costs 2 AP, needs an adjacent living enemy of the other faction, and does 3 damage for the squad (2 damage for enemies).
-   - It always hits in this step. List legal attacks in `legal_actions`, with the description `Attack <name> [id] at (q, r), HP x/y, for 3 damage.`
-   - Update `parse`, `Display` and the `unknown action` error. That error must list the valid verbs: `move`, `attack`, `end_turn`.
-5. **Death:**
-   - A unit at 0 HP is removed from `units`, `order` and the map. Keep `active` correct, and skip a dead unit's coming turn this round.
-   - Log `<name> is destroyed.`
-6. **Enemy AI** (new module `game/core/src/ai.rs`, deterministic and with no randomness):
-   - When an enemy's turn starts, the game runs it automatically.
-   - If the enemy is adjacent to a squad unit and has AP ≥ 2, it attacks. The target is the squad unit with the lowest HP; on a tie, the lowest id.
-   - Otherwise, if it has AP ≥ 1, it takes one step along a BFS shortest path, through passable unoccupied hexes, toward the nearest hex next to any squad unit. Repeat until it has no AP or no step is possible. Then it ends its turn.
-   - Control returns only when a squad unit is active or the game is over.
-   - Every enemy action goes into `events`.
-7. **Outcome:**
-   - Add `outcome: Option<Outcome>` with the values `Victory` (all enemies dead) and `Defeat` (all squad units dead).
-   - When the game is over, `legal_actions` is empty, `act` returns `Err("The game is over: <victory|defeat>.")`, and `render_text` shows `GAME OVER: VICTORY` or `GAME OVER: DEFEAT`.
-   - Add `outcome` to the JSON snapshot. Its value is `null` while play continues.
-8. **Map and state display:**
-   - Enemies are shown as `a`, `b` and `c` (ids 4, 5 and 6). Update the legend.
-   - The UNITS list shows enemies with HP.
-9. **Headless** (`game/headless/src/main.rs`):
-   - The `act` result text includes all events created during that action, including the enemy turns that ran after `end_turn`, before the new state.
-   - The `log.jsonl` `act` entry gets an `events` array with the same texts.
-   - When the game ends, write one entry: `{"type":"game_over","outcome":...,"round":...}`.
-   - Keep the tool names `observe`, `actions`, `act` and `log`. Update the tool descriptions and examples so they mention `attack <id>`.
+1. **Show recent events in `observe`** (`game/headless/src/main.rs`):
+   - Before the state text, add a section `RECENT EVENTS (last 15; use the log tool for more)`. It lists the last 15 events in the same `[round N] text` format that `act` uses.
+   - On the first `observe` of a session, this shows the landing text and Blightling a's opening turn.
+   - Update the `observe` tool description so it mentions the recent events.
+2. **Rules line** (`game.rs` `render_text`):
+   - Replace the single `Rule:` line with one `RULES:` line:
+     `RULES: move = 1 AP to an adjacent passable free hex; attack = 2 AP, adjacent enemy only, hit chance applies; unused AP is lost at the end of a turn.`
+   - Keep the `Goal:` line.
+3. **Reasons for rejected actions** (`game.rs`, in `act` when the action is not legal):
+   - The error is `'<action>' is not a legal action now: <reason>. Call the actions tool for the list.`
+   - Add a private helper `illegal_reason(&self, &Action) -> String` that checks in this order:
+     - Move:
+       - `<name> has 0 AP, a move needs 1`
+       - `(q, r) is off the map`
+       - `(q, r) is not adjacent to <name> at (q, r) (distance d)`
+       - `(q, r) is rock`
+       - `(q, r) is occupied by <unit name>`
+     - Attack:
+       - `no living unit has id N`
+       - `<target> is on your side`
+       - `<name> has N AP, an attack needs 2`
+       - `<target> is not adjacent (distance d)`
+   - Keep the `The game is over: …` error unchanged.
+4. **Hit chance** (`game.rs`; add a public `hit_chance(attacker, target) -> HitChance` that the AI and the UI can both use):
+   - Use named constants:
+     - `BASE_HIT = 75`
+     - `COVER_SCRUB = -25`: the target stands on scrub.
+     - `FLANK_BONUS = +20`: at least one other living unit of the attacker's faction is adjacent to the target.
+   - Clamp the result to 5..=95.
+   - `HitChance` has the fields `chance`, `base`, `cover` and `flank`.
+   - Distance and height do not apply yet. Attacks are adjacent-only, and the map has no height.
+5. **Roll** (`apply`, `Action::Attack`):
+   - Draw one roll from the seeded `self.rng` with `Rng::percent()`. Check its range in `rng.rs`; with a 0..=99 roll, it is a hit when `roll < chance`.
+   - The attack costs 2 AP whether it hits or misses.
+   - Event text:
+     - Hit: `Ada attacks Blightling a [4]: 75% to hit, roll 42, HIT for 3 damage. Blightling a HP 5/8. AP left: 1.`
+     - Miss: `… roll 88, MISS. AP left: 1.`
+   - Remove `#[allow(dead_code)]` from `rng`.
+6. **UI for hit chance:**
+   - The attack description in `legal_actions` becomes
+     `Attack Blightling a [4] at (q, r), HP 8/8, 3 damage, 55% to hit (base 75, cover -25, flank +20).`
+     List only the modifiers that are not zero.
+   - Add `hit_chance: Option<u32>` to `ActionInfo`. It is `None` for moves and `end_turn`.
+   - The legend says that scrub gives cover: `" scrub (cover: -25% to hit a unit on it)`.
+7. **Enemy AI** (`ai.rs`):
+   - Enemies use the same hit-chance rules and the same roll.
+   - The targeting rule stays as it is: lowest HP, and on a tie the lowest id.
+   - Do not add other AI changes.
+8. **Fixing tests with randomness:**
+   - Add a test-only way to force the next rolls, for example `#[cfg(test)] fn test_force_rolls(&mut self, rolls: &[u32])`, backed by a queue that the roll reads before it uses `rng`.
+   - Use it in the existing tests that expect a hit: `attack_costs_ap_and_deals_damage`, `dead_unit_removed_from_order_and_map`, `victory_when_all_enemies_dead`, `enemy_ai_attacks_lowest_hp_adjacent` and `enemy_ai_steps_then_attacks`.
+   - Update the expected texts in these tests to the new format.
 
 ## Acceptance criteria
 - `cargo test` and `cargo clippy -- -D warnings` pass for the workspace.
-- New unit tests in `game.rs` and `ai.rs`:
-  - `three_enemies_spawn_deterministically`: the same seed gives identical enemy positions; enemies are on passable, distinct hexes at distance ≥ 4 from (0,0); and the map for seed 7 is the same as before this change (compare tiles).
-  - `turn_order_includes_enemies`: order by speed is Blightling a (6), Ada (5), Cog (4), Blightling b (4), Brask (3), Blightling c (2).
-  - `game_starts_on_squad_turn`: after `Game::new`, the active unit is a squad unit, because enemy turns before it ran automatically.
-  - `end_turn_zeroes_ap`: after `end_turn`, the previous unit shows AP 0, and the result text contains "unused".
-  - `attack_costs_ap_and_deals_damage`: place a squad unit next to an enemy using a test helper. The attack costs 2 AP and takes 3 HP from the enemy.
-  - `attack_not_adjacent_is_rejected`, and `attack_own_faction_is_rejected`.
-  - `dead_unit_removed_from_order_and_map`.
-  - `enemy_ai_moves_toward_squad`: the enemy's distance to the nearest squad unit decreases after its turn, when a path exists.
-  - `enemy_ai_attacks_lowest_hp_adjacent`.
-  - `victory_when_all_enemies_dead` and `defeat_when_all_squad_dead`: `legal_actions` is empty and `act` returns Err.
-  - `replay_is_deterministic`: the same seed and the same action list give an identical snapshot and identical events.
-  - `parse_roundtrip`: extend it with `attack 4`.
-- A manual check through headless: a session of `end_turn` only reaches an outcome (expected: defeat) without panics. Enemies move on the map and attack. The `log.jsonl` file contains `events` arrays and a `game_over` entry.
+- The new and updated unit tests pass:
+  - `hit_chance_base`: an attacker and a target on plain, with no allies next to the target, give 75.
+  - `hit_chance_cover`: a target on scrub gives 50, and the description contains `cover -25`.
+  - `hit_chance_flank`: a second squad unit next to the target gives 95, which is 75 + 20. Scrub together with flanking gives 70.
+  - `hit_chance_clamped`: the chance stays within 5..=95. Test this through the clamp function with extreme inputs.
+  - `attack_hit_and_miss`:
+    - With a forced low roll, the attack hits: the target loses 3 HP and the event contains `HIT`.
+    - With a forced roll of 99, the attack misses: HP does not change, the event contains `MISS`, and the attacker's AP still drops by 2.
+  - `enemy_attack_uses_hit_chance`: with a forced roll of 99, an enemy attack misses, and the event contains `MISS`.
+  - `rejection_reasons`. Each case checks for a substring:
+    - attack with 1 AP gives `an attack needs 2`;
+    - attack on a target that is not adjacent gives `not adjacent`;
+    - attack on an own unit gives `on your side`;
+    - unknown id gives `no living unit`;
+    - move off the map gives `off the map`;
+    - move to a hex that is not adjacent gives `not adjacent`;
+    - move onto rock gives `is rock`;
+    - move onto a unit gives `occupied by`.
+  - `rules_line_in_render`: `render_text` contains `RULES:` and `an adjacent enemy only`.
+  - `replay_is_deterministic` still passes, now with rolls involved: the same seed and the same script give an identical snapshot, events and text.
+  - `defeat_when_all_squad_dead` still reaches a defeat for every listed seed.
+  - The seed-7 map test (`SEED_7_MAP`) still passes, because rolls are drawn after map generation.
+- A headless test in `game/headless` (or a manual check, written down in the build notes):
+  - The first `observe` contains `RECENT EVENTS` and the text `Blightling a's turn`.
+  - A rejected `attack` with 1 AP returns an error that contains the reason.
 
 ## Out of scope
-- Hit chance, cover, flanking and height. Attacks always hit in this step; hit chance is the next step.
-- Cards, decks and hands.
-- Terrain movement costs, and the mine, climb and flank actions.
-- More detailed reasons for rejected moves (off-map, non-adjacent, blocked).
-- Making `observe` output shorter, or removing the JSON tile list.
-- Changes to the harness crate, metrics or `harness.toml`.
-- Fog of war, larger maps, mutation, the apex, and anything else from MVP 2 or later.
-- Renaming the MCP tools, or changing `docs/DESIGN.md`.
+- Cards, decks and hands. This is the next MVP 1 step and addresses the leftover AP.
+- Ranged attacks, distance and height modifiers, the `flank` action, and the mine and climb actions.
+- Changes to unit stats, damage, HP, AP or the number of enemies.
+- Smarter enemy AI: targeting by hit chance, seeking cover, retreating, or showing enemy intent.
+- Making the `observe` JSON shorter, or removing the tile list.
+- Changes to the harness crate, metrics or `harness.toml`. Renaming the MCP tools `observe`, `actions`, `act` and `log`.
+- Anything from MVP 2 or later (fog of war, larger maps, mutation, the apex). Changes to `docs/DESIGN.md`.

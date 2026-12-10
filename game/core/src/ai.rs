@@ -1,0 +1,192 @@
+//! Enemy AI. Deterministic: no randomness, fixed tie-breaks.
+//!
+//! On its turn an enemy repeats these rules, one action at a time:
+//! 1. Next to a squad unit and AP >= 2: attack the adjacent squad unit with the lowest HP
+//!    (tie: lowest id).
+//! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
+//!    hexes, toward the nearest hex next to any squad unit.
+//! 3. Otherwise (no AP left, or no step possible): end the turn.
+
+use crate::game::{Action, Game};
+use crate::hex::Hex;
+use crate::map::HexMap;
+use bevy_ecs::entity::Entity;
+use std::collections::BTreeSet;
+
+/// The next action for the active unit (an enemy). It is always a legal action.
+pub(crate) fn choose_action(game: &Game) -> Action {
+    let me = game.active_unit();
+    let faction = game.unit(me).faction;
+    let here = game.pos(me);
+    let ap = game.vitals(me).ap;
+    let foes: Vec<Entity> = game.living().iter().copied().filter(|e| game.unit(*e).faction != faction).collect();
+
+    if ap >= Action::ATTACK_AP {
+        let target = foes
+            .iter()
+            .filter(|e| game.pos(**e).distance(here) == 1)
+            .min_by_key(|e| (game.vitals(**e).hp, game.unit(**e).id));
+        if let Some(t) = target {
+            return Action::Attack { target: game.unit(*t).id };
+        }
+    }
+
+    if ap >= Action::MOVE_AP {
+        let occupied: BTreeSet<Hex> = game.living().iter().map(|e| game.pos(*e)).collect();
+        let foe_hexes: Vec<Hex> = foes.iter().map(|e| game.pos(*e)).collect();
+        if let Some(step) = first_step_toward(game.map(), here, &occupied, &foe_hexes) {
+            return Action::Move { to: step };
+        }
+    }
+
+    Action::EndTurn
+}
+
+/// The first step of a BFS shortest path from `start`, through passable hexes not in `occupied`,
+/// to the nearest hex next to one of `targets`. Equally near goal hexes: the lowest `Hex` wins.
+/// `None` if `start` is already next to a target or no such hex can be reached.
+pub(crate) fn first_step_toward(map: &HexMap, start: Hex, occupied: &BTreeSet<Hex>, targets: &[Hex]) -> Option<Hex> {
+    let is_goal = |h: Hex| targets.iter().any(|t| t.distance(h) == 1);
+    if is_goal(start) {
+        return None;
+    }
+    let reached = map.bfs(start, |h| map.is_passable(h) && !occupied.contains(&h));
+    let (goal, _) = reached
+        .iter()
+        .filter(|(h, _)| is_goal(**h))
+        .min_by_key(|(h, (steps, _))| (*steps, **h))?;
+    // Walk back from the goal to the hex right after `start`.
+    let mut step = *goal;
+    loop {
+        let (_, from) = reached[&step];
+        if from == start {
+            return Some(step);
+        }
+        step = from;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Faction;
+    use crate::map::Terrain;
+    use crate::rng::Rng;
+
+    fn open_map(radius: i32) -> HexMap {
+        let mut map = HexMap::generate(radius, &mut Rng::new(1));
+        for (h, _) in map.clone().iter() {
+            map.set(h, Terrain::Plain);
+        }
+        map
+    }
+
+    fn nearest_squad_distance(g: &Game, e: Entity) -> i32 {
+        let here = g.pos(e);
+        g.living()
+            .iter()
+            .filter(|s| g.unit(**s).faction == Faction::Squad)
+            .map(|s| g.pos(*s).distance(here))
+            .min()
+            .expect("a squad unit")
+    }
+
+    #[test]
+    fn enemy_ai_moves_toward_squad() {
+        let mut g = Game::new(1);
+        // An open map, so a path surely exists.
+        g.test_clear_map();
+        let b = g.test_entity(5);
+        let before = nearest_squad_distance(&g, b);
+        assert!(before >= 3, "Blightling b starts far away");
+
+        // Ada and Cog end their turns; then Blightling b (speed 4) acts automatically.
+        g.act(&Action::EndTurn).unwrap();
+        g.act(&Action::EndTurn).unwrap();
+        assert_eq!(g.test_name(g.active_unit()), "Brask");
+
+        let after = nearest_squad_distance(&g, b);
+        assert!(after < before, "distance {before} -> {after}");
+        // 3 AP = 3 steps, unless it got next to a squad unit earlier.
+        assert!(after == before - 3 || after == 1, "distance {before} -> {after}");
+        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Blightling b moves to")));
+        assert_eq!(g.vitals(b).ap, 0);
+    }
+
+    #[test]
+    fn enemy_ai_attacks_lowest_hp_adjacent() {
+        // (1, -1) is next to Ada (0, 0) and Brask (1, 0), but not next to Cog (0, 1).
+        let spot = Hex::new(1, -1);
+
+        // Lowest HP: Brask.
+        let mut g = Game::new(1);
+        g.test_place(5, spot);
+        g.test_set_hp(1, 6);
+        g.test_set_hp(2, 4);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 2);
+        assert_eq!(g.vitals(g.test_entity(1)).hp, 6);
+        assert!(g.test_event_texts().contains(&"Blightling b attacks Brask [2] for 2 damage. Brask HP 2/10. AP left: 1."));
+        // It stays next to the squad with the AP left (no second attack for 1 AP).
+        assert_eq!(g.pos(g.test_entity(5)), spot);
+        assert!(g.test_event_texts().contains(&"Blightling b ends the turn (1 AP unused, lost)."));
+
+        // HP tie: the lowest id, Ada.
+        let mut g = Game::new(1);
+        g.test_place(5, spot);
+        g.test_set_hp(1, 5);
+        g.test_set_hp(2, 5);
+        g.act(&Action::EndTurn).unwrap();
+        g.act(&Action::EndTurn).unwrap();
+        assert_eq!(g.vitals(g.test_entity(1)).hp, 3);
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 5);
+    }
+
+    #[test]
+    fn enemy_ai_steps_then_attacks() {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        // Two steps from Ada: (-2, 0) -> (-1, 0) is next to Ada, then 2 AP are left for an attack.
+        g.test_place(5, Hex::new(-2, 0));
+        g.act(&Action::EndTurn).unwrap();
+        g.act(&Action::EndTurn).unwrap();
+        let texts = g.test_event_texts();
+        let i = texts.iter().position(|t| t.starts_with("Blightling b moves to")).expect("a step");
+        assert!(texts[i + 1].starts_with("Blightling b attacks Ada [1] for 2 damage."), "{}", texts[i + 1]);
+        assert_eq!(g.vitals(g.test_entity(1)).hp, 8);
+    }
+
+    #[test]
+    fn first_step_on_open_map_closes_distance() {
+        let map = open_map(4);
+        let occupied = BTreeSet::from([Hex::new(0, 0), Hex::new(4, 0)]);
+        let step = first_step_toward(&map, Hex::new(4, 0), &occupied, &[Hex::new(0, 0)]).expect("a step");
+        assert_eq!(step.distance(Hex::new(0, 0)), 3);
+        // Already next to the target: no step.
+        assert_eq!(first_step_toward(&map, Hex::new(1, 0), &occupied, &[Hex::new(0, 0)]), None);
+    }
+
+    #[test]
+    fn first_step_none_when_walled_in() {
+        let mut map = open_map(4);
+        let start = Hex::new(3, 0);
+        for n in start.neighbors() {
+            map.set(n, Terrain::Rock);
+        }
+        let occupied = BTreeSet::from([Hex::new(0, 0), start]);
+        assert_eq!(first_step_toward(&map, start, &occupied, &[Hex::new(0, 0)]), None);
+    }
+
+    #[test]
+    fn first_step_goes_around_units() {
+        let map = open_map(4);
+        let start = Hex::new(2, 0);
+        // Target at (0, 0). Its neighbor (1, 0), straight ahead, is taken by another unit.
+        let occupied = BTreeSet::from([Hex::new(0, 0), Hex::new(1, 0), start]);
+        let step = first_step_toward(&map, start, &occupied, &[Hex::new(0, 0)]).expect("a step");
+        // Two free neighbors of (0, 0) are 2 steps away: (0, 1) and (1, -1). The lower `Hex`,
+        // (0, 1), wins; the way there is (2, 0) -> (1, 1) -> (0, 1).
+        assert_eq!(step, Hex::new(1, 1));
+    }
+}

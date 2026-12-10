@@ -20,6 +20,7 @@ struct Session {
     actions: u64,
     max_calls: u64,
     max_actions: u64,
+    game_over_logged: bool,
 }
 
 const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached. Stop playing and write your report now.";
@@ -29,6 +30,23 @@ impl Session {
         if let Some(f) = self.log.as_mut() {
             // A failed log write must not stop the game.
             let _ = writeln!(f, "{entry}");
+        }
+    }
+
+    /// Texts of all game events from index `first` on.
+    fn event_texts(&self, first: usize) -> Vec<String> {
+        self.game.events()[first..].iter().map(|e| e.text.clone()).collect()
+    }
+
+    /// Writes one `game_over` entry when the game has ended.
+    fn log_game_over(&mut self) {
+        if self.game_over_logged {
+            return;
+        }
+        if let Some(outcome) = self.game.outcome() {
+            self.game_over_logged = true;
+            let round = self.game.round();
+            self.write_log(json!({ "type": "game_over", "outcome": outcome.to_string(), "round": round }));
         }
     }
 
@@ -42,7 +60,7 @@ impl Session {
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(DEFAULT_PROTOCOL),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "brassblight", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "You play Brassblight, a turn-based hex game. Call observe to see the full state, actions to list legal actions, act to do one action, log for recent events."
+                "instructions": "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'attack 4', 'end_turn'), log for recent events."
             }),
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools() }),
@@ -74,6 +92,9 @@ impl Session {
                 (format!("{}\nJSON STATE\n{}", self.game.render_text(), json), false)
             }
             "actions" => {
+                if let Some(outcome) = self.game.outcome() {
+                    return (format!("No legal actions: the game is over ({outcome})."), false);
+                }
                 let list = self.game.legal_actions();
                 let mut text = String::from("LEGAL ACTIONS for the active unit (pass the 'action' text to the act tool):\n");
                 for a in &list {
@@ -86,15 +107,25 @@ impl Session {
                     return ("Missing argument 'action'.".to_string(), true);
                 };
                 let round = self.game.round();
+                let first_event = self.game.events().len();
                 self.actions += 1;
-                let outcome = Action::parse(raw).and_then(|a| self.game.act(&a));
-                let (text, ok) = match outcome {
+                let result = Action::parse(raw).and_then(|a| self.game.act(&a));
+                let (text, ok) = match result {
                     Ok(t) => (t, true),
                     Err(e) => (e, false),
                 };
-                self.write_log(json!({ "type": "act", "round": round, "action": raw, "ok": ok, "result": text }));
+                // Everything this action caused, including enemy turns that ran after it.
+                let events = self.event_texts(first_event);
+                self.write_log(json!({ "type": "act", "round": round, "action": raw, "ok": ok, "result": text, "events": events }));
+                self.log_game_over();
                 if ok {
-                    (format!("RESULT: {text}\n\n{}", self.game.render_text()), false)
+                    let mut out = format!("RESULT: {text}\n\nEVENTS (everything that happened, including enemy turns):\n");
+                    for e in &self.game.events()[first_event..] {
+                        out += &format!("  [round {}] {}\n", e.round, e.text);
+                    }
+                    out += "\n";
+                    out += &self.game.render_text();
+                    (out, false)
                 } else {
                     (format!("ERROR: {text}"), true)
                 }
@@ -119,20 +150,20 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the full visible game state: round, turn order, all units, and the hex map as text, plus the same state as JSON.",
+            "description": "Show the full visible game state: round, outcome, turn order, all squad units and enemies (HP, AP), and the hex map as text, plus the same state as JSON.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, attacks on adjacent enemies, end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0' or 'end_turn'.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'attack 4' or 'end_turn'. Enemy turns run automatically after end_turn; the result lists every event, then the new state.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text, e.g. 'move 1 0' or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'attack <unit id>' or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -173,8 +204,19 @@ fn main() {
         OpenOptions::new().create(true).append(true).open(&p).expect("open log file")
     });
 
-    let mut session = Session { game: Game::new(seed), log, calls: 0, actions: 0, max_calls, max_actions };
-    session.write_log(json!({ "type": "start", "seed": seed }));
+    let mut session = Session {
+        game: Game::new(seed),
+        log,
+        calls: 0,
+        actions: 0,
+        max_calls,
+        max_actions,
+        game_over_logged: false,
+    };
+    // Enemies faster than the first squad unit already acted inside Game::new.
+    let events = session.event_texts(0);
+    session.write_log(json!({ "type": "start", "seed": seed, "events": events }));
+    session.log_game_over();
 
     let stdin = io::stdin();
     let mut out = io::stdout().lock();
@@ -190,10 +232,10 @@ fn main() {
                 "error": { "code": -32700, "message": format!("parse error: {e}") }
             })),
         };
-        if let Some(r) = response {
-            if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
-                break;
-            }
+        if let Some(r) = response
+            && writeln!(out, "{r}").and_then(|_| out.flush()).is_err()
+        {
+            break;
         }
     }
 }

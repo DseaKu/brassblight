@@ -1,0 +1,8 @@
+# Brassblight asset manifest. One [[asset]] entry for each visible entity type.
+# status: needs-sprite | draft | approved
+
+[[asset]]
+id = "blightling"
+description = "Blightling: a small alien enemy creature, alien biology fused with scraps of brass. Basic MVP 1 enemy (text-mode glyphs a, b, c). One sprite for all Blightlings."
+size = "16x16"
+status = "needs-sprite"
