@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["game/core", "game/headless"]
+members = ["game/core", "game/headless", "harness"]
 
 [workspace.package]
 version = "0.1.0"

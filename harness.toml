@@ -1,0 +1,40 @@
+# Brassblight harness config. Human only: agents must not change this file.
+# effort: low | medium | high | xhigh | max
+
+[run]
+max_cycles = 1            # cycles in one run
+human_gate_every = 1      # stop for the human after N cycles
+push = true               # git push the commit and tag after each cycle
+
+[builder]
+model = "opus"
+effort = "xhigh"
+max_retries = 3
+
+[director]
+model = "opus"
+effort = "xhigh"
+
+[logic]
+player_agents = 3
+max_turns_per_session = 200   # game actions (act calls) per session
+seeds = "random"              # or a fixed list, e.g. [1, 2, 3]
+player_model = "haiku"
+player_effort = "low"
+lead_model = "opus"
+lead_effort = "high"
+
+[assets]
+artist_agents = 2
+reviewer_agents = 2
+artist_model = "haiku"
+artist_effort = "low"
+reviewer_model = "haiku"
+reviewer_effort = "low"
+lead_model = "opus"
+lead_effort = "high"
+
+[limits]
+max_agent_turns = 50          # tool calls for each player agent session
+stop_after_no_progress = 2    # stop when N cycles in a row change no game code
+agent_timeout_minutes = 30    # kill an agent session after this time

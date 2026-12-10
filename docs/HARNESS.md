@@ -148,6 +148,7 @@ turns, card usage, hit rate.
 [run]
 max_cycles = 1            # cycles in one run
 human_gate_every = 1      # stop for the human after N cycles
+push = true               # git push the commit and tag after each cycle
 
 # effort: low | medium | high | xhigh | max
 
@@ -162,7 +163,7 @@ effort = "xhigh"
 
 [logic]
 player_agents = 3
-max_turns_per_session = 200
+max_turns_per_session = 200   # game actions (act calls) per session
 seeds = "random"          # or a fixed list, e.g. [1, 2, 3]
 player_model = "haiku"
 player_effort = "low"
@@ -182,6 +183,7 @@ lead_effort = "high"
 [limits]
 max_agent_turns = 50      # tool calls for each agent session
 stop_after_no_progress = 2
+agent_timeout_minutes = 30    # kill an agent session after this time
 ```
 
 **Note:** The harness gives `model` and `effort` to each `claude -p` call with

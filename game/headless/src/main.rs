@@ -2,7 +2,8 @@
 //! One process = one game instance. Player agents see only these tools:
 //! observe, actions, act, log.
 //!
-//! Usage: brassblight-headless [--seed N] [--log PATH]
+//! Usage: brassblight-headless [--seed N] [--log PATH] [--max-calls N] [--max-actions N]
+//! After a limit is reached, every tool answers with SESSION OVER.
 
 use brassblight_core::{Action, Game};
 use serde_json::{Value, json};
@@ -15,7 +16,13 @@ const DEFAULT_PROTOCOL: &str = "2025-06-18";
 struct Session {
     game: Game,
     log: Option<File>,
+    calls: u64,
+    actions: u64,
+    max_calls: u64,
+    max_actions: u64,
 }
+
+const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached. Stop playing and write your report now.";
 
 impl Session {
     fn write_log(&mut self, entry: Value) {
@@ -56,6 +63,11 @@ impl Session {
     }
 
     fn call(&mut self, name: &str, args: &Value) -> (String, bool) {
+        self.calls += 1;
+        if self.calls > self.max_calls || self.actions >= self.max_actions {
+            self.write_log(json!({ "type": "limit", "calls": self.calls, "actions": self.actions }));
+            return (SESSION_OVER.to_string(), false);
+        }
         match name {
             "observe" => {
                 let json = serde_json::to_string(&self.game.snapshot()).expect("json");
@@ -74,6 +86,7 @@ impl Session {
                     return ("Missing argument 'action'.".to_string(), true);
                 };
                 let round = self.game.round();
+                self.actions += 1;
                 let outcome = Action::parse(raw).and_then(|a| self.game.act(&a));
                 let (text, ok) = match outcome {
                     Ok(t) => (t, true),
@@ -137,11 +150,15 @@ fn tools() -> Value {
 fn main() {
     let mut seed: u64 = 1;
     let mut log_path: Option<String> = None;
+    let mut max_calls: u64 = u64::MAX;
+    let mut max_actions: u64 = u64::MAX;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seed" => seed = args.next().and_then(|v| v.parse().ok()).expect("--seed needs a number"),
             "--log" => log_path = Some(args.next().expect("--log needs a path")),
+            "--max-calls" => max_calls = args.next().and_then(|v| v.parse().ok()).expect("--max-calls needs a number"),
+            "--max-actions" => max_actions = args.next().and_then(|v| v.parse().ok()).expect("--max-actions needs a number"),
             other => {
                 eprintln!("unknown argument: {other}");
                 std::process::exit(2);
@@ -156,7 +173,7 @@ fn main() {
         OpenOptions::new().create(true).append(true).open(&p).expect("open log file")
     });
 
-    let mut session = Session { game: Game::new(seed), log };
+    let mut session = Session { game: Game::new(seed), log, calls: 0, actions: 0, max_calls, max_actions };
     session.write_log(json!({ "type": "start", "seed": seed }));
 
     let stdin = io::stdin();
