@@ -16,12 +16,29 @@
 //!
 //! Enemies do not seek high ground on purpose; they climb only when a ridge lies on their path.
 //! Pathing always aims for a hex next to a squad unit, whatever the enemy's range.
+//!
+//! The THREATS view (`Game::threats`) uses the same `attack_target`, so it names the unit that
+//! each enemy will attack.
 
 use crate::game::{Action, Game, in_reach};
 use crate::hex::Hex;
 use crate::map::HexMap;
 use bevy_ecs::entity::Entity;
 use std::collections::BTreeSet;
+
+/// The unit that `me` attacks when it has the AP for an attack: the living foe within
+/// `in_reach(distance, range)` with the lowest HP (tie: lowest id). `None` when no foe is in
+/// range. AP does not matter here.
+pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity> {
+    let faction = game.unit(me).faction;
+    let here = game.pos(me);
+    let range = game.stats(me).range;
+    game.living()
+        .iter()
+        .copied()
+        .filter(|e| game.unit(*e).faction != faction && in_reach(game.pos(*e).distance(here), range))
+        .min_by_key(|e| (game.vitals(*e).hp, game.unit(*e).id))
+}
 
 /// The next action for the active unit (an enemy). It is always a legal action.
 pub(crate) fn choose_action(game: &Game) -> Action {
@@ -31,15 +48,10 @@ pub(crate) fn choose_action(game: &Game) -> Action {
     let ap = game.vitals(me).ap;
     let foes: Vec<Entity> = game.living().iter().copied().filter(|e| game.unit(*e).faction != faction).collect();
 
-    if ap >= Action::ATTACK_AP {
-        let range = game.stats(me).range;
-        let target = foes
-            .iter()
-            .filter(|e| in_reach(game.pos(**e).distance(here), range))
-            .min_by_key(|e| (game.vitals(**e).hp, game.unit(**e).id));
-        if let Some(t) = target {
-            return Action::Attack { target: game.unit(*t).id };
-        }
+    if ap >= Action::ATTACK_AP
+        && let Some(t) = attack_target(game, me)
+    {
+        return Action::Attack { target: game.unit(t).id };
     }
 
     if ap >= Action::MOVE_AP {

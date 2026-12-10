@@ -326,6 +326,32 @@ struct TileView {
     terrain: Terrain,
 }
 
+/// One living enemy's attack on its next turn if no unit moves first (the THREATS view).
+struct Threat {
+    enemy: Entity,
+    /// The squad unit it will attack (`ai::attack_target`). `None` when no squad unit is in range.
+    target: Option<Entity>,
+    /// Every living squad unit within the enemy's range, sorted by id, each with the enemy's hit
+    /// chance on it now.
+    in_range: Vec<(Entity, HitChance)>,
+}
+
+/// A squad unit within an enemy's range, as the JSON state shows it.
+#[derive(Serialize)]
+struct InRangeView {
+    unit: u32,
+    hit_chance: HitChance,
+}
+
+/// One entry of `threats` in the JSON state.
+#[derive(Serialize)]
+struct ThreatView {
+    enemy: u32,
+    /// `null` when no squad unit is in range.
+    target: Option<u32>,
+    in_range: Vec<InRangeView>,
+}
+
 #[derive(Serialize)]
 struct Snapshot {
     seed: u64,
@@ -338,6 +364,9 @@ struct Snapshot {
     /// Squad-wide mineral count, collected by mining.
     minerals: u32,
     units: Vec<UnitView>,
+    /// Each living enemy's attack on its next turn if no unit moves first, by enemy id. Empty when
+    /// the game is over.
+    threats: Vec<ThreatView>,
     map_radius: i32,
     tiles: Vec<TileView>,
 }
@@ -1237,6 +1266,76 @@ impl Game {
         msg
     }
 
+    /// Each living enemy's attack on its next turn if no unit moves first, in `units` order (by
+    /// id). The target comes from `ai::attack_target`, the same rule the enemy turn uses; hit
+    /// chances use the current state (statuses such as brace included). Empty when the game is over.
+    fn threats(&self) -> Vec<Threat> {
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        self.units
+            .iter()
+            .copied()
+            .filter(|e| self.unit(*e).faction == Faction::Enemy)
+            .map(|enemy| {
+                let here = self.pos(enemy);
+                let range = self.stats(enemy).range;
+                let squad_in_range = self.by_id(
+                    self.units
+                        .iter()
+                        .copied()
+                        .filter(|u| self.unit(*u).faction == Faction::Squad && in_reach(self.pos(*u).distance(here), range))
+                        .collect(),
+                );
+                let in_range = squad_in_range.into_iter().map(|u| (u, self.hit_chance(enemy, u))).collect();
+                Threat { enemy, target: ai::attack_target(self, enemy), in_range }
+            })
+            .collect()
+    }
+
+    /// The THREATS section of the text view: a header and one line per living enemy. Empty when
+    /// the game is over.
+    fn threats_text(&self) -> String {
+        let threats = self.threats();
+        if threats.is_empty() {
+            return String::new();
+        }
+        let mut out = format!(
+            "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit \
+             in its range with the lowest HP, tie: lowest id; enemy attack = {} AP)\n",
+            Action::ATTACK_AP
+        );
+        for t in threats {
+            let head = format!("  {} at {}", self.label(t.enemy), self.pos(t.enemy));
+            let Some(target) = t.target else {
+                out += &format!(
+                    "{head}: no squad unit in range {}; it walks toward the nearest squad unit.\n",
+                    self.stats(t.enemy).range
+                );
+                continue;
+            };
+            // The target is always one of the units in range.
+            let hit = t.in_range.iter().find(|(u, _)| *u == target).map_or_else(|| self.hit_chance(t.enemy, target), |(_, h)| *h);
+            let mut line = format!(
+                "{head}: will attack {}: {}, {} damage",
+                self.label(target),
+                hit.describe(),
+                self.stats(t.enemy).damage
+            );
+            let others: Vec<String> = t
+                .in_range
+                .iter()
+                .filter(|(u, _)| *u != target)
+                .map(|(u, h)| format!("{} {}", self.label(*u), h.describe()))
+                .collect();
+            if !others.is_empty() {
+                line += &format!("; also in range: {}", others.join(", "));
+            }
+            out += &format!("{line}.\n");
+        }
+        out
+    }
+
     /// Runs enemy turns until a squad unit is active or the game is over.
     fn run_enemy_turns(&mut self) {
         while self.outcome.is_none() && self.unit(self.active_unit()).faction == Faction::Enemy {
@@ -1314,6 +1413,19 @@ impl Game {
             turn_order: self.order.iter().map(|e| self.unit(*e).id).collect(),
             minerals: self.minerals,
             units,
+            threats: self
+                .threats()
+                .into_iter()
+                .map(|t| ThreatView {
+                    enemy: self.unit(t.enemy).id,
+                    target: t.target.map(|e| self.unit(e).id),
+                    in_range: t
+                        .in_range
+                        .into_iter()
+                        .map(|(u, hit_chance)| InRangeView { unit: self.unit(u).id, hit_chance })
+                        .collect(),
+                })
+                .collect(),
             map_radius: self.map.radius,
             tiles: self.map.iter().map(|(h, t)| TileView { q: h.q, r: h.r, terrain: t }).collect(),
         };
@@ -1410,6 +1522,8 @@ impl Game {
             }
         }
         out += &format!("SQUAD MINERALS: {} (collected by mining; no use in this fight yet)\n", self.minerals);
+        // What each enemy will attack next; nothing when the game is over.
+        out += &self.threats_text();
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q)\n";
         out += &format!(
@@ -4034,5 +4148,208 @@ mod tests {
             ),
             "{rules}"
         );
+    }
+
+    // ----- Threats -----
+
+    /// The THREATS line of `enemy` (for example `Blightling a [4]`) in a text view.
+    fn threat_line(text: &str, enemy: &str) -> String {
+        let prefix = format!("  {enemy} at ");
+        let line = text.lines().find(|l| l.starts_with(&prefix));
+        line.unwrap_or_else(|| panic!("no THREATS line for {enemy}: {text}")).to_string()
+    }
+
+    /// The `threats` entry of enemy `id` in the JSON state.
+    fn threat_json(g: &Game, id: u32) -> serde_json::Value {
+        let snap = g.snapshot();
+        let threats = snap["threats"].as_array().expect("a threats array");
+        threats.iter().find(|t| t["enemy"] == id).cloned().unwrap_or_else(|| panic!("no threat for {id}: {threats:?}"))
+    }
+
+    const THREATS_HEADER: &str = "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy \
+                                  attacks the squad unit in its range with the lowest HP, tie: lowest id; enemy \
+                                  attack = 2 AP)";
+
+    #[test]
+    fn threats_single_target() {
+        let g = flank_setup();
+        let text = g.render_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let a_line = "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage.";
+        let b_line = "  Blightling b [5] at (-5, 0): no squad unit in range 1; it walks toward the nearest squad unit.";
+        let c_line = "  Blightling c [6] at (0, -5): no squad unit in range 1; it walks toward the nearest squad unit.";
+        assert!(lines.contains(&a_line), "{text}");
+        assert!(lines.contains(&b_line), "{text}");
+        assert!(text.contains("THREATS (each enemy's attack on its next turn"), "{text}");
+
+        // The header is built from the constant.
+        let header = lines.iter().position(|l| l.starts_with("THREATS (")).expect("a THREATS header");
+        assert_eq!(lines[header], THREATS_HEADER);
+        assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
+
+        // Right after SQUAD MINERALS: the header, one line per enemy by id, a blank line, MAP.
+        let minerals = lines.iter().position(|l| l.starts_with("SQUAD MINERALS:")).expect("SQUAD MINERALS");
+        let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
+        assert!(minerals < header && header < map, "{text}");
+        assert_eq!(header, minerals + 1, "{text}");
+        assert_eq!(lines[header + 1..map], [a_line, b_line, c_line, ""], "{text}");
+
+        // JSON: one entry per living enemy, by id.
+        let snap = g.snapshot();
+        let ids: Vec<u64> = snap["threats"].as_array().unwrap().iter().map(|t| t["enemy"].as_u64().unwrap()).collect();
+        assert_eq!(ids, [4, 5, 6]);
+        let a = threat_json(&g, 4);
+        assert_eq!(a["target"], 2);
+        let in_range = a["in_range"].as_array().expect("in_range");
+        assert_eq!(in_range.len(), 1);
+        assert_eq!(in_range[0]["unit"], 2);
+        assert_eq!(in_range[0]["hit_chance"]["chance"], 75);
+        let hit = g.hit_chance(g.test_entity(4), g.test_entity(2));
+        assert_eq!(in_range[0]["hit_chance"], serde_json::to_value(hit).unwrap());
+        let b = threat_json(&g, 5);
+        assert!(b["target"].is_null(), "{b}");
+        assert_eq!(b["in_range"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn threats_lowest_hp_and_enemy_flank() {
+        let mut g = flank_setup();
+        // Ada and Brask both next to a; b next to Ada (and to a), so a and b flank Ada.
+        g.test_place(1, Hex::new(1, 0));
+        g.test_place(5, Hex::new(1, 1));
+        let text = g.render_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines.contains(
+                &"  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage; also \
+                  in range: Brask [2] 75% to hit (base 75)."
+            ),
+            "{text}"
+        );
+        assert!(
+            lines.contains(&"  Blightling b [5] at (1, 1): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage."),
+            "{text}"
+        );
+
+        // JSON: every squad unit in range, by id, with its hit chance.
+        let a = threat_json(&g, 4);
+        assert_eq!(a["target"], 1);
+        let in_range = a["in_range"].as_array().expect("in_range");
+        let units: Vec<u64> = in_range.iter().map(|x| x["unit"].as_u64().unwrap()).collect();
+        assert_eq!(units, [1, 2]);
+        let chances: Vec<u64> = in_range.iter().map(|x| x["hit_chance"]["chance"].as_u64().unwrap()).collect();
+        assert_eq!(chances, [95, 75]);
+        assert_eq!(in_range[0]["hit_chance"]["flank"], FLANK_BONUS);
+        assert_eq!(threat_json(&g, 5)["target"], 1);
+
+        // Brask now has the lowest HP: a turns to Brask, and Ada is listed after it.
+        g.test_set_hp(2, 4);
+        let a_line = threat_line(&g.render_text(), "Blightling a [4]");
+        assert!(
+            a_line.contains(
+                "will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada [1] 95% to hit (base 75, \
+                 flank +20)."
+            ),
+            "{a_line}"
+        );
+        assert_eq!(
+            a_line,
+            "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada \
+             [1] 95% to hit (base 75, flank +20)."
+        );
+        assert_eq!(threat_json(&g, 4)["target"], 2);
+
+        // Current statuses count: Ada braces, and both threats on her show it.
+        g.test_set_hand(1, &[Card::Brace]);
+        g.test_act("play brace");
+        let text = g.render_text();
+        assert!(
+            threat_line(&text, "Blightling a [4]")
+                .ends_with("also in range: Ada [1] 75% to hit (base 75, flank +20, brace -20)."),
+            "{text}"
+        );
+        assert_eq!(
+            threat_line(&text, "Blightling b [5]"),
+            "  Blightling b [5] at (1, 1): will attack Ada [1]: 75% to hit (base 75, flank +20, brace -20), 2 damage."
+        );
+        assert_eq!(threat_json(&g, 5)["in_range"][0]["hit_chance"]["brace"], BRACE_MODIFIER);
+    }
+
+    #[test]
+    fn threat_matches_enemy_attack() {
+        let mut g = flank_setup();
+        g.test_damage(5, 99);
+        g.test_damage(6, 99);
+        g.test_set_hp(2, 4);
+        assert_eq!(g.outcome(), None);
+        let line = threat_line(&g.render_text(), "Blightling a [4]");
+        assert!(line.contains("will attack Brask [2]: 75% to hit (base 75)"), "{line}");
+        assert_eq!(line, "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage.");
+        assert_eq!(threat_json(&g, 4)["target"], 2);
+
+        // Squad units only end their turns until a has acted (a is first in round 2).
+        g.test_force_rolls(&[0]);
+        let first = g.events().len();
+        let a_attacks = |g: &Game| g.events()[first..].iter().any(|e| e.text.starts_with("Blightling a attacks"));
+        let mut turns = 0;
+        while !a_attacks(&g) {
+            assert_eq!(g.unit(g.active_unit()).faction, Faction::Squad);
+            g.act(&Action::EndTurn).unwrap();
+            turns += 1;
+            assert!(turns <= 3, "{:?}", g.test_event_texts());
+        }
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling a attacks")).expect("a attacks");
+        assert!(attack.starts_with("Blightling a attacks Brask [2]: 75% to hit (base 75), roll 0, HIT"), "{attack}");
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 2);
+    }
+
+    #[test]
+    fn threats_hidden_when_game_over() {
+        let mut g = flank_setup();
+        assert!(g.render_text().contains("THREATS ("));
+        for id in [4, 5, 6] {
+            g.test_damage(id, 99);
+        }
+        assert_eq!(g.outcome(), Some(Outcome::Victory));
+        let text = g.render_text();
+        assert!(!text.lines().any(|l| l.starts_with("THREATS")), "{text}");
+        assert!(!text.contains("THREATS"), "{text}");
+        // SQUAD MINERALS is still followed by the blank line and MAP.
+        assert!(text.contains("no use in this fight yet)\n\nMAP "), "{text}");
+        assert_eq!(g.snapshot()["threats"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn ai_attack_target_unchanged() {
+        // The setups of `ai::tests::enemy_ai_attacks_lowest_hp_adjacent`: Blightling b at (1, -1),
+        // next to Ada (0, 0) and Brask (1, 0), not next to Cog (0, 1).
+        let spot = Hex::new(1, -1);
+        // (Ada HP, Brask HP, expected target id): the lowest HP, Brask; on an HP tie, the lowest id, Ada.
+        for (ada_hp, brask_hp, expected) in [(6, 4, 2), (5, 5, 1)] {
+            let mut g = Game::new(1);
+            g.test_place(5, spot);
+            g.test_set_hp(1, ada_hp);
+            g.test_set_hp(2, brask_hp);
+            let b = g.test_entity(5);
+            // b has 0 AP now: the target does not depend on AP.
+            assert_eq!(g.vitals(b).ap, 0);
+            let target = ai::attack_target(&g, b).expect("a target in range");
+            assert_eq!(g.unit(target).id, expected);
+            assert_eq!(threat_json(&g, 5)["target"], expected);
+            // Blightling c is far away: no target.
+            assert_eq!(ai::attack_target(&g, g.test_entity(6)), None);
+            assert!(threat_json(&g, 6)["target"].is_null());
+
+            // b attacks that unit on its turn.
+            let hp = g.vitals(target).hp;
+            let label = g.label(target);
+            g.test_force_rolls(&[0]);
+            g.act(&Action::EndTurn).unwrap(); // Ada
+            g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+            let prefix = format!("Blightling b attacks {label}: ");
+            assert!(g.test_event_texts().iter().any(|t| t.starts_with(&prefix)), "{:?}", g.test_event_texts());
+            assert_eq!(g.vitals(target).hp, hp - 2);
+        }
     }
 }

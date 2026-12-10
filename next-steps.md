@@ -1,85 +1,81 @@
-# Next step: THREATS — show each enemy's next attack (target and hit chance) in the state
+# Next step: Enemy target choice uses hit chance (best odds first, then lowest HP)
 
 ## Why
 - **I found no engine bugs this cycle.** I checked every report claim against the four session logs.
-  - **Rejections:** all 4 rejected actions were correct and had clear reasons. They are p3 line 3 (`play jab 4` at distance 4), p4 line 5 (`move 5 5` off the map), p2 line 41 (`move -2 2` onto rock) and p2 line 42 (`move -2 1` not adjacent).
-  - **Flank from cycle 10 works as specified.** p4 line 9 reads `Brask flanks Blightling a [4]: dashes via (1, -1) to (1, -2). AP left: 2.` p4 line 23 reads `Cog flanks Blightling b [5]: dashes via (-1, 1) to (-1, 2).` The next attacks get `flank +20` (p4 lines 10, 24 and 25).
-  - **p3's "enemies get the flank bonus too" is not a bug.** HIT CHANCE says "another unit of the attacker's side", and that rule applies to both sides. In p3 lines 17–30, Ada at (0, 0) had a at (-1, 0) and b at (-1, 1) both next to her. a's `move to (0, 0)` after Ada's death (line 30) confirms her position.
-  - **p2's "Blightling attacks cost 2 AP, but this is not stated" is wrong.** RULES says `attack = 2 AP` for every unit. p2 line 11 is correct: a reached (2, 0) with 1 AP left and could not attack.
-  - **p4's "the jab list did not show flank":** there is no evidence for it. The actions output is not logged, and the jab event in p4 line 10 shows `flank +20`.
-- **MVP 1 has all its listed parts now.** Speed order, AP, all five basic actions, cards and hit chance are in place. The main gap is information.
-  - **Design pillar 4:** "every step is tactical".
-  - **Design §6:** "Agents must see everything that a human can see."
-- **Players cannot see the enemy's next attack, and it decides fights.** Enemy targeting is fully deterministic: the squad unit in range with the lowest HP, tie lowest id (`ai.rs:34–43`). Hit chances come from the visible state. Still, the state shows neither.
-  - **p3:** Ada stayed next to a and b and took 5 hits in a row at `95% (base 75, flank +20)` (lines 17, 21, 23, 27, 30) until she died. The report says "no way to see enemy intent, so I could not plan around enemy flank setups".
-  - **p2:** b hit Ada 3 times at `90% (base 75, height +15)` from a ridge (lines 25, 34, 43). The report says "Hit chance on attacks from enemies is shown only in the event log. I could not see that Blightling b was going to hit Ada at 90%".
-  - **p4:** "the state does not show enemy AP plans or intent".
-  - **p1:** Cog stood next to a and took 3 hits (lines 12, 21, 31).
-  - **Count:** 26 enemy attacks in total (p1 6, p2 7, p3 8, p4 5). Nearly all of them hit a unit that was already next to the enemy when the squad ended its turns.
-- **The context explains why this matters now.** No session reached VICTORY or DEFEAT this cycle. All four stopped on the tool-call budget in round 4–5. Squad turns ended with unused AP 17 times (p2 5, p3 7, p4 5). A clear threat view gives the spare move or flank a purpose: step out of a 95% threat, or brace before it.
-- **Balance and card wishes are context only, not for this step.** They include discarded cards, hand size, the 1 AP that enemies lose after each attack, enemy HP and fight length.
+  - **Rejections:** all 7 rejected actions were correct and had clear reasons: p1 line 12, p2 line 20, p3 lines 3, 4 and 36, and p4 lines 2 and 22.
+  - **p3's "flank +20 on Ada's ranged attack with no adjacent ally" is wrong.** Cog moved to (-1, 1) in p3 line 23. Blightling b has been at (-2, 2) since line 16. Those hexes are adjacent, so lines 30 and 39 are correct.
+  - **p4's "enemy flank is a bug" is wrong.** The rule applies to both sides, as settled last cycle. In p4 lines 10 and 17, b at (1, -2) stands next to Brask at (1, -1).
+  - **p4's "missed twice at 95%" is correct behaviour.** The rolls were 98 (line 16) and 97 (line 34), and any roll of 95 or more misses.
+  - **p1's "flank is offered when it adds nothing" is wrong.** The flanker gets +20 because an ally already stands next to the enemy, so the flank still helps.
+- **THREATS from cycle 10 works.** All four reports call it accurate. For example, p1 line 28 shows `30% (base 75, cover -25, brace -20)` against Brask, and p1 said THREATS showed that chance.
+- **The game is now too easy.**
+  - Three sessions won: p2 in round 4, p3 in round 5 and p4 in round 4. p1 stopped in round 4 on its tool-call budget, with one enemy dead and no squad losses.
+  - No squad unit died in any session. Damage taken was 4, 4, 6 and 8 of 30 squad HP.
+  - Enemies attacked 14 times in total (p1 4, p2 3, p3 3, p4 4). Last cycle they attacked 26 times.
+  - All four reports say the enemies are weak or the fights have no tension. p1 says "enemies did not threaten a unit in danger". p2 says "Too easy … No squad unit was in real danger".
+- **Enemy target choice ignores hit chance, and the logs show the cost.**
+  - The current rule is "lowest HP, tie lowest id" (`ai.rs:32–41`).
+  - **p4 line 27:** b at (1, -2) attacked Brask at `60% (base 75, height -15)` because Brask had 6 HP. Cog was also in reach:
+    - Cog had stood at (0, -1) since line 14 and had 10 HP.
+    - Blightling c at (-1, 0) was next to Cog too (line 20), so b's attack on Cog had flank +20.
+    - Cog was not braced (it discarded brace at line 27).
+    - So b passed up a flanked attack for a 60% one.
+  - Brace, cover and ridges only lower one roll today. They never change the enemy's choice of target. This makes the enemy the only side that does not play the odds.
+- **This fits the design.** Pillar 4 says "every step is tactical". With this rule, brace, cover and height also decide which unit an enemy attacks. Enemy flanks also matter more, because a flanked unit becomes the preferred target. The change reuses `Game::hit_chance` and the `attack_target` function that THREATS already shares, so the view stays correct by construction.
+- **Not in this step:** the value tuning wishes (enemy HP and damage, jab, the 1 enemy AP lost after each attack, minerals). The data comes from one cycle of 4 sessions, and this AI change already raises enemy damage. Measure first.
 
 ## Tasks
-1. **`game/core/src/ai.rs`:**
-   - Extract `pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity>`. It returns the living foe within `in_reach(distance, range)` with the lowest HP, tie lowest id, and ignores AP.
-   - `choose_action` calls it when `ap >= Action::ATTACK_AP`. This must not change behaviour.
-   - Add one line to the module doc saying the THREATS view uses the same function.
-2. **`game/core/src/game.rs`, new private `fn threats(&self) -> Vec<Threat>`:**
-   - One entry per living enemy, in `self.units` order (by id).
-   - **`in_range`:** every living squad unit with `in_reach(distance, enemy range)`, sorted by id. Each one comes with `self.hit_chance(enemy, unit)`, so current statuses such as brace count.
-   - **`target`:** `ai::attack_target`.
-   - Return an empty Vec when `outcome` is `Some`.
-3. **`render_text`:** after the `SQUAD MINERALS:` line and before the blank line and `MAP`, add a section. Skip the whole section when the game is over.
-   - **Header:** `THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit in its range with the lowest HP, tie: lowest id; enemy attack = {ATTACK_AP} AP)`. Build it from the constant.
-   - **Enemy with a target:** `  {Enemy} [{id}] at {pos}: will attack {Target} [{id}]: {hit.describe()}, {damage} damage.` Take `damage` from the enemy's stats.
-   - **More squad units in range:** replace the final `.` with `; also in range: {Name} [{id}] {hit.describe()}` and end with `.`. List several units in id order, joined with `, `.
-   - **Enemy with nothing in range:** `  {Enemy} [{id}] at {pos}: no squad unit in range {range}; it walks toward the nearest squad unit.`
-4. **`snapshot`:**
-   - Add `threats` as an array of `{"enemy": id, "target": id|null, "in_range": [{"unit": id, "hit_chance": HitChance}]}`.
-   - Use the existing `HitChance` serde.
-   - When the game is over, `threats` is `[]`.
-5. **`game/headless/src/main.rs`:**
-   - In the MCP `instructions` and the `observe` tool description, add one sentence: the state has a THREATS section that shows which squad unit each enemy will attack next and at what hit chance.
-   - Do not rename any tool.
+1. **`game/core/src/ai.rs`, `attack_target`:**
+   - Among living foes within `in_reach(distance, range)`, pick the one with the **highest `game.hit_chance(me, foe).chance`**. On a tie, pick the **lowest HP**, then the **lowest id**.
+   - Use the final clamped `chance`, the value the roll uses. Two foes at 95% (clamped) are a tie.
+   - Implement it as a `min_by_key((Reverse(chance), hp, id))` or similar.
+   - The function still ignores AP. `choose_action` and `Game::threats` keep calling it, with no other change.
+2. **`ai.rs`, module doc:**
+   - Update rule 1 to: "attack the squad unit in range with the highest hit chance (cover, flank, height, distance, brace all count), tie: lowest HP, then lowest id".
+   - Remove the sentence "The hit chance … does not change the choice."
+   - Update the doc comment of `attack_target` to match.
+3. **`game/core/src/game.rs`, `threats_text` header:** change it to `THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit in its range with the highest hit chance, tie: lowest HP, then lowest id; enemy attack = {ATTACK_AP} AP)`. Keep building it from the constant.
+4. **Update existing tests**, only the ones listed here:
+   - **`THREATS_HEADER` constant in the game.rs tests:** use the new header text.
+   - **`ai.rs` `enemy_attack_uses_hit_chance` and `game.rs` `enemy_attack_event_shows_breakdown`:** Brask stands on scrub. Also set Ada's hex (0, 0) to `Terrain::Scrub`, so both have the same chance and the HP rule still picks Brask. All asserted strings stay the same.
+   - **`ai.rs` `enemy_attack_shows_height`:** Brask stands on a ridge. Also set (0, 0) to `Terrain::Ridge`, so the chances tie. All asserted strings stay the same, including "b stays below the ridge".
+   - **`threats_lowest_hp_and_enemy_flank`:** rename it `threats_best_chance_then_lowest_hp` and change it as described in the acceptance criteria.
+   - **Comments** that say "lowest HP" as the rule: update them.
+5. **`game/headless/src/main.rs`:** if any instruction or tool text states the enemy target rule, update it to the new rule. Do not rename any tool.
 
 ## Acceptance criteria
 - `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **These tests pass with their expected values unchanged:**
-  - all AI tests, flank, mine, discard, shuffle and spawn tests
-  - `SEED_7_MAP`, and the replay determinism tests
-- **Existing tests may change only for one reason:** a test that asserts exact render text or line positions around `SQUAD MINERALS` and `MAP`. It may be updated for the new section.
-- **Test setup for the new tests** (the same base as the flank tests):
-  - `test_clear_map` and `test_make_active(1)`.
-  - Ada (1) at (0, 0), Blightling a (4) at (2, 0) and Brask (2) at (3, 0).
-  - Cog (3) at (-2, 4), Blightling b (5) at (-5, 0) and Blightling c (6) at (0, -5).
-- **New tests in `game.rs`:**
-  - `threats_single_target` (base setup):
-    - The text contains the line `  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage.`
-    - The text contains the line `  Blightling b [5] at (-5, 0): no squad unit in range 1; it walks toward the nearest squad unit.`
-    - The text contains the header starting with `THREATS (each enemy's attack on its next turn`.
-    - The section comes after `SQUAD MINERALS:` and before `MAP`.
-    - In the snapshot, the threat for 4 has `target` 2 and one `in_range` entry: unit 2, `hit_chance.chance` 75. The threat for 5 has `target` null and `in_range` `[]`.
-  - `threats_lowest_hp_and_enemy_flank`:
-    - Setup: the base setup plus Ada at (1, 0) and b at (1, 1).
-    - The text contains `  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage; also in range: Brask [2] 75% to hit (base 75).`
-    - The text contains `  Blightling b [5] at (1, 1): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage.`
-    - Then `test_set_hp(2, 4)`. The line for a now reads `will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada [1] 95% to hit (base 75, flank +20).`
-  - `threat_matches_enemy_attack`:
-    - Setup: the base setup, b and c destroyed with `test_damage(…, 99)`, and `test_set_hp(2, 4)`.
-    - The THREATS line for a names Brask at `75% to hit (base 75)`.
-    - With `test_force_rolls(&[0])`, squad units only `end_turn` until a has acted. The first `Blightling a attacks` event starts with `Blightling a attacks Brask [2]: 75% to hit (base 75), roll 0, HIT`.
-  - `threats_hidden_when_game_over`: after a victory (all enemies destroyed), `render_text` has no `THREATS` line and `snapshot()["threats"]` is `[]`.
-  - `ai_attack_target_unchanged`: `ai::attack_target` returns the same unit that the existing `enemy_ai_attacks_lowest_hp_adjacent` setups attack (Brask, then Ada on the HP tie).
-- **Headless:** the existing tests pass. A new test checks three things:
-  - the `instructions` contain `THREATS`
-  - the `observe` tool description contains `THREATS`
-  - an `observe` call on a new session returns text that contains `THREATS (`
+  - `enemy_ai_attacks_lowest_hp_adjacent` and `ai_attack_target_unchanged`. Ada and Brask have equal hit chances in these setups, so HP decides. If seed 1 terrain makes their chances differ, stop and report. Do not change the expected values.
+  - `threats_single_target` (only the header constant changes) and `threat_matches_enemy_attack`.
+  - All other AI tests, and the flank, mine, discard, shuffle, spawn, `SEED_7_MAP` and replay determinism tests.
+- **Expected values may change only in the tests listed in Task 4.** If any other test fails, report it and do not edit it.
+- **`threats_best_chance_then_lowest_hp`** (base setup from the flank tests, plus Ada at (1, 0) and b at (1, 1)):
+  - **Base:** a's line is `  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage; also in range: Brask [2] 75% to hit (base 75).` In JSON, a's `target` is 1 and b's `target` is 1.
+  - **After `test_set_hp(2, 4)`:** a's line is **unchanged**, and its target is still Ada, because 95 > 75 beats the lower HP. JSON `target` for 4 is 1.
+  - **Ada plays brace** (`test_set_hand(1, &[Card::Brace])`, then `play brace`). Ada is now at 75 (flank +20, brace -20), the same as Brask, so the tie goes to the lower HP:
+    - a's line is exactly `  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada [1] 75% to hit (base 75, flank +20, brace -20).` JSON `target` for 4 is 2.
+    - b's line is exactly `  Blightling b [5] at (1, 1): will attack Ada [1]: 75% to hit (base 75, flank +20, brace -20), 2 damage.`, because Ada is the only unit in its range. JSON `in_range[0].hit_chance.brace` is `BRACE_MODIFIER`.
+- **New test in `ai.rs`, `enemy_ai_prefers_best_hit_chance`**, on seed 1 with `test_clear_map()` and b placed at (1, -1), next to Ada (0, 0) and Brask (1, 0):
+  - **Cover beats low HP:**
+    - Setup: `test_set_hp(2, 4)`, set (1, 0) to `Terrain::Scrub`, `test_force_rolls(&[0])`. Ada and Cog end their turns.
+    - The event `Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 8/10. AP left: 1.` is present.
+    - Brask's HP is still 4.
+    - Before the turns, `ai::attack_target` on b returns Ada.
+  - **Brace moves the attack:**
+    - Setup: a new game with the same setup but no scrub. Then `test_set_hp(1, 4)`. Ada is active: `test_set_hand(1, &[Card::Brace])`, `play brace`, then Ada and Cog end their turns, with forced roll 0.
+    - b attacks Brask at `75% to hit (base 75)`, not Ada at 55%. Ada's HP stays 4.
+    - Before Ada's end_turn, the THREATS line for b names Brask.
+  - **The flank tie is clamped:**
+    - Setup: both candidate chances clamp to 95. For example, Ada on a ridge and both Ada and Brask flanked. Or use any setup where `hit_chance(...).chance == 95` for two units that have different raw totals.
+    - The lower-HP unit is chosen.
+- **THREATS stays consistent:** in every new test, the THREATS `target` equals the unit that the enemy then attacks.
+- **Headless:** the existing tests pass, including the THREATS checks.
 
 ## Out of scope
-- **AI behaviour changes:** target choice, enemies using spare AP, enemy flanking on purpose, seeking ridges.
-- **Movement prediction:** predicting enemy paths or steps, a multi-turn forecast, and "can reach you this turn" for enemies that are not in range.
-- **Value changes:** HP, damage, AP, speed, range, hit-chance values, card values, deck contents, `HAND_SIZE`, or the discard rule.
-- **Other UI:** lethal-hit markers, "AP unused" or "cards will be discarded" warnings on `end_turn`, reshuffle previews, neighbour lists per enemy, and changes to legal-action descriptions.
-- **Line of sight, minerals use, new terrain, new actions or cards.**
+- **Other AI changes:** movement and pathing, seeking ridges or flank hexes, using the spare enemy AP, focus fire across enemies, and kill-priority rules.
+- **Value changes:** HP, damage, AP, speed, range, hit-chance modifiers, `MIN_HIT`/`MAX_HIT`, card values, deck contents, `HAND_SIZE`, the discard rule.
+- **New UI:** wasted-card or "AP unused" warnings, a raw (unclamped) hit total, and changes to legal-action or card descriptions.
+- **Content:** new actions, cards, terrain, enemy types, line of sight, mineral use.
 - **Harness and tools:** changes to the harness crate, metrics, call limits, `harness.toml` or `tools/`, and renaming the MCP tools `observe`, `actions`, `act` or `log`.
 - **Anything from MVP 2 or later.** Changes to `docs/DESIGN.md`.
