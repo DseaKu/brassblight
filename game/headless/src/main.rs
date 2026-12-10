@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -192,7 +192,7 @@ fn tools() -> Value {
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), attacks on enemies within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end),attacks on enemies within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -200,7 +200,7 @@ fn tools() -> Value {
             "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex),'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -495,6 +495,28 @@ mod tests {
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'mine' needs two coordinates. Use 'mine <q> <r>'"), "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
+    }
+
+    #[test]
+    fn tools_mention_flank() {
+        let mut s = session(1);
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("flank <q> <r>"), "{instructions}");
+        assert!(instructions.contains("'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes"), "{instructions}");
+        let actions_desc = tool_description("actions");
+        assert!(actions_desc.contains("flank <q> <r>"), "{actions_desc}");
+        assert!(actions_desc.contains("('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes"), "{actions_desc}");
+        let arg = tools()[2]["inputSchema"]["properties"]["action"]["description"].as_str().unwrap().to_string();
+        assert!(arg.contains("flank <q> <r>"), "{arg}");
+        assert!(arg.contains("'flank <q> <r>' (absolute hex exactly 2 steps away"), "{arg}");
+
+        // A flank without coordinates gives an example and the legal actions.
+        let (text, is_error) = act(&mut s, "flank");
+        assert!(is_error);
+        assert!(text.starts_with("ERROR: 'flank' needs two coordinates"), "{text}");
+        assert!(text.starts_with("ERROR: 'flank' needs two coordinates. Use 'flank <q> <r>'"), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
     }
 
     #[test]

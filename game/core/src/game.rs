@@ -1,8 +1,9 @@
 //! Game state and rules: one hex map, the squad against three enemies, speed order, AP,
 //! move, climb onto ridges (high ground), mine an adjacent rock into scrub (squad only, +1 squad
-//! mineral), attack within the attacker's range with a hit chance (cover, flanking, height,
-//! distance, aim, brace), cards (see `cards`), end turn, death, and the win/loss outcome. Enemy
-//! turns run automatically (see `ai`).
+//! mineral), flank (squad only: dash exactly 2 hexes onto a free hex next to an enemy that another
+//! squad unit already stands next to), attack within the attacker's range with a hit chance (cover,
+//! flanking, height, distance, aim, brace), cards (see `cards`), end turn, death, and the win/loss
+//! outcome. Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
@@ -32,6 +33,8 @@ pub const DISTANCE_PENALTY: i32 = -10;
 pub const MIN_HIT: i32 = 5;
 /// Highest possible hit chance, in percent.
 pub const MAX_HIT: i32 = 95;
+/// The exact hex distance of a flank dash.
+pub const FLANK_DISTANCE: i32 = 2;
 
 /// Clamps a raw hit chance (base plus modifiers) to `MIN_HIT..=MAX_HIT`.
 pub fn clamp_hit(raw: i32) -> u32 {
@@ -170,6 +173,9 @@ pub enum Action {
     Climb { to: Hex },
     /// Break an adjacent rock into rubble (scrub).
     Mine { at: Hex },
+    /// Squad only: dash exactly `FLANK_DISTANCE` hexes, through a free hex, onto a free hex next
+    /// to an enemy that another squad unit already stands next to.
+    Flank { to: Hex },
     /// Attack an enemy at hex distance `1..=range` of the attacker.
     Attack { target: u32 },
     /// Play a card from the hand. Only Jab takes a `target` (a unit id).
@@ -181,6 +187,7 @@ impl Action {
     pub const MOVE_AP: u32 = 1;
     pub const CLIMB_AP: u32 = 2;
     pub const MINE_AP: u32 = 1;
+    pub const FLANK_AP: u32 = 1;
     pub const ATTACK_AP: u32 = 2;
 
     pub fn ap_cost(&self) -> u32 {
@@ -188,21 +195,24 @@ impl Action {
             Action::Move { .. } => Self::MOVE_AP,
             Action::Climb { .. } => Self::CLIMB_AP,
             Action::Mine { .. } => Self::MINE_AP,
+            Action::Flank { .. } => Self::FLANK_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
             Action::EndTurn => 0,
         }
     }
 
-    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `attack <unit id>`, `play aim`,
-    /// `play brace`, `play jab <unit id>` or `end_turn`. `play jab` without a target parses; `act` rejects it
-    /// with a reason.
+    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`,
+    /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>` or `end_turn`. `play jab`
+    /// without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
         let play_help = "Use 'play aim', 'play brace' or 'play jab <unit id>', e.g. 'play jab 4'.";
         let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
         let mine_help = "Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.";
+        let flank_help = "Use 'flank <q> <r>' with the absolute coordinates of a free hex 2 steps away next to an \
+                          enemy that another squad unit stands next to, e.g. 'flank 2 -1'.";
         let coords = |q: &str, r: &str| -> Result<Hex, String> {
             let q = q.parse().map_err(|_| format!("bad q value: {q}"))?;
             let r = r.parse().map_err(|_| format!("bad r value: {r}"))?;
@@ -215,6 +225,8 @@ impl Action {
             ["climb", ..] => Err(format!("'{s}' needs two coordinates. {climb_help}")),
             ["mine", q, r] => Ok(Action::Mine { at: coords(q, r).map_err(|e| format!("{e}. {mine_help}"))? }),
             ["mine", ..] => Err(format!("'{s}' needs two coordinates. {mine_help}")),
+            ["flank", q, r] => Ok(Action::Flank { to: coords(q, r).map_err(|e| format!("{e}. {flank_help}"))? }),
+            ["flank", ..] => Err(format!("'{s}' needs two coordinates. {flank_help}")),
             ["attack", id] => {
                 let target = id
                     .parse()
@@ -237,9 +249,9 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, attack, play, end_turn. \
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, attack, play, end_turn. \
                  Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', \
-                 'attack 4', 'play aim', 'play jab 4' or 'end_turn'."
+                 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4' or 'end_turn'."
             )),
         }
     }
@@ -251,6 +263,7 @@ impl fmt::Display for Action {
             Action::Move { to } => write!(f, "move {} {}", to.q, to.r),
             Action::Climb { to } => write!(f, "climb {} {}", to.q, to.r),
             Action::Mine { at } => write!(f, "mine {} {}", at.q, at.r),
+            Action::Flank { to } => write!(f, "flank {} {}", to.q, to.r),
             Action::Attack { target } => write!(f, "attack {target}"),
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
@@ -270,8 +283,8 @@ pub struct ActionInfo {
     pub action: String,
     pub ap_cost: u32,
     pub description: String,
-    /// Hit chance in percent for attacks and jabs. `None` for moves, climbs, mines, aim, brace and
-    /// `end_turn`.
+    /// Hit chance in percent for attacks and jabs. `None` for moves, climbs, mines, flanks, aim,
+    /// brace and `end_turn`.
     pub hit_chance: Option<u32>,
 }
 
@@ -680,7 +693,7 @@ impl Game {
 
     /// Why `action` is not legal for the active unit now. All failed checks, joined with `; `.
     /// Checks that make the other checks meaningless return alone: an unknown unit id, a hex off
-    /// the map, a target on the acting unit's side, and an enemy that tries to mine.
+    /// the map, a target on the acting unit's side, and an enemy that tries to mine or flank.
     fn illegal_reason(&self, action: &Action) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
@@ -753,6 +766,36 @@ impl Game {
                 }
                 if terrain != Terrain::Rock {
                     reasons.push(format!("{at} is not rock ({})", terrain.name()));
+                }
+            }
+            Action::Flank { to } => {
+                let Some(terrain) = self.map.get(to) else {
+                    return format!("{to} is off the map");
+                };
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot flank");
+                }
+                if ap < Action::FLANK_AP {
+                    reasons.push(format!("{name} has {ap} AP, a flank needs {}", Action::FLANK_AP));
+                }
+                let d = here.distance(to);
+                if d != FLANK_DISTANCE {
+                    reasons.push(format!("{to} is not {FLANK_DISTANCE} hexes from {name} at {here} (distance {d})"));
+                }
+                if !terrain.passable() {
+                    reasons.push(format!("{to} is rock"));
+                }
+                if terrain.is_high() {
+                    reasons.push(format!("{to} is a ridge: a flank cannot end on a ridge"));
+                }
+                if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
+                    reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                }
+                if self.flanked_targets(e, to).is_empty() {
+                    reasons.push(format!("no enemy next to {to} has another squad unit next to it"));
+                }
+                if d == FLANK_DISTANCE && self.flank_via(e, to).is_none() {
+                    reasons.push(format!("no free hex without rock or ridge between {here} and {to}"));
                 }
             }
             Action::Attack { target } => {
@@ -836,14 +879,90 @@ impl Game {
         ids
     }
 
+    /// Sorts units by id.
+    fn by_id(&self, mut units: Vec<Entity>) -> Vec<Entity> {
+        units.sort_by_key(|u| self.unit(*u).id);
+        units
+    }
+
+    /// The living units of `e`'s side, other than `e`, that stand next to unit `t`, sorted by id.
+    fn allies_next_to(&self, e: Entity, t: Entity) -> Vec<Entity> {
+        let side = self.unit(e).faction;
+        let at = self.pos(t);
+        self.by_id(
+            self.units
+                .iter()
+                .copied()
+                .filter(|a| *a != e && *a != t && self.unit(*a).faction == side && self.pos(*a).distance(at) == 1)
+                .collect(),
+        )
+    }
+
+    /// The living enemies of `e`, sorted by id, that have another living unit of `e`'s side (not
+    /// `e`) next to them, each with those units.
+    fn flanked_foes(&self, e: Entity) -> Vec<(Entity, Vec<Entity>)> {
+        let side = self.unit(e).faction;
+        let foes = self.by_id(self.units.iter().copied().filter(|t| self.unit(*t).faction != side).collect());
+        foes.into_iter()
+            .filter_map(|t| {
+                let allies = self.allies_next_to(e, t);
+                (!allies.is_empty()).then_some((t, allies))
+            })
+            .collect()
+    }
+
+    /// The flanked targets of a flank by `e` onto `to`: the enemies next to `to` (by id) that
+    /// another squad unit (not `e`) stands next to, each with those squad units (by id). The
+    /// moving unit never counts, wherever it stands.
+    fn flanked_targets(&self, e: Entity, to: Hex) -> Vec<(Entity, Vec<Entity>)> {
+        self.flanked_foes(e).into_iter().filter(|(t, _)| self.pos(*t).distance(to) == 1).collect()
+    }
+
+    /// A hex a flank may pass through or end on: passable, not a ridge, and free of units.
+    fn flank_open(&self, h: Hex) -> bool {
+        self.map.is_passable(h) && !self.map.is_high(h) && self.unit_at(h).is_none()
+    }
+
+    /// The hex a flank by `e` onto `to` passes through: the first hex in `Hex::neighbors` order of
+    /// `e`'s hex that is next to `to`, passable, not a ridge and free of units. `None` when there
+    /// is no such hex (then the flank is not legal).
+    fn flank_via(&self, e: Entity, to: Hex) -> Option<Hex> {
+        self.pos(e).neighbors().into_iter().find(|n| n.distance(to) == 1 && self.flank_open(*n))
+    }
+
+    /// True when `e` may flank onto `to`, AP aside: `to` is exactly `FLANK_DISTANCE` hexes away,
+    /// passable, not a ridge and free; it has a flanked target; and there is a via hex.
+    fn flank_fits(&self, e: Entity, to: Hex) -> bool {
+        self.pos(e).distance(to) == FLANK_DISTANCE
+            && self.flank_open(to)
+            && !self.flanked_targets(e, to).is_empty()
+            && self.flank_via(e, to).is_some()
+    }
+
+    /// `Blightling a [4] (already next to it: Brask [2]) and Blightling b [5] (...)`.
+    fn flank_targets_text(&self, e: Entity, to: Hex) -> String {
+        let targets: Vec<String> = self
+            .flanked_targets(e, to)
+            .into_iter()
+            .map(|(t, allies)| {
+                let allies: Vec<String> = allies.into_iter().map(|a| self.label(a)).collect();
+                format!("{} (already next to it: {})", self.label(t), allies.join(", "))
+            })
+            .collect();
+        targets.join(" and ")
+    }
+
     /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, mines
-    /// (squad only), attacks (by target id), card plays (aim, brace, then jab by target id),
-    /// `end_turn`. Moves, climbs and mines follow `Hex::neighbors` order. Empty when the game is
-    /// over.
+    /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab
+    /// by target id), `end_turn`. Moves, climbs and mines follow `Hex::neighbors` order. Flanks go
+    /// through the flanked enemies by id and, for each, through its `Hex::neighbors` in order; each
+    /// destination is listed once. Empty when the game is over.
     ///
     /// A move goes to an adjacent passable free hex, but onto a ridge only from another ridge.
     /// A climb goes from low ground onto an adjacent free ridge. A mine breaks an adjacent rock
-    /// into scrub. An attack reaches enemies within the unit's range; a jab reaches adjacent
+    /// into scrub. A flank dashes exactly `FLANK_DISTANCE` hexes through a free hex (no rock, no
+    /// ridge) onto a free hex (no rock, no ridge) next to an enemy that another squad unit already
+    /// stands next to. An attack reaches enemies within the unit's range; a jab reaches adjacent
     /// enemies only.
     pub(crate) fn legal_actions_raw(&self) -> Vec<Action> {
         if self.outcome.is_some() {
@@ -874,6 +993,18 @@ impl Game {
             for n in here.neighbors() {
                 if self.map.get(n) == Some(Terrain::Rock) {
                     out.push(Action::Mine { at: n });
+                }
+            }
+        }
+        // Only squad units flank, so enemies (and the AI) never get flank actions.
+        if ap >= Action::FLANK_AP && self.unit(e).faction == Faction::Squad {
+            let mut seen: Vec<Hex> = Vec::new();
+            for (t, _) in self.flanked_foes(e) {
+                for to in self.pos(t).neighbors() {
+                    if !seen.contains(&to) && self.flank_fits(e, to) {
+                        seen.push(to);
+                        out.push(Action::Flank { to });
+                    }
                 }
             }
         }
@@ -940,6 +1071,12 @@ impl Game {
                         "Mine the rock at {at}: it becomes scrub (passable, cover {COVER_SCRUB} for a unit on it), \
                          {:+} squad mineral. Arguments are absolute target coordinates.",
                         Self::MINERALS_PER_ROCK
+                    ),
+                    Action::Flank { to } => format!(
+                        "Flank: dash {FLANK_DISTANCE} hexes via {} to {to} and end next to {}. Squad attacks on a \
+                         flanked enemy get flank {FLANK_BONUS:+}. Arguments are absolute target coordinates.",
+                        self.flank_via(me, *to).expect("a legal flank has a via hex"),
+                        self.flank_targets_text(me, *to)
                     ),
                     Action::Attack { target } => {
                         let t = self.entity_by_id(*target).expect("attack target");
@@ -1021,6 +1158,17 @@ impl Game {
                     Terrain::Scrub.name(),
                     self.minerals
                 );
+                self.log(msg.clone());
+                msg
+            }
+            Action::Flank { to } => {
+                // No roll: a flank always works and uses no rng. The via hex depends on the start
+                // hex, so it is found before the unit moves.
+                let via = self.flank_via(e, to).expect("a legal flank has a via hex");
+                let targets: Vec<String> = self.flanked_targets(e, to).into_iter().map(|(t, _)| self.label(t)).collect();
+                self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+                let ap = self.spend_ap(e, action.ap_cost());
+                let msg = format!("{name} flanks {}: dashes via {via} to {to}. AP left: {ap}.", targets.join(" and "));
                 self.log(msg.clone());
                 msg
             }
@@ -1192,7 +1340,9 @@ impl Game {
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
-             into scrub ({}) and gives the squad {} mineral; attack = {} AP, an enemy within the attacker's \
+             into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
+             hexes (through a free hex; no rock or ridge on the way or at the end) onto a free hex next to an enemy \
+             that another squad unit already stands next to; attack = {} AP, an enemy within the attacker's \
              range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it; \
@@ -1204,6 +1354,7 @@ impl Game {
             Terrain::Rock.glyph(),
             Terrain::Scrub.glyph(),
             Self::MINERALS_PER_ROCK,
+            Action::FLANK_AP,
             Action::ATTACK_AP,
             cards::CARD_AP
         );
@@ -2026,7 +2177,7 @@ mod tests {
         assert!(Action::parse("attack a").is_err());
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
-            assert!(err.contains("move, climb, mine, attack, play, end_turn"), "{err}");
+            assert!(err.contains("move, climb, mine, flank, attack, play, end_turn"), "{err}");
             assert!(err.contains("'climb 1 -1'"), "{err}");
             assert!(err.contains("'mine 1 -1'"), "{err}");
         }
@@ -2696,14 +2847,15 @@ mod tests {
         let texts = action_texts(&g);
         assert!(texts.contains(&"climb 1 -1".to_string()), "{texts:?}");
         assert!(!texts.contains(&"move 1 -1".to_string()), "{texts:?}");
-        // Order: moves, climbs, mines, attacks, card plays, end_turn.
+        // Order: moves, climbs, mines, flanks, attacks, card plays, end_turn.
         let rank = |a: &Action| match a {
             Action::Move { .. } => 0,
             Action::Climb { .. } => 1,
             Action::Mine { .. } => 2,
-            Action::Attack { .. } => 3,
-            Action::Play { .. } => 4,
-            Action::EndTurn => 5,
+            Action::Flank { .. } => 3,
+            Action::Attack { .. } => 4,
+            Action::Play { .. } => 5,
+            Action::EndTurn => 6,
         };
         let ranks: Vec<u8> = g.legal_actions_raw().iter().map(rank).collect();
         assert!(ranks.is_sorted(), "{texts:?}");
@@ -3319,7 +3471,7 @@ mod tests {
         assert!(
             rules.contains(
                 "moving along or down a ridge is a normal move; mine = 1 AP, squad only, turns an adjacent rock (#) \
-                 into scrub (\") and gives the squad 1 mineral; attack = 2 AP"
+                 into scrub (\") and gives the squad 1 mineral; flank = 1 AP"
             ),
             "{rules}"
         );
@@ -3531,5 +3683,356 @@ mod tests {
         assert!(cards_line.contains(DECK_CYCLE_TEXT), "{cards_line}");
         assert!(cards_line.contains("At the end of its turn a unit discards all unplayed cards."), "{cards_line}");
         assert!(!cards_line.contains("stay in the hand"), "{cards_line}");
+    }
+
+    // ----- Flank -----
+
+    /// Game seed 1 on a plain map. Ada [1] is active with 3 AP at (0, 0); Blightling a [4] stands
+    /// at (2, 0) with Brask [2] next to it at (3, 0). Cog [3] at (-2, 4), Blightling b [5] at
+    /// (-5, 0) and Blightling c [6] at (0, -5) are far away. Ada may flank onto (2, -1) and (1, 1).
+    fn flank_setup() -> Game {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        g.test_make_active(1);
+        g.test_place(1, ORIGIN);
+        g.test_place(4, Hex::new(2, 0));
+        g.test_place(2, Hex::new(3, 0));
+        g.test_place(3, Hex::new(-2, 4));
+        // Blightling c starts on (-5, 0) in seed 1, so it moves away before b moves there.
+        g.test_place(6, Hex::new(0, -5));
+        g.test_place(5, Hex::new(-5, 0));
+        assert_eq!(active_name(&g), "Ada");
+        assert_eq!(g.vitals(g.test_entity(1)).ap, 3);
+        g
+    }
+
+    /// The listed flank actions, in order.
+    fn flank_texts(g: &Game) -> Vec<String> {
+        action_texts(g).into_iter().filter(|t| t.starts_with("flank ")).collect()
+    }
+
+    const FLANK_2_M1_DESCRIPTION: &str = "Flank: dash 2 hexes via (1, 0) to (2, -1) and end next to Blightling a [4] \
+                                          (already next to it: Brask [2]). Squad attacks on a flanked enemy get flank \
+                                          +20. Arguments are absolute target coordinates.";
+
+    #[test]
+    fn parse_flank() {
+        let flank = Action::Flank { to: Hex::new(2, -1) };
+        for s in ["flank 2 -1", "flank (2, -1)", "flank [2, -1]"] {
+            assert_eq!(Action::parse(s).unwrap(), flank, "{s}");
+        }
+        // Round trip through Display.
+        assert_eq!(flank.to_string(), "flank 2 -1");
+        assert_eq!(Action::parse(&flank.to_string()).unwrap(), flank);
+        assert_eq!(Action::Flank { to: Hex::new(-3, 2) }.to_string(), "flank -3 2");
+        assert_eq!(flank.ap_cost(), 1);
+        assert_eq!(Action::FLANK_AP, 1);
+
+        // The JSON form round-trips too.
+        let json = serde_json::to_value(&flank).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "flank", "to": { "q": 2, "r": -1 } }));
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), flank);
+
+        // The wrong number of arguments: an error with the help text.
+        for s in ["flank", "flank 1", "flank 1 2 3"] {
+            let err = Action::parse(s).unwrap_err();
+            assert!(err.starts_with(&format!("'{s}' needs two coordinates. ")), "{s}: {err}");
+            assert!(err.contains("flank <q> <r>"), "{s}: {err}");
+            assert!(err.contains("e.g. 'flank 2 -1'"), "{s}: {err}");
+        }
+        assert_eq!(
+            Action::parse("flank").unwrap_err(),
+            "'flank' needs two coordinates. Use 'flank <q> <r>' with the absolute coordinates of a free hex 2 steps \
+             away next to an enemy that another squad unit stands next to, e.g. 'flank 2 -1'."
+        );
+        let err = Action::parse("flank x 1").unwrap_err();
+        assert!(err.starts_with("bad q value: x. Use 'flank <q> <r>'"), "{err}");
+
+        // The unknown-action message names the verb and an example.
+        let err = Action::parse("fly 1 2").unwrap_err();
+        assert!(err.contains("Valid verbs: move, climb, mine, flank, attack, play, end_turn."), "{err}");
+        assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
+    }
+
+    #[test]
+    fn flank_listed() {
+        let mut g = flank_setup();
+        // A rock next to Ada, so a mine is listed too. It is on no flank path.
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
+        assert_eq!(flank_texts(&g), ["flank 2 -1", "flank 1 1"]);
+
+        // After the mines, before the attacks.
+        let raw = g.legal_actions_raw();
+        let is_flank = |a: &Action| matches!(a, Action::Flank { .. });
+        let first = raw.iter().position(is_flank).expect("a flank");
+        let last = raw.iter().rposition(is_flank).expect("a flank");
+        assert_eq!(&raw[first..=last], [Action::Flank { to: Hex::new(2, -1) }, Action::Flank { to: Hex::new(1, 1) }]);
+        assert_eq!(raw[first - 1], Action::Mine { at: Hex::new(-1, 0) });
+        assert_eq!(raw[last + 1], Action::Attack { target: 4 });
+        assert!(
+            raw[..first].iter().all(|a| matches!(a, Action::Move { .. } | Action::Climb { .. } | Action::Mine { .. })),
+            "{raw:?}"
+        );
+
+        for text in ["flank 2 -1", "flank 1 1"] {
+            let info = info_for(&g, text);
+            assert_eq!((info.ap_cost, info.hit_chance), (1, None), "{text}");
+        }
+        assert_eq!(info_for(&g, "flank 2 -1").description, FLANK_2_M1_DESCRIPTION);
+        assert_eq!(
+            info_for(&g, "flank 1 1").description,
+            "Flank: dash 2 hexes via (1, 0) to (1, 1) and end next to Blightling a [4] (already next to it: Brask \
+             [2]). Squad attacks on a flanked enemy get flank +20. Arguments are absolute target coordinates."
+        );
+        // Neither the moves nor the attack changed: Ada can still step onto (1, 0) or shoot a.
+        assert!(action_texts(&g).contains(&"move 1 0".to_string()));
+    }
+
+    #[test]
+    fn flank_moves_and_sets_up_attack() {
+        let mut g = flank_setup();
+        let ada = g.test_entity(1);
+        // From (0, 0), at distance 2: Brask already flanks a, but the distance costs 10.
+        assert!(info_for(&g, "attack 4").description.contains("85% to hit (base 75, flank +20, distance -10)."));
+
+        // A flank uses no rng: the next value is the same before and after.
+        let mut rng_before = g.rng.clone();
+        let msg = g.test_act("flank 2 -1");
+        assert_eq!(rng_before.next_u64(), g.rng.clone().next_u64());
+        assert_eq!(msg, "Ada flanks Blightling a [4]: dashes via (1, 0) to (2, -1). AP left: 2.");
+        assert_eq!(*g.test_event_texts().last().unwrap(), msg);
+        assert_eq!(g.pos(ada), Hex::new(2, -1));
+        assert_eq!(g.vitals(ada).ap, 2);
+        assert_eq!(active_name(&g), "Ada");
+
+        // Now next to a, with Brask on the other side.
+        let info = info_for(&g, "attack 4");
+        assert!(info.description.contains("95% to hit (base 75, flank +20)."), "{}", info.description);
+        assert_eq!(info.hit_chance, Some(95));
+
+        // The flank used no roll: the first forced roll goes to the attack.
+        g.test_force_rolls(&[50]);
+        let msg = g.test_act("attack 4");
+        assert!(msg.contains("roll 50"), "{msg}");
+        assert_eq!(
+            msg,
+            "Ada attacks Blightling a [4]: 95% to hit (base 75, flank +20), roll 50, HIT for 3 damage. Blightling a HP \
+             5/8. AP left: 0."
+        );
+        assert_eq!(*g.test_event_texts().last().unwrap(), msg);
+    }
+
+    #[test]
+    fn flank_via_avoids_blocks() {
+        let via = |g: &Game, text: &str| -> String {
+            let desc = info_for(g, text).description;
+            let rest = desc.strip_prefix("Flank: dash 2 hexes via ").unwrap_or_else(|| panic!("{desc}"));
+            rest[..rest.find(" to ").expect("to")].to_string()
+        };
+
+        // Rock on (1, 0): the next free hex next to the destination, in neighbor order.
+        let mut g = flank_setup();
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Rock);
+        assert_eq!(flank_texts(&g), ["flank 2 -1", "flank 1 1"]);
+        assert_eq!(via(&g, "flank 2 -1"), "(1, -1)");
+        assert_eq!(via(&g, "flank 1 1"), "(0, 1)");
+
+        // A ridge on (1, 0) blocks the way too.
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        assert_eq!(via(&g, "flank 2 -1"), "(1, -1)");
+        assert_eq!(
+            g.test_act("flank 2 -1"),
+            "Ada flanks Blightling a [4]: dashes via (1, -1) to (2, -1). AP left: 2."
+        );
+
+        // So does a unit on (1, 0).
+        let mut g = flank_setup();
+        g.test_place(3, Hex::new(1, 0));
+        assert_eq!(via(&g, "flank 2 -1"), "(1, -1)");
+
+        // No free way at all: no flank is listed, and the reason names the blocked way.
+        let mut g = flank_setup();
+        for h in [Hex::new(1, 0), Hex::new(1, -1), Hex::new(0, 1)] {
+            g.test_set_terrain(h, Terrain::Rock);
+        }
+        assert!(flank_texts(&g).is_empty(), "{:?}", action_texts(&g));
+        let err = reject_with_frame(&mut g, "flank 2 -1");
+        assert!(err.contains("no free hex without rock or ridge between (0, 0) and (2, -1)"), "{err}");
+        assert_eq!(
+            err,
+            "'flank 2 -1' is not a legal action now: no free hex without rock or ridge between (0, 0) and (2, -1). \
+             Call the actions tool for the list."
+        );
+        assert_eq!(g.pos(g.test_entity(1)), ORIGIN);
+    }
+
+    #[test]
+    fn flank_rejections() {
+        let mut g = flank_setup();
+
+        // Distance 1: use move.
+        let err = reject_with_frame(&mut g, "flank 1 0");
+        assert!(err.contains("(1, 0) is not 2 hexes from Ada at (0, 0) (distance 1)"), "{err}");
+        assert_eq!(
+            err,
+            "'flank 1 0' is not a legal action now: (1, 0) is not 2 hexes from Ada at (0, 0) (distance 1). Call the \
+             actions tool for the list."
+        );
+
+        // Rock and ridge at the end.
+        let to = Hex::new(2, -1);
+        g.test_set_terrain(to, Terrain::Rock);
+        let err = reject_with_frame(&mut g, "flank 2 -1");
+        assert!(err.contains("is rock"), "{err}");
+        assert_eq!(err, "'flank 2 -1' is not a legal action now: (2, -1) is rock. Call the actions tool for the list.");
+        g.test_set_terrain(to, Terrain::Ridge);
+        let err = reject_with_frame(&mut g, "flank 2 -1");
+        assert!(err.contains("a flank cannot end on a ridge"), "{err}");
+        assert_eq!(
+            err,
+            "'flank 2 -1' is not a legal action now: (2, -1) is a ridge: a flank cannot end on a ridge. Call the \
+             actions tool for the list."
+        );
+        g.test_set_terrain(to, Terrain::Plain);
+
+        // Occupied.
+        g.test_place(3, to);
+        let err = reject_with_frame(&mut g, "flank 2 -1");
+        assert!(err.contains("(2, -1) is occupied by Cog"), "{err}");
+        assert_eq!(
+            err,
+            "'flank 2 -1' is not a legal action now: (2, -1) is occupied by Cog. Call the actions tool for the list."
+        );
+        g.test_place(3, Hex::new(-2, 4));
+
+        // Off the map returns alone.
+        assert_eq!(
+            reject_with_frame(&mut g, "flank 9 9"),
+            "'flank 9 9' is not a legal action now: (9, 9) is off the map. Call the actions tool for the list."
+        );
+
+        // 0 AP: nothing is listed. Other failed checks are joined with "; ".
+        g.test_set_ap(1, 0);
+        assert!(flank_texts(&g).is_empty());
+        let err = reject_with_frame(&mut g, "flank 2 -1");
+        assert!(err.contains("Ada has 0 AP, a flank needs 1"), "{err}");
+        assert_eq!(
+            err,
+            "'flank 2 -1' is not a legal action now: Ada has 0 AP, a flank needs 1. Call the actions tool for the list."
+        );
+        let err = reject_with_frame(&mut g, "flank 1 0");
+        assert!(
+            err.contains(": Ada has 0 AP, a flank needs 1; (1, 0) is not 2 hexes from Ada at (0, 0) (distance 1)."),
+            "{err}"
+        );
+        g.test_set_ap(1, 3);
+
+        // Brask moved away from a: a is no flanked enemy any more.
+        g.test_place(2, Hex::new(-3, 3));
+        assert!(flank_texts(&g).is_empty(), "{:?}", action_texts(&g));
+        let err = reject_with_frame(&mut g, "flank 2 -1");
+        assert!(err.contains("no enemy next to (2, -1) has another squad unit next to it"), "{err}");
+        assert_eq!(
+            err,
+            "'flank 2 -1' is not a legal action now: no enemy next to (2, -1) has another squad unit next to it. Call \
+             the actions tool for the list."
+        );
+
+        // The moving unit does not count: Ada next to a, Brask far away.
+        g.test_place(1, Hex::new(1, 0));
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).flank, 0);
+        let flank = Action::Flank { to: Hex::new(3, -1) };
+        assert!(!g.legal_actions_raw().contains(&flank));
+        assert!(flank_texts(&g).is_empty(), "{:?}", action_texts(&g));
+        let err = reject_with_frame(&mut g, "flank 3 -1");
+        assert!(err.contains("no enemy next to (3, -1) has another squad unit next to it"), "{err}");
+
+        // Nothing changed through the rejections.
+        let ada = g.test_entity(1);
+        assert_eq!((g.pos(ada), g.vitals(ada).ap), (Hex::new(1, 0), 3));
+        assert!(!g.test_event_texts().iter().any(|t| t.contains(" flanks ")));
+    }
+
+    #[test]
+    fn flank_lists_every_flanked_enemy() {
+        let mut g = flank_setup();
+        // b next to (2, -1) and to Ada; Cog next to b.
+        g.test_place(5, Hex::new(1, -1));
+        g.test_place(3, Hex::new(0, -1));
+        let texts = flank_texts(&g);
+        assert_eq!(texts.iter().filter(|t| *t == "flank 2 -1").count(), 1, "{texts:?}");
+        // b's other free neighbors at distance 2 have no way through: (1, -1) and (0, -1) are taken.
+        assert_eq!(texts, ["flank 2 -1", "flank 1 1"]);
+        let desc = info_for(&g, "flank 2 -1").description;
+        assert!(
+            desc.contains(
+                "Blightling a [4] (already next to it: Brask [2]) and Blightling b [5] (already next to it: Cog [3])"
+            ),
+            "{desc}"
+        );
+        // Only a is next to (1, 1).
+        assert!(info_for(&g, "flank 1 1").description.contains("end next to Blightling a [4] (already next to it: Brask [2])."));
+
+        let msg = g.test_act("flank 2 -1");
+        assert!(msg.starts_with("Ada flanks Blightling a [4] and Blightling b [5]"), "{msg}");
+        assert_eq!(msg, "Ada flanks Blightling a [4] and Blightling b [5]: dashes via (1, 0) to (2, -1). AP left: 2.");
+        assert_eq!(*g.test_event_texts().last().unwrap(), msg);
+
+        // Several squad units next to the same enemy are listed by id.
+        let mut g = flank_setup();
+        g.test_place(3, Hex::new(2, 1));
+        let desc = info_for(&g, "flank 2 -1").description;
+        assert!(desc.contains("Blightling a [4] (already next to it: Brask [2], Cog [3])."), "{desc}");
+    }
+
+    #[test]
+    fn enemies_never_flank() {
+        // Blightling b next to Brask: without the squad-only rule, a could flank Brask onto (4, 0).
+        let mut g = flank_setup();
+        g.test_place(5, Hex::new(4, -1));
+        g.test_make_active(4);
+        assert_eq!(active_name(&g), "Blightling a");
+        let legal = g.legal_actions_raw();
+        assert!(!legal.iter().any(|a| matches!(a, Action::Flank { .. })), "{legal:?}");
+        assert!(!matches!(ai::choose_action(&g), Action::Flank { .. }));
+        assert_eq!(g.illegal_reason(&Action::Flank { to: Hex::new(4, 0) }), "Blightling a cannot flank");
+        assert_eq!(g.illegal_reason(&Action::Flank { to: Hex::new(-4, 4) }), "Blightling a cannot flank");
+        assert_eq!(g.illegal_reason(&Action::Flank { to: Hex::new(9, 9) }), "(9, 9) is off the map");
+
+        // Whole games: enemies never get or pick a flank, and no event says one flanks.
+        for seed in 1..=20 {
+            let mut g = Game::new(seed);
+            let mut steps = 0;
+            while g.outcome().is_none() && g.round() <= 6 {
+                let action = if g.unit(g.active_unit()).faction == Faction::Enemy {
+                    let legal = g.legal_actions_raw();
+                    assert!(!legal.iter().any(|a| matches!(a, Action::Flank { .. })), "seed {seed}: {legal:?}");
+                    let a = ai::choose_action(&g);
+                    assert!(!matches!(a, Action::Flank { .. }), "seed {seed}: {a}");
+                    a
+                } else {
+                    Action::EndTurn
+                };
+                g.apply(&action);
+                steps += 1;
+                assert!(steps < 5000, "seed {seed}: too many steps");
+            }
+            assert!(!g.events().iter().any(|e| e.text.contains(" flanks ")), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn render_shows_flank() {
+        let text = Game::new(1).render_text();
+        let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
+        assert!(rules.contains("flank = 1 AP, squad only, dash exactly 2 hexes"), "{rules}");
+        assert!(
+            rules.contains(
+                "gives the squad 1 mineral; flank = 1 AP, squad only, dash exactly 2 hexes (through a free hex; no rock \
+                 or ridge on the way or at the end) onto a free hex next to an enemy that another squad unit already \
+                 stands next to; attack = 2 AP"
+            ),
+            "{rules}"
+        );
     }
 }
