@@ -210,9 +210,13 @@ fn build(root: &Path, cfg: &Config, dir: &Path, steps: &str, timeout: Duration) 
     Err(errors.unwrap_or_default())
 }
 
-/// cargo build + cargo test. Returns the end of the output on failure.
+/// cargo build + cargo clippy (no warnings) + cargo test. Returns the end of the output on failure.
 fn gate(root: &Path) -> Result<(), String> {
-    for args in [&["build", "--workspace"][..], &["test", "--workspace"][..]] {
+    for args in [
+        &["build", "--workspace"][..],
+        &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"][..],
+        &["test", "--workspace"][..],
+    ] {
         let out = Command::new("cargo").args(args).current_dir(root).output().map_err(|e| e.to_string())?;
         if !out.status.success() {
             let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

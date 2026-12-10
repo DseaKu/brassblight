@@ -99,8 +99,8 @@ RULES
 - Read docs/DESIGN.md for the design. Follow the step exactly; respect its Out of scope list.
 - Keep the MCP tool names observe, actions, act, log in game/headless. You may extend their output.
 - The game must stay deterministic for a given seed (use brassblight_core::Rng, never other randomness).
-- Add unit tests for the new rules. `cargo build --workspace` and `cargo test --workspace` must pass
-  with no warnings in your code.
+- Add unit tests for the new rules. The gate runs `cargo build --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. All three must pass.
 - If you add a new visible entity type, add an entry to assets/manifest.toml with status \"needs-sprite\"
   (create the file if it does not exist).
 {retry}

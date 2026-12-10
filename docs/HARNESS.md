@@ -62,7 +62,7 @@ Director (xhigh effort)
 1. **Start:** The harness reads `harness.toml` and makes the folder
    `runs/cycle-NNNN/`.
 2. **Build:** The builder implements `next-steps.md`.
-3. **Gate:** `cargo build` and `cargo test` must pass. If they fail, the builder
+3. **Gate:** `cargo build`, `cargo clippy -- -D warnings`, and `cargo test` must pass. If they fail, the builder
    gets a maximum of R retries. If all retries fail, git reverts to the last
    good commit and the cycle stops.
 4. **Director:** The director selects the orchestra for this cycle.
