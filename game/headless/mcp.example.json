@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "brassblight": {
+      "command": "./target/release/brassblight-headless",
+      "args": ["--seed", "1", "--log", "runs/manual/sessions/1/log.jsonl"]
+    }
+  }
+}

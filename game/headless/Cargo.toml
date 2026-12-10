@@ -1,0 +1,8 @@
+[package]
+name = "brassblight-headless"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+brassblight-core = { path = "../core" }
+serde_json.workspace = true
