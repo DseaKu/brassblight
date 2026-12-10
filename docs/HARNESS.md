@@ -162,7 +162,7 @@ model = "opus"
 effort = "xhigh"
 
 [logic]
-player_agents = 3
+player_agents = 4
 max_turns_per_session = 200   # game actions (act calls) per session
 seeds = "random"          # or a fixed list, e.g. [1, 2, 3]
 player_model = "haiku"
@@ -188,8 +188,8 @@ agent_timeout_minutes = 30    # kill an agent session after this time
 
 **Note:** The harness gives `model` and `effort` to each `claude -p` call with
 `--model` and `--effort`. Player agents also get `--mcp-config`,
-`--strict-mcp-config`, and `--allowedTools` with the game tools only.
-(Checked with Claude Code 2.1.335 on the dev PC.)
+`--strict-mcp-config`, and `--allowedTools` with the game tools only. (Checked
+with Claude Code 2.1.335 on the dev PC.)
 
 ## 9. Folder layout
 

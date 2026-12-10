@@ -16,7 +16,7 @@ model = "opus"
 effort = "xhigh"
 
 [logic]
-player_agents = 3
+player_agents = 4
 max_turns_per_session = 200   # game actions (act calls) per session
 seeds = "random"              # or a fixed list, e.g. [1, 2, 3]
 player_model = "haiku"
