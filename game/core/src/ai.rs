@@ -4,8 +4,10 @@
 //! never play cards.
 //!
 //! On its turn an enemy repeats these rules, one action at a time:
-//! 1. Next to a squad unit and AP >= 2: attack the adjacent squad unit with the lowest HP
-//!    (tie: lowest id). The hit chance (cover, flank, brace) does not change the choice.
+//! 1. A squad unit within the enemy's range (hex distance <= range; every Blightling has range 1,
+//!    so this means adjacent) and AP >= 2: attack the squad unit in range with the lowest HP
+//!    (tie: lowest id). The hit chance (cover, flank, height, distance, brace) does not change
+//!    the choice.
 //! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
 //!    hexes (ridges included), toward the nearest hex next to any squad unit. A step from low
 //!    ground onto a ridge is a climb: with AP >= 2 the enemy climbs, with less AP it ends the turn
@@ -13,8 +15,9 @@
 //! 3. Otherwise (no AP left, or no step possible): end the turn.
 //!
 //! Enemies do not seek high ground on purpose; they climb only when a ridge lies on their path.
+//! Pathing always aims for a hex next to a squad unit, whatever the enemy's range.
 
-use crate::game::{Action, Game};
+use crate::game::{Action, Game, in_reach};
 use crate::hex::Hex;
 use crate::map::HexMap;
 use bevy_ecs::entity::Entity;
@@ -29,9 +32,10 @@ pub(crate) fn choose_action(game: &Game) -> Action {
     let foes: Vec<Entity> = game.living().iter().copied().filter(|e| game.unit(*e).faction != faction).collect();
 
     if ap >= Action::ATTACK_AP {
+        let range = game.stats(me).range;
         let target = foes
             .iter()
-            .filter(|e| game.pos(**e).distance(here) == 1)
+            .filter(|e| in_reach(game.pos(**e).distance(here), range))
             .min_by_key(|e| (game.vitals(**e).hp, game.unit(**e).id));
         if let Some(t) = target {
             return Action::Attack { target: game.unit(*t).id };
@@ -298,6 +302,28 @@ mod tests {
         assert!(texts[i + 1].starts_with("Blightling b attacks Ada [1]: "), "{}", texts[i + 1]);
         assert!(texts[i + 1].contains("roll 0, HIT for 2 damage. Ada HP 8/10."), "{}", texts[i + 1]);
         assert_eq!(g.vitals(g.test_entity(1)).hp, 8);
+    }
+
+    #[test]
+    fn enemy_range_one_still_walks() {
+        // Blightling b at distance 2 from Ada (and 3 from Cog and Brask) on a plain map.
+        let start = Hex::new(-2, 0);
+        let mut g = only_blightling_b_at(start);
+        let b = g.test_entity(5);
+        assert_eq!(g.stats(b).range, 1);
+        assert_eq!(nearest_squad_distance(&g, b), 2);
+        g.test_force_rolls(&[0]);
+        let first = g.events().len();
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        let b_texts: Vec<&str> = texts.iter().copied().filter(|t| t.starts_with("Blightling b ")).collect();
+        // It steps next to Ada first, then attacks from there; no attack from distance 2.
+        assert!(b_texts[0].starts_with("Blightling b moves to "), "{texts:?}");
+        assert!(b_texts[0].ends_with("AP left: 2."), "{texts:?}");
+        assert!(b_texts[1].starts_with("Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT"), "{texts:?}");
+        assert!(!b_texts[1].contains("distance"), "{texts:?}");
+        assert_eq!(g.pos(b).distance(g.pos(g.test_entity(1))), 1);
     }
 
     #[test]

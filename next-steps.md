@@ -1,102 +1,113 @@
-# Next step: Distance — a ranged basic attack for Ada (range stat and distance modifier)
+# Next step: Mine — a 1-AP basic action that breaks an adjacent rock into rubble
 
 ## Why
-- **I found no engine bugs this cycle.** I checked every report claim that had evidence against the four session logs. All of them follow the rules:
-  - p1 and p4 report a MISS at 95% (p1 line 14 and p4 line 23, both `roll 95, MISS`). The roll is in 0..=99, and a hit needs `roll < chance` (`game.rs:37`, `game.rs:929`). So 95 misses at 95%, which is correct.
-  - p1 says the action list does not show damage. `strike_description` (`game.rs:790`) already prints `HP x/y, 3 damage` for each attack and jab, so the claim is wrong.
-  - p2 says Brask has "no attack card". The basic attack needs no card, and Brask attacked in p2 lines 21 and 31. The player was confused, as in cycle 4.
-  - p3 says Blightling a "did not act" in round 1. Blightling a has speed 6, so it acted first, before Ada (p3 line 1).
-  - Height works. In p2, Blightling a climbed (line 14) and then hit Ada with `height +15` (lines 23 and 33). Ada's attacks on it showed `height -15` (lines 16, 25 and 34).
-  - Enemies lose 1 AP after almost every attack ("1 AP unused, lost" in all four logs). This follows the AI rules, because enemies have no 1-AP action. It is a balance and AI question, not a bug.
-- **High ground exists, but squad players don't use it.**
-  - No session has a `climb` action (metrics `action_kinds`). In the logs, the only climb was by an enemy (p2 line 14).
-  - p3 and p4 say they never reached a ridge or tested height.
-  - The cause: every squad attack is adjacent. A ridge helps only when an enemy walks up next to it, so climbing 2 AP onto one is rarely worth it.
-- **The three squad units play the same.** All three have range 1 and the same HP, AP and damage. Only speed and deck differ.
-  - p1: "the repeated jab and attack cycle".
-  - p3: "repeated flank kills felt rote".
-  - p4: "the dull moments were the long walks".
-  - Ada's deck already has three Aim cards (`cards.rs:40`), so a long-range shooter fits her.
-- **MVP 1 is not complete.** Design §3.3 lists four hit-chance factors: cover, distance, height and flanking.
-  - Distance is the only factor still missing. `hit_chance` says "Distance does not apply yet" (`game.rs:572`).
-  - A range stat plus a distance modifier adds this factor and gives high ground a real use: shooting from a ridge.
-  - The basic actions `mine` and `flank` stay for later steps.
-- **Balance is context only.** p3 won in round 4 without a squad loss, and p1, p2 and p4 call the enemies weak. Do not tune in this step.
+- **I found no engine bugs this cycle.** I checked every report claim against the four session logs, and the logs show the rules working as written:
+  - p1 asks where the flank came from on Blightling a's 95% attack on Cog (p1 line 10). Cog attacked Blightling b in round 2 without moving (p1 line 13), so b at (0, 2) stood next to Cog. That gives `flank +20`, which is correct.
+  - p4 says enemies ignore cover and flank. This is wrong. Enemy attacks show `cover -25, height +15` (p1 line 28), `flank +20` (p1 line 10) and `brace -20` (p1 line 36, p4 line 22).
+  - p1 says Blightling a "did nothing with 1 HP left" in round 1. It had 8/8 HP at that point and moved twice (p1 line 1). It only dropped to 1 HP during Cog's turn (p1 line 6).
+  - p4 says the reshuffle was "not visible". Nobody's draw pile ran out while their hand had room. Brask held `brace, brace` and drew nothing. The reshuffle is covered by `reshuffle_when_draw_pile_empty`.
+  - Distance works: p1 lines 3, 11 and 29 show -10 and -20, and p4 line 2 shows -20. Out-of-reach and low-AP rejections are clear (p4 line 14).
+- **The last 1 AP is wasted in almost every turn.** Attacks cost 2 AP and units have 3 AP. The only 1-AP choices are a move or a card.
+  - 12 squad turns ended with `1 AP unused, lost` (p1: 3, p2: 1, p3: 5, p4: 3).
+  - 7 more turns used the last AP on a filler card that did nothing (`AP left: 0` after `play brace` or `play aim`). Examples are p1 lines 17 and 32, p2 lines 23 and 39, p3 line 27, and p4 lines 4 and 15. In p4 line 15, Ada played Aim with 0 AP left, so it could never be used.
+  - p3: "Half the squad's AP was often lost to end-of-turn with nothing to spend it on." p2 and p4 complain about dead brace cards.
+- **MVP 1 is not complete.** Design §3.3 lists five basic actions: move, mine, climb, flank and basic attack. With distance done, all four hit-chance factors work. **Mine** and the **flank action** are still missing.
+  - Mine is the clearer of the two. It is the source of "minerals from the environment" (§3.1) and "materials collected" (§6).
+  - At 1 AP, mine gives the lost AP a real use. Turning the rock into rubble gives it a tactical point too: it opens a path and creates cover (scrub, -25).
+- **Balance is context only.** All of these are not for this step:
+  - p2 and p3 call Ada too strong and Brask weak.
+  - All four players call the Blightlings weak.
+  - p1 and p3 report wasted aims.
 
 ## Tasks
-1. **Range stat** (`game.rs`):
-   - Add `range: u32` to `Stats`, with doc comment: "the farthest hex distance of the basic attack".
-   - Values: Ada 4, Brask 1, Cog 1, all Blightlings 1.
-   - Add the constant `Game::ADA_RANGE = 4`, or keep the value in the squad table next to speed.
-   - Spawn order, rng use, map and decks stay unchanged.
-2. **Attack at range:**
-   - `attack <id>` is legal when the target is a living enemy at distance `1..=range` of the attacker and AP >= 2.
-   - Replace `adjacent_foes` for attacks with `foes_in_range(e, range)`, sorted by id.
-   - **Jab stays adjacent only.** Jab keeps using distance 1.
-   - `target_problem` takes the maximum distance:
-     - For max 1, keep the current text: `Blightling c [6] is not adjacent (distance 2)`.
-     - For max > 1, use the new text: `Blightling c [6] is out of range (distance 5, Ada's range 4)`.
-   - Terrain and units do **not** block attacks: there is no line of sight.
-3. **Distance modifier** (`hit_chance`, `HitChance`):
-   - Add the constant `DISTANCE_PENALTY = -10` and the field `distance: i32` on `HitChance`. The value is `DISTANCE_PENALTY * (d - 1)` for hex distance `d` (0 when adjacent).
-   - Add `distance` to `HitChance::new`, then update every caller and the existing tests.
-   - New `describe()` order: base, cover, flank, height, distance, aim, brace. It still lists only non-zero values, and clamping is unchanged.
-   - Flank, cover, height, aim and brace work as before at any distance. For example, flank still means another unit of the attacker's side stands next to the *target*.
-   - Update the `hit_chance` doc comment.
-4. **Action list:**
-   - The attack `ActionInfo` description includes the distance. Example: `Attack Blightling a [4] at (-1, 3), distance 3, HP 8/8, 3 damage, 55% to hit (base 75, distance -20).`
-   - The jab description gets the same `distance 1` part, for consistency.
-   - `hit_chance` stays filled.
-5. **Enemy AI** (`ai.rs`):
-   - Rule 1 uses `distance <= range` instead of `== 1`. With range 1, the behaviour is identical.
-   - Pathing and target choice are unchanged. Update the module doc comment.
-6. **Rules text** (`render_text`):
-   - In `RULES:`, replace `an adjacent enemy only` with: `an enemy within the attacker's range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; jab is adjacent only`.
-   - In `HIT CHANCE:`, add `distance -10 per hex beyond the first` after the height clause. Build it from the constant.
-   - Each UNITS line shows `range N` after `damage N`.
-   - JSON `UnitView` gets `range`.
+1. **Action** (`game.rs`):
+   - Add `Action::Mine { at: Hex }` with the doc comment "Break an adjacent rock into rubble (scrub)".
+   - Add `Action::MINE_AP = 1`.
+   - `parse` accepts `mine <q> <r>` and `mine (q, r)`. If the coordinates are missing, it returns an error with help text: `Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.`
+   - `Display` gives `mine q r`.
+   - Add `mine` to the list of valid verbs and to the example text of the unknown-action error.
+2. **Legality** (`legal_actions_raw`):
+   - **Only squad units can mine.** Enemies never get mine actions, so the AI and its legal list do not change.
+   - Mine is legal when the unit has AP >= 1 and the hex is a map hex next to the unit with terrain `Rock`.
+   - One action per adjacent rock, in `neighbors()` order.
+   - New order of the list: moves, climbs, mines, attacks, card plays, `end_turn`. Update the doc comment.
+3. **Rejection reasons** (`illegal_reason`):
+   - These reasons are returned alone:
+     - Off-map hex: `(q, r) is off the map`.
+     - Enemy unit: `Blightling a cannot mine`.
+   - All other failed checks are listed together:
+     - Too little AP: `X has 0 AP, mining needs 1`.
+     - Not adjacent: `(q, r) is not adjacent to X at (..) (distance d)`.
+     - Not rock: `(q, r) is not rock (plain)`, with the terrain name.
+4. **Effect** (`apply`):
+   - The hex becomes `Terrain::Scrub`, the unit spends 1 AP, and the squad's mineral count goes up by 1.
+   - Add a `minerals: u32` field on `Game`, starting at 0. It is squad-wide.
+   - Event and result text: `Brask mines the rock at (2, -1): it breaks into rubble (scrub: passable, cover -25). Squad minerals: 1. AP left: 0.`
+   - Mining uses no rng.
+5. **Action list text:** describe the mine action as `Mine the rock at (2, -1): it becomes scrub (passable, cover -25 for a unit on it), +1 squad mineral. Arguments are absolute target coordinates.` `hit_chance` is `None`.
+6. **Rules and state** (`render_text`, `snapshot`):
+   - Add this to `RULES:`, built from the constants: `mine = 1 AP, squad only, turns an adjacent rock (#) into scrub (") and gives the squad 1 mineral`.
+   - Add the text line `SQUAD MINERALS: N (collected by mining; no use in this fight yet)`.
+   - Add `minerals` as a top-level field in the JSON snapshot.
+   - Update the `hit_chance` doc and the `ActionInfo.hit_chance` doc ("None for moves, climbs, mines, …").
 7. **Headless** (`game/headless/src/main.rs`):
-   - The `actions` and `act` tool descriptions and the MCP `instructions` say that attacks reach enemies within the unit's range (Ada 4, others 1) and that jab is adjacent only.
+   - The `actions` and `act` tool descriptions and the MCP `instructions` mention `mine <q> <r>`: 1 AP, adjacent rock, which becomes scrub, +1 mineral.
    - Do not rename any tool.
 
 ## Acceptance criteria
 - `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- `SEED_7_MAP`, `three_enemies_spawn_deterministically`, `deck_shuffle_deterministic` and `defeat_when_all_squad_dead` pass without changes to their expected values.
-- Existing tests that use `HitChance::new`, the RULES text or attack descriptions may change only in the parts this step changes.
+- These tests pass without changes to their expected values:
+  - `SEED_7_MAP`
+  - `three_enemies_spawn_deterministically`
+  - `deck_shuffle_deterministic`
+  - `defeat_when_all_squad_dead`
+  - all existing AI tests
+- Existing tests may change only where this step changes text: the RULES line, the unknown-action help, and the action order when a rock is adjacent.
 - **New core tests:**
-  - `hit_chance_distance`:
-    - Distances 1, 2, 3 and 4 give `distance` 0, -10, -20 and -30.
-    - `HitChance::new` with cover -25, flank +20, height +15, distance -20 and aim +20 describes as `(base 75, cover -25, flank +20, height +15, distance -20, aim +20)`.
-    - Clamping still holds: a raw value below 5 gives 5.
-  - `ada_ranged_attack`, on a cleared map:
-    - With Blightling b at distance 3 from Ada, `attack 5` is in `legal_actions_raw`.
-    - Its `ActionInfo` contains `distance 3` and `distance -20`.
-    - With forced roll 0, the attack HITs for 3 damage, and the event contains `distance -20`.
-    - At distance 4 the attack is legal with `distance -30`.
-    - At distance 5 it is rejected with `out of range (distance 5, Ada's range 4)`.
-  - `melee_range_one`: Cog with an enemy at distance 2 has no `attack` in the list. `attack <id>` is rejected with `is not adjacent (distance 2)`.
-  - `jab_stays_adjacent`: Ada holds a jab, and an enemy is at distance 2. The list contains `attack <id>` but no `play jab <id>`, and `play jab <id>` is rejected with `not adjacent`.
-  - `ranged_from_ridge`:
-    - Ada on a ridge shooting a target on plain at distance 3 gets `height +15` and `distance -20`.
-    - A second friendly unit next to the target adds `flank +20`.
-  - `render_shows_range`:
-    - Ada's UNITS line contains `range 4`. Brask's, Cog's and each Blightling's line contains `range 1`.
-    - `RULES:` contains `within the attacker's range` and `jab is adjacent only`.
-    - `HIT CHANCE:` contains `distance -10 per hex beyond the first`.
-    - Every snapshot unit has a `range` field.
-  - All existing AI tests pass unchanged. Add `enemy_range_one_still_walks`: a Blightling at distance 2 from Ada steps toward her and does not attack from distance 2.
-  - `replay_is_deterministic` passes, and its script contains an Ada attack at distance >= 2.
-- **Headless:** existing tests pass. A test checks that the `act` tool description contains `range`.
+  - `parse_mine`:
+    - `mine 1 -1` and `mine (1, -1)` parse to `Mine { at: (1, -1) }`.
+    - The round trip through `Display` works.
+    - `ap_cost() == 1`.
+    - `mine` alone is an error that contains `mine <q> <r>`.
+  - `mine_rock`, on a cleared map with rock next to Ada:
+    - `mine q r` is in `legal_actions_raw`, after the climbs and before the attacks.
+    - After it: the hex is `Scrub`, Ada's AP went down by 1, `minerals == 1` in the snapshot, and the event text contains `breaks into rubble` and `Squad minerals: 1`.
+    - `move q r` onto that hex is then legal.
+    - An enemy attack on a unit on that hex shows `cover -25`.
+  - `mine_rejections`. Each case gives the listed text:
+
+    | Case | Rejection text |
+    |---|---|
+    | Not rock (plain) | `is not rock (plain)` |
+    | Rock at distance 2 | `is not adjacent` |
+    | 0 AP | `mining needs 1` |
+    | Off the map | `is off the map`, alone |
+
+  - `enemies_never_mine`:
+    - An active Blightling next to rock has no `Mine` in `legal_actions_raw`.
+    - The AI never returns `Mine`.
+  - `render_shows_mine`:
+    - `RULES:` contains `mine = 1 AP`.
+    - The text contains `SQUAD MINERALS: 0` at the start of a game.
+    - The snapshot has `"minerals": 0`.
+  - **Determinism:** a fixed script that contains at least one `mine` gives identical events and snapshots on two runs with the same seed. Extend `replay_is_deterministic`, or add `replay_with_mine_is_deterministic` with a seed where a squad unit starts next to rock.
+- **Headless:** existing tests pass. A test checks that the `act` tool description contains `mine`.
 
 ## Out of scope
-- Line of sight, and terrain or units that block attacks. Range for jab or for enemies. New enemy types or ranged enemies.
-- The `mine` and `flank` basic actions.
-- Enemy AI changes beyond `distance <= range` in rule 1, for example these:
-  - targeting by hit chance
+- The `flank` basic action. Mining any terrain other than rock. A new terrain type or glyph (rubble is plain `Scrub`).
+- Any use for minerals: spending, cards, upgrades, carrying them to a ship. Materials other than minerals.
+- Enemy mining. AI changes, for example these:
+  - using the spare enemy AP
   - avoiding Ada
-  - spending the leftover 1 AP
-  - seeking high ground
-- Changes to HP, damage, AP, speed, enemy count, card values, deck contents, `HAND_SIZE`, the flank, cover, height, aim or brace values, or the map generator.
-- Showing deck or draw-pile contents. Confirmation prompts for `end_turn`.
-- Changes to the harness crate, metrics, call limits or `harness.toml`. Renaming the MCP tools `observe`, `actions`, `act` or `log`.
+  - targeting by hit chance
+  - seeking cover or high ground
+- Changes to any of these:
+  - HP, damage, AP, speed, range
+  - enemy count
+  - card values, deck contents, `HAND_SIZE`
+  - the cover, flank, height, distance, aim or brace values
+  - the map generator or rock frequency
+- Warnings for wasteful plays (aim with no attack left, end turn with unused AP). Showing deck contents.
+- Line of sight.
+- Changes to the harness crate, metrics, call limits, `harness.toml` or `tools/`. Renaming the MCP tools `observe`, `actions`, `act` or `log`.
 - Anything from MVP 2 or later. Changes to `docs/DESIGN.md`.

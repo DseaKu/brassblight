@@ -1,7 +1,7 @@
 //! Game state and rules: one hex map, the squad against three enemies, speed order, AP,
-//! move, climb onto ridges (high ground), attack with a hit chance (cover, flanking, height, aim,
-//! brace), cards (see `cards`), end turn, death, and the win/loss outcome. Enemy turns run
-//! automatically (see `ai`).
+//! move, climb onto ridges (high ground), attack within the attacker's range with a hit chance
+//! (cover, flanking, height, distance, aim, brace), cards (see `cards`), end turn, death, and the
+//! win/loss outcome. Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
@@ -24,6 +24,9 @@ pub const FLANK_BONUS: i32 = 20;
 /// `+HEIGHT_BONUS` when the attacker stands on a ridge and the target does not;
 /// `-HEIGHT_BONUS` when the target stands on a ridge and the attacker does not.
 pub const HEIGHT_BONUS: i32 = 15;
+/// Modifier for each hex of distance beyond the first: `DISTANCE_PENALTY * (d - 1)` at hex
+/// distance `d`, so 0 for an adjacent target.
+pub const DISTANCE_PENALTY: i32 = -10;
 /// Lowest possible hit chance, in percent.
 pub const MIN_HIT: i32 = 5;
 /// Highest possible hit chance, in percent.
@@ -32,6 +35,18 @@ pub const MAX_HIT: i32 = 95;
 /// Clamps a raw hit chance (base plus modifiers) to `MIN_HIT..=MAX_HIT`.
 pub fn clamp_hit(raw: i32) -> u32 {
     raw.clamp(MIN_HIT, MAX_HIT) as u32
+}
+
+/// The distance modifier of an attack at hex distance `d`: `DISTANCE_PENALTY * (d - 1)`, so 0
+/// when adjacent.
+pub fn distance_modifier(d: i32) -> i32 {
+    DISTANCE_PENALTY * (d - 1).max(0)
+}
+
+/// True when a target at hex distance `d` is within `range`, that is `1 <= d <= range`.
+/// Terrain and units in between do not matter: there is no line of sight.
+pub(crate) fn in_reach(d: i32, range: u32) -> bool {
+    (1..=range as i32).contains(&d)
 }
 
 /// The hit chance of one attack and its parts. An attack hits when a roll in 0..=99 is
@@ -48,6 +63,8 @@ pub struct HitChance {
     /// `HEIGHT_BONUS` when only the attacker stands on a ridge, `-HEIGHT_BONUS` when only the
     /// target does, else 0.
     pub height: i32,
+    /// `DISTANCE_PENALTY * (d - 1)` at hex distance `d` between attacker and target (0 when adjacent).
+    pub distance: i32,
     /// `AIM_BONUS` when the attacker is aimed, else 0.
     pub aim: i32,
     /// `BRACE_MODIFIER` when the target is braced, else 0.
@@ -56,18 +73,28 @@ pub struct HitChance {
 
 impl HitChance {
     /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`.
-    pub fn new(base: i32, cover: i32, flank: i32, height: i32, aim: i32, brace: i32) -> Self {
-        Self { chance: clamp_hit(base + cover + flank + height + aim + brace), base, cover, flank, height, aim, brace }
+    pub fn new(base: i32, cover: i32, flank: i32, height: i32, distance: i32, aim: i32, brace: i32) -> Self {
+        Self {
+            chance: clamp_hit(base + cover + flank + height + distance + aim + brace),
+            base,
+            cover,
+            flank,
+            height,
+            distance,
+            aim,
+            brace,
+        }
     }
 
     /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero, in
-    /// the order base, cover, flank, height, aim, brace.
+    /// the order base, cover, flank, height, distance, aim, brace.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("base {}", self.base)];
         let modifiers = [
             ("cover", self.cover),
             ("flank", self.flank),
             ("height", self.height),
+            ("distance", self.distance),
             ("aim", self.aim),
             ("brace", self.brace),
         ];
@@ -123,6 +150,8 @@ pub struct Stats {
     pub max_hp: u32,
     /// Damage of the basic attack.
     pub damage: u32,
+    /// The farthest hex distance of the basic attack.
+    pub range: u32,
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -138,6 +167,7 @@ pub enum Action {
     Move { to: Hex },
     /// Step from low ground onto an adjacent free ridge.
     Climb { to: Hex },
+    /// Attack an enemy at hex distance `1..=range` of the attacker.
     Attack { target: u32 },
     /// Play a card from the hand. Only Jab takes a `target` (a unit id).
     Play { card: Card, target: Option<u32> },
@@ -257,6 +287,8 @@ struct UnitView {
     max_ap: u32,
     speed: u32,
     damage: u32,
+    /// The farthest hex distance of the basic attack (1 = adjacent only).
+    range: u32,
     active: bool,
     /// `null` for enemies (they have no deck).
     cards: Option<CardsView>,
@@ -312,6 +344,12 @@ impl Game {
     pub const ENEMY_MIN_DISTANCE: i32 = 4;
     pub const SQUAD_DAMAGE: u32 = 3;
     pub const ENEMY_DAMAGE: u32 = 2;
+    /// Range of Ada's basic attack, in hexes.
+    pub const ADA_RANGE: u32 = 4;
+    /// Range of every other basic attack (Brask, Cog, Blightlings): adjacent only.
+    pub const MELEE_RANGE: u32 = 1;
+    /// Jab (a card) reaches adjacent enemies only, whatever the range of the unit.
+    pub const JAB_RANGE: u32 = 1;
     const FIRST_ENEMY_ID: u32 = 4;
 
     pub fn new(seed: u64) -> Self {
@@ -320,30 +358,30 @@ impl Game {
         let mut world = World::new();
         let mut units = Vec::new();
 
-        // (name, speed, start position, starting deck)
+        // (name, speed, range, start position, starting deck)
         let squad = [
-            ("Ada", 5, Hex::new(0, 0), cards::ADA_DECK),
-            ("Brask", 3, Hex::new(1, 0), cards::BRASK_DECK),
-            ("Cog", 4, Hex::new(0, 1), cards::COG_DECK),
+            ("Ada", 5, Self::ADA_RANGE, Hex::new(0, 0), cards::ADA_DECK),
+            ("Brask", 3, Self::MELEE_RANGE, Hex::new(1, 0), cards::BRASK_DECK),
+            ("Cog", 4, Self::MELEE_RANGE, Hex::new(0, 1), cards::COG_DECK),
         ];
-        for (i, (name, speed, pos, _)) in squad.into_iter().enumerate() {
+        for (i, (name, speed, range, pos, _)) in squad.into_iter().enumerate() {
             map.set(pos, Terrain::Plain);
-            let stats = Stats { speed, max_ap: 3, max_hp: 10, damage: Self::SQUAD_DAMAGE };
+            let stats = Stats { speed, max_ap: 3, max_hp: 10, damage: Self::SQUAD_DAMAGE, range };
             units.push(spawn(&mut world, i as u32 + 1, name, Faction::Squad, pos, stats));
         }
 
         // Enemy positions are drawn after the map, so a seed still gives the same map.
         let enemies = [("Blightling a", 6), ("Blightling b", 4), ("Blightling c", 2)];
-        let occupied: Vec<Hex> = squad.iter().map(|(_, _, pos, _)| *pos).collect();
+        let occupied: Vec<Hex> = squad.iter().map(|(_, _, _, pos, _)| *pos).collect();
         let spots = pick_enemy_hexes(&map, &occupied, enemies.len(), &mut rng);
         for (i, ((name, speed), pos)) in enemies.into_iter().zip(spots).enumerate() {
-            let stats = Stats { speed, max_ap: 3, max_hp: 8, damage: Self::ENEMY_DAMAGE };
+            let stats = Stats { speed, max_ap: 3, max_hp: 8, damage: Self::ENEMY_DAMAGE, range: Self::MELEE_RANGE };
             units.push(spawn(&mut world, Self::FIRST_ENEMY_ID + i as u32, name, Faction::Enemy, pos, stats));
         }
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
-        for (e, (_, _, _, cards)) in units.iter().zip(squad) {
+        for (e, (_, _, _, _, cards)) in units.iter().zip(squad) {
             let mut deck = Deck::new(&cards);
             rng.shuffle(&mut deck.draw);
             world.entity_mut(*e).insert(deck);
@@ -567,12 +605,14 @@ impl Game {
     /// Hit chance of an attack or jab by `attacker` on `target`, for squad and enemies alike.
     /// Cover: the target stands on scrub. Flank: at least one other living unit of the
     /// attacker's faction is adjacent to the target. Height: `+HEIGHT_BONUS` when only the
-    /// attacker stands on a ridge, `-HEIGHT_BONUS` when only the target does. Aim: the attacker
-    /// played Aim this turn. Brace: the target played Brace and its next turn has not started yet.
-    /// Distance does not apply yet.
+    /// attacker stands on a ridge, `-HEIGHT_BONUS` when only the target does. Distance:
+    /// `DISTANCE_PENALTY` for each hex beyond the first between attacker and target (0 when
+    /// adjacent). Aim: the attacker played Aim this turn. Brace: the target played Brace and its
+    /// next turn has not started yet. All modifiers apply at any distance.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
         let side = self.unit(attacker).faction;
         let at = self.pos(target);
+        let distance = distance_modifier(self.pos(attacker).distance(at));
         let cover = if self.map.get(at) == Some(Terrain::Scrub) { COVER_SCRUB } else { 0 };
         let flanked = self
             .units
@@ -586,7 +626,7 @@ impl Game {
         };
         let aim = if self.deck(attacker).is_some_and(|d| d.aimed) { AIM_BONUS } else { 0 };
         let brace = if self.deck(target).is_some_and(|d| d.braced) { BRACE_MODIFIER } else { 0 };
-        HitChance::new(BASE_HIT, cover, flank, height, aim, brace)
+        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace)
     }
 
     /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
@@ -667,7 +707,7 @@ impl Game {
                 if ap < Action::ATTACK_AP {
                     reasons.push(format!("{name} has {ap} AP, an attack needs {}", Action::ATTACK_AP));
                 }
-                match self.target_problem(target) {
+                match self.target_problem(target, self.stats(e).range) {
                     Err(alone) => return alone,
                     Ok(Some(problem)) => reasons.push(problem),
                     Ok(None) => {}
@@ -685,7 +725,7 @@ impl Game {
                 }
                 match (card, target) {
                     (Card::Jab, None) => reasons.push("jab needs a target: 'play jab <unit id>'".to_string()),
-                    (Card::Jab, Some(t)) => match self.target_problem(t) {
+                    (Card::Jab, Some(t)) => match self.target_problem(t, Self::JAB_RANGE) {
                         Err(alone) => return alone,
                         Ok(Some(problem)) => reasons.push(problem),
                         Ok(None) => {}
@@ -704,10 +744,13 @@ impl Game {
         reasons.join("; ")
     }
 
-    /// Checks unit id `target` as the target of an attack or jab by the active unit.
+    /// Checks unit id `target` as the target of an attack or jab by the active unit that reaches
+    /// up to `max` hexes (the unit's range for attacks, `JAB_RANGE` for jabs).
     /// `Err` for a problem that makes other checks meaningless (unknown id, own side),
-    /// `Ok(Some)` when the target is not adjacent, `Ok(None)` when the target is fine.
-    fn target_problem(&self, target: u32) -> Result<Option<String>, String> {
+    /// `Ok(Some)` when the target is too far away, `Ok(None)` when the target is fine.
+    /// For `max` 1 the text is `... is not adjacent (distance 2)`, else
+    /// `... is out of range (distance 5, Ada's range 4)`.
+    fn target_problem(&self, target: u32, max: u32) -> Result<Option<String>, String> {
         let e = self.active_unit();
         let Some(t) = self.entity_by_id(target) else {
             return Err(format!("no living unit has id {target}"));
@@ -716,29 +759,38 @@ impl Game {
             return Err(format!("{} is on your side", self.label(t)));
         }
         let d = self.pos(e).distance(self.pos(t));
-        Ok((d != 1).then(|| format!("{} is not adjacent (distance {d})", self.label(t))))
+        if in_reach(d, max) {
+            return Ok(None);
+        }
+        let label = self.label(t);
+        Ok(Some(if max <= 1 {
+            format!("{label} is not adjacent (distance {d})")
+        } else {
+            format!("{label} is out of range (distance {d}, {}'s range {max})", self.unit(e).name)
+        }))
     }
 
-    /// Ids of living units of the other faction next to `e`, sorted.
-    fn adjacent_foes(&self, e: Entity) -> Vec<u32> {
+    /// Ids of living units of the other faction at hex distance `1..=range` of `e`, sorted.
+    fn foes_in_range(&self, e: Entity, range: u32) -> Vec<u32> {
         let faction = self.unit(e).faction;
+        let here = self.pos(e);
         let mut ids: Vec<u32> = self
-            .pos(e)
-            .neighbors()
-            .into_iter()
-            .filter_map(|n| self.unit_at(n))
-            .filter(|t| self.unit(*t).faction != faction)
-            .map(|t| self.unit(t).id)
+            .units
+            .iter()
+            .filter(|t| self.unit(**t).faction != faction && in_reach(here.distance(self.pos(**t)), range))
+            .map(|t| self.unit(*t).id)
             .collect();
         ids.sort_unstable();
         ids
     }
 
-    /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, attacks,
-    /// card plays (aim, brace, then jab by target id), `end_turn`. Empty when the game is over.
+    /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, attacks
+    /// (by target id), card plays (aim, brace, then jab by target id), `end_turn`. Empty when the
+    /// game is over.
     ///
     /// A move goes to an adjacent passable free hex, but onto a ridge only from another ridge.
-    /// A climb goes from low ground onto an adjacent free ridge.
+    /// A climb goes from low ground onto an adjacent free ridge. An attack reaches enemies within
+    /// the unit's range; a jab reaches adjacent enemies only.
     pub(crate) fn legal_actions_raw(&self) -> Vec<Action> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -764,7 +816,8 @@ impl Game {
             }
         }
         if ap >= Action::ATTACK_AP {
-            out.extend(self.adjacent_foes(e).into_iter().map(|target| Action::Attack { target }));
+            let range = self.stats(e).range;
+            out.extend(self.foes_in_range(e, range).into_iter().map(|target| Action::Attack { target }));
         }
         // Enemies have no deck, so they never get play actions.
         if let Some(deck) = self.deck(e) {
@@ -776,7 +829,9 @@ impl Game {
                     Card::Aim if !deck.aimed => out.push(Action::Play { card, target: None }),
                     Card::Brace if !deck.braced => out.push(Action::Play { card, target: None }),
                     Card::Jab => out.extend(
-                        self.adjacent_foes(e).into_iter().map(|t| Action::Play { card, target: Some(t) }),
+                        self.foes_in_range(e, Self::JAB_RANGE)
+                            .into_iter()
+                            .map(|t| Action::Play { card, target: Some(t) }),
                     ),
                     _ => {}
                 }
@@ -786,13 +841,14 @@ impl Game {
         out
     }
 
-    /// `Attack Blightling a [4] at (-1, 0), HP 8/8, 3 damage, 75% to hit (base 75).`
+    /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 8/8, 3 damage, 55% to hit (base 75, distance -20).`
     fn strike_description(&self, verb: &str, me: Entity, t: Entity, dmg: u32) -> (String, HitChance) {
         let hit = self.hit_chance(me, t);
         let text = format!(
-            "{verb} {} at {}, HP {}/{}, {dmg} damage, {}.",
+            "{verb} {} at {}, distance {}, HP {}/{}, {dmg} damage, {}.",
             self.label(t),
             self.pos(t),
+            self.pos(me).distance(self.pos(t)),
             self.vitals(t).hp,
             self.stats(t).max_hp,
             hit.describe()
@@ -973,6 +1029,7 @@ impl Game {
              flank {FLANK_BONUS:+} if another unit of the attacker's side stands next to the target; \
              height {HEIGHT_BONUS:+} if the attacker stands on a ridge and the target does not, \
              -{HEIGHT_BONUS} if the target stands on a ridge and the attacker does not; \
+             distance {DISTANCE_PENALTY} per hex beyond the first; \
              aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; clamped to {MIN_HIT}..{MAX_HIT}."
         )
     }
@@ -998,6 +1055,7 @@ impl Game {
                     max_ap: s.max_ap,
                     speed: s.speed,
                     damage: s.damage,
+                    range: s.range,
                     active: Some(*e) == active,
                     cards: self.deck(*e).map(|d| CardsView {
                         hand: d.hand.clone(),
@@ -1040,8 +1098,9 @@ impl Game {
         }
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; climb = {} AP onto an adjacent free ridge ({}); \
-             moving along or down a ridge is a normal move; attack = {} AP, an adjacent enemy only, \
-             hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
+             moving along or down a ridge is a normal move; attack = {} AP, an enemy within the attacker's \
+             range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; \
+             jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn; unused AP is lost at the end of a turn.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
@@ -1072,7 +1131,7 @@ impl Game {
             let pos = self.pos(*e).to_string();
             // The map draws the unit over its hex, so the terrain under it is listed here.
             out += &format!(
-                "  [{}] {:<12} {:<5} map '{}' at {:<8} on {:<5}  HP {:>2}/{:<2}  AP {}/{}  speed {}  damage {}{}\n",
+                "  [{}] {:<12} {:<5} map '{}' at {:<8} on {:<5}  HP {:>2}/{:<2}  AP {}/{}  speed {}  damage {}  range {}{}\n",
                 u.id,
                 u.name,
                 faction,
@@ -1085,6 +1144,7 @@ impl Game {
                 s.max_ap,
                 s.speed,
                 s.damage,
+                s.range,
                 mark
             );
             // Squad units only: enemies have no deck. Statuses change hit chances, so they are shown.
@@ -1458,7 +1518,10 @@ mod tests {
         g.test_place(4, Hex::new(-1, 0));
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").expect("attack 4 is legal");
         assert_eq!(info.ap_cost, 2);
-        assert_eq!(info.description, "Attack Blightling a [4] at (-1, 0), HP 8/8, 3 damage, 75% to hit (base 75).");
+        assert_eq!(
+            info.description,
+            "Attack Blightling a [4] at (-1, 0), distance 1, HP 8/8, 3 damage, 75% to hit (base 75)."
+        );
         assert_eq!(info.hit_chance, Some(75));
 
         g.test_force_rolls(&[42]);
@@ -1489,7 +1552,10 @@ mod tests {
     fn hit_chance_base() {
         let g = ada_next_to_blightling_a();
         let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
-        assert_eq!(hit, HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0, height: 0, aim: 0, brace: 0 });
+        assert_eq!(
+            hit,
+            HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0, height: 0, distance: 0, aim: 0, brace: 0 }
+        );
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
         assert_eq!(info.hit_chance, Some(75));
         assert!(info.description.contains("75% to hit (base 75)."), "{}", info.description);
@@ -1547,18 +1613,18 @@ mod tests {
         assert_eq!(clamp_hit(95), 95);
         assert_eq!(clamp_hit(96), 95);
         assert_eq!(clamp_hit(1000), 95);
-        assert_eq!(HitChance::new(BASE_HIT, -500, 0, 0, 0, 0).chance, 5);
-        assert_eq!(HitChance::new(BASE_HIT, 0, 500, 0, 0, 0).chance, 95);
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, 0).chance, 70);
+        assert_eq!(HitChance::new(BASE_HIT, -500, 0, 0, 0, 0, 0).chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 500, 0, 0, 0, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, 0, 0).chance, 70);
         // Aim and brace add up with the rest, and the result is clamped as before.
-        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, AIM_BONUS, BRACE_MODIFIER);
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, AIM_BONUS, BRACE_MODIFIER);
         assert_eq!(all.chance, 70);
         assert_eq!(all.describe(), "70% to hit (base 75, cover -25, flank +20, aim +20, brace -20)");
-        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, 0, AIM_BONUS, 0).chance, 95);
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, 0, 0, BRACE_MODIFIER).describe(), "30% to hit (base 75, cover -25, brace -20)");
+        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, 0, 0, AIM_BONUS, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, 0, 0, 0, BRACE_MODIFIER).describe(), "30% to hit (base 75, cover -25, brace -20)");
         // Height adds up and clamps like the rest.
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, -HEIGHT_BONUS, 0, BRACE_MODIFIER).chance, 15);
-        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, HEIGHT_BONUS, 0, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, -HEIGHT_BONUS, 0, 0, BRACE_MODIFIER).chance, 15);
+        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, HEIGHT_BONUS, 0, 0, 0).chance, 95);
     }
 
     #[test]
@@ -1614,9 +1680,9 @@ mod tests {
         assert!(err.contains("Ada has 1 AP, an attack needs 2"), "{err}");
 
         let mut g = Game::new(1);
-        // Attack on a target that is not adjacent.
+        // Attack on a target out of Ada's range.
         let err = reject(&mut g, "attack 6");
-        assert!(err.contains("Blightling c [6] is not adjacent (distance "), "{err}");
+        assert!(err.contains("Blightling c [6] is out of range (distance "), "{err}");
         // Attack on an own unit.
         assert_eq!(
             reject(&mut g, "attack 2"),
@@ -1658,7 +1724,7 @@ mod tests {
     fn rules_line_in_render() {
         let text = Game::new(1).render_text();
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
-        assert!(rules.contains("an adjacent enemy only"), "{rules}");
+        assert!(rules.contains("an enemy within the attacker's range"), "{rules}");
         assert!(rules.contains("move = 1 AP to an adjacent passable free hex"), "{rules}");
         assert!(rules.contains("hit chance applies"), "{rules}");
         assert!(
@@ -1795,6 +1861,8 @@ mod tests {
         // card when possible; otherwise cycle through the legal actions.
         let mut a = setup();
         let mut script = Vec::new();
+        // Distances of Ada's attacks, recorded before each attack.
+        let mut ada_attack_distances = Vec::new();
         for step in 0..300usize {
             if a.outcome().is_some() {
                 break;
@@ -1805,10 +1873,19 @@ mod tests {
                 .or_else(|| find(|x| matches!(x, Action::Climb { .. })))
                 .or_else(|| if step % 2 == 0 { find(|x| matches!(x, Action::Play { .. })) } else { None })
                 .unwrap_or_else(|| legal[step % legal.len()].clone());
+            let me = a.active_unit();
+            if let Action::Attack { target } = action
+                && a.unit(me).id == 1
+            {
+                ada_attack_distances.push(a.pos(me).distance(a.pos(a.test_entity(target))));
+            }
             a.act(&action).unwrap();
             script.push(action);
         }
         assert!(script.len() > 20);
+        // Ada shoots at range at least once.
+        assert!(ada_attack_distances.iter().any(|d| *d >= 2), "{ada_attack_distances:?}");
+        assert!(a.events().iter().any(|e| e.text.starts_with("Ada attacks ") && e.text.contains(", distance -")));
         // Cards and climbs are part of the replay.
         assert!(script.iter().any(|x| matches!(x, Action::Play { .. })), "{script:?}");
         assert!(script.iter().any(|x| matches!(x, Action::Climb { .. })), "{script:?}");
@@ -2067,7 +2144,10 @@ mod tests {
         g.test_set_hand(1, &[Card::Brace, Card::Jab]);
         let (ada, b) = (g.test_entity(1), g.test_entity(5));
         assert_eq!(g.hit_chance(b, ada).chance, 75);
-        assert_eq!(jab_info_description(&g, 5), "Jab Blightling b [5] at (-1, 0), HP 8/8, 1 damage, 75% to hit (base 75).");
+        assert_eq!(
+            jab_info_description(&g, 5),
+            "Jab Blightling b [5] at (-1, 0), distance 1, HP 8/8, 1 damage, 75% to hit (base 75)."
+        );
 
         let msg = g.test_act("play brace");
         assert_eq!(msg, "Ada plays Brace: attacks on Ada get -20 to hit until Ada's next turn. AP left: 2.");
@@ -2111,7 +2191,10 @@ mod tests {
         let a = g.test_entity(4);
         let info = jab_4_info(&g);
         assert_eq!(info.ap_cost, 1);
-        assert_eq!(info.description, "Jab Blightling a [4] at (-1, 0), HP 8/8, 1 damage, 75% to hit (base 75).");
+        assert_eq!(
+            info.description,
+            "Jab Blightling a [4] at (-1, 0), distance 1, HP 8/8, 1 damage, 75% to hit (base 75)."
+        );
         assert_eq!(info.hit_chance, Some(75));
         // Two jab cards, one target: listed once.
         assert_eq!(g.legal_actions().iter().filter(|i| i.action.starts_with("play jab")).count(), 1);
@@ -2230,8 +2313,8 @@ mod tests {
         g.test_set_ap(1, 1);
         let err = g.test_rejection("attack 6");
         assert!(err.contains("an attack needs 2"), "{err}");
-        assert!(err.contains("not adjacent"), "{err}");
-        assert!(err.contains("Ada has 1 AP, an attack needs 2; Blightling c [6] is not adjacent (distance "), "{err}");
+        assert!(err.contains("out of range"), "{err}");
+        assert!(err.contains("Ada has 1 AP, an attack needs 2; Blightling c [6] is out of range (distance "), "{err}");
 
         // Moves list every failed check too.
         g.test_set_ap(1, 0);
@@ -2560,9 +2643,9 @@ mod tests {
         assert_eq!(g.hit_chance(ada, a).describe(), "75% to hit (base 75)");
 
         // Order of all parts: base, cover, flank, height, aim, brace.
-        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, AIM_BONUS, 0);
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, 0, AIM_BONUS, 0);
         assert_eq!(all.describe(), "95% to hit (base 75, cover -25, flank +20, height +15, aim +20)");
-        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, AIM_BONUS, BRACE_MODIFIER);
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, 0, AIM_BONUS, BRACE_MODIFIER);
         assert_eq!(all.describe(), "85% to hit (base 75, cover -25, flank +20, height +15, aim +20, brace -20)");
 
         // The same order in a game: Ada aimed on a ridge; a on scrub below, flanked by Cog.
@@ -2598,8 +2681,8 @@ mod tests {
             lines[rules + 1],
             "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +20 if another unit of the \
              attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
-             does not, -15 if the target stands on a ridge and the attacker does not; aim +20; brace -20; clamped to \
-             5..95."
+             does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
+             the first; aim +20; brace -20; clamped to 5..95."
         );
         assert!(lines[rules + 1].contains("flank +20 if another unit") && lines[rules + 1].contains("height +15"));
         let cards_line = lines[rules + 2];
@@ -2636,5 +2719,251 @@ mod tests {
             assert_eq!(u["terrain"], g.terrain_under(*e).name(), "{u}");
         }
         assert_eq!((units[0]["terrain"].as_str(), units[1]["terrain"].as_str()), (Some("scrub"), Some("ridge")));
+    }
+
+    // ----- Distance -----
+
+    /// Game seed 1 on a plain map with only Blightling b [5] left of the enemies, placed at `at`.
+    /// Ada [1] is active at (0, 0) with 3 AP; Brask stands at (1, 0), Cog at (0, 1).
+    /// Turn order: Ada, Cog, Blightling b, Brask.
+    fn ada_with_only_b_at(at: Hex) -> Game {
+        let mut g = Game::new(1);
+        g.test_damage(4, 99);
+        g.test_damage(6, 99);
+        g.test_clear_map();
+        g.test_place(5, at);
+        assert_eq!(active_name(&g), "Ada");
+        assert_eq!(g.vitals(g.test_entity(1)).ap, 3);
+        g
+    }
+
+    fn info_for(g: &Game, action: &str) -> ActionInfo {
+        g.legal_actions()
+            .into_iter()
+            .find(|a| a.action == action)
+            .unwrap_or_else(|| panic!("'{action}' is not listed: {:?}", action_texts(g)))
+    }
+
+    #[test]
+    fn hit_chance_distance() {
+        // Distances 1, 2, 3 and 4 along the row r = 0 (no squad unit next to the target).
+        for (d, expected) in [(1, 0), (2, -10), (3, -20), (4, -30)] {
+            assert_eq!(distance_modifier(d), expected);
+            assert_eq!(expected, DISTANCE_PENALTY * (d - 1));
+            let g = ada_with_only_b_at(Hex::new(-d, 0));
+            let hit = g.hit_chance(g.test_entity(1), g.test_entity(5));
+            assert_eq!((hit.distance, hit.chance), (expected, (BASE_HIT + expected) as u32), "distance {d}");
+            // Adjacent: no distance part in the text.
+            assert_eq!(hit.describe().contains("distance"), d > 1, "{}", hit.describe());
+        }
+
+        // The order of all parts: base, cover, flank, height, distance, aim, brace.
+        let all = HitChance::new(BASE_HIT, -25, 20, 15, -20, 20, 0);
+        assert_eq!(all.distance, -20);
+        assert_eq!(all.describe(), "85% to hit (base 75, cover -25, flank +20, height +15, distance -20, aim +20)");
+        assert!(all.describe().ends_with("(base 75, cover -25, flank +20, height +15, distance -20, aim +20)"));
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, -30, AIM_BONUS, BRACE_MODIFIER);
+        assert_eq!(
+            all.describe(),
+            "55% to hit (base 75, cover -25, flank +20, height +15, distance -30, aim +20, brace -20)"
+        );
+
+        // Clamping still holds: a raw value below 5 gives 5.
+        let low = HitChance::new(BASE_HIT, COVER_SCRUB, 0, -HEIGHT_BONUS, distance_modifier(4), 0, BRACE_MODIFIER);
+        assert_eq!(BASE_HIT + COVER_SCRUB - HEIGHT_BONUS + distance_modifier(4) + BRACE_MODIFIER, -15);
+        assert_eq!(low.chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 0, 0, -71, 0, 0).chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 0, 0, -70, 0, 0).chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 0, 0, -60, 0, 0).chance, 15);
+    }
+
+    #[test]
+    fn ada_ranged_attack() {
+        // Blightling b at distance 3 from Ada.
+        let mut g = ada_with_only_b_at(Hex::new(-3, 0));
+        let (ada, b) = (g.test_entity(1), g.test_entity(5));
+        assert_eq!(g.stats(ada).range, Game::ADA_RANGE);
+        assert_eq!(Game::ADA_RANGE, 4);
+        assert!(g.legal_actions_raw().contains(&Action::Attack { target: 5 }));
+        let info = info_for(&g, "attack 5");
+        assert!(info.description.contains("distance 3"), "{}", info.description);
+        assert!(info.description.contains("distance -20"), "{}", info.description);
+        assert_eq!(
+            info.description,
+            "Attack Blightling b [5] at (-3, 0), distance 3, HP 8/8, 3 damage, 55% to hit (base 75, distance -20)."
+        );
+        assert_eq!((info.ap_cost, info.hit_chance), (2, Some(55)));
+
+        g.test_force_rolls(&[0]);
+        let msg = g.test_act("attack 5");
+        assert_eq!(
+            msg,
+            "Ada attacks Blightling b [5]: 55% to hit (base 75, distance -20), roll 0, HIT for 3 damage. \
+             Blightling b HP 5/8. AP left: 1."
+        );
+        assert!(g.test_event_texts().last().unwrap().contains("distance -20"));
+        assert_eq!((g.vitals(b).hp, g.vitals(ada).ap), (5, 1));
+        // Nobody moved: the attack works from where Ada stands.
+        assert_eq!(g.pos(ada), ORIGIN);
+
+        // Distance 4 (Ada's full range): legal, with distance -30.
+        let g = ada_with_only_b_at(Hex::new(-4, 0));
+        assert!(g.legal_actions_raw().contains(&Action::Attack { target: 5 }));
+        let info = info_for(&g, "attack 5");
+        assert!(info.description.contains("distance 4, "), "{}", info.description);
+        assert!(info.description.contains("45% to hit (base 75, distance -30)."), "{}", info.description);
+        assert_eq!(info.hit_chance, Some(45));
+
+        // Distance 5: out of range, not listed and rejected.
+        let mut g = ada_with_only_b_at(Hex::new(-5, 0));
+        assert!(!g.legal_actions_raw().iter().any(|a| matches!(a, Action::Attack { .. })));
+        let err = g.test_rejection("attack 5");
+        assert!(err.contains("out of range (distance 5, Ada's range 4)"), "{err}");
+        assert_eq!(
+            err,
+            "'attack 5' is not a legal action now: Blightling b [5] is out of range (distance 5, Ada's range 4). \
+             Call the actions tool for the list."
+        );
+        // Too little AP and out of range: both reasons.
+        g.test_set_ap(1, 1);
+        let err = g.test_rejection("attack 5");
+        assert!(err.contains(": Ada has 1 AP, an attack needs 2; Blightling b [5] is out of range (distance 5"), "{err}");
+        assert_eq!(g.vitals(g.test_entity(5)).hp, 8);
+
+        // Terrain and units in between do not block the attack: rock at (-1, 0), Brask at (-2, 0).
+        let mut g = ada_with_only_b_at(Hex::new(-3, 0));
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
+        g.test_place(2, Hex::new(-2, 0));
+        assert!(g.legal_actions_raw().contains(&Action::Attack { target: 5 }));
+        // Brask now stands next to b, so it is flanked.
+        assert!(info_for(&g, "attack 5").description.contains("75% to hit (base 75, flank +20, distance -20)."));
+    }
+
+    #[test]
+    fn foes_in_range_sorted_by_id() {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        // Blightling c adjacent, a at distance 4, b at distance 3: listed by id.
+        g.test_place(6, Hex::new(-1, 0));
+        g.test_place(4, Hex::new(0, -4));
+        g.test_place(5, Hex::new(-3, 3));
+        let attacks: Vec<String> =
+            action_texts(&g).into_iter().filter(|a| a.starts_with("attack")).collect();
+        assert_eq!(attacks, ["attack 4", "attack 5", "attack 6"]);
+        assert_eq!(g.foes_in_range(g.test_entity(1), 1), [6]);
+        assert_eq!(g.foes_in_range(g.test_entity(1), 3), [5, 6]);
+    }
+
+    #[test]
+    fn melee_range_one() {
+        let mut g = ada_with_only_b_at(Hex::new(0, 3));
+        g.test_act("end_turn"); // Ada; Cog is next.
+        assert_eq!(active_name(&g), "Cog");
+        let cog = g.test_entity(3);
+        assert_eq!(g.stats(cog).range, 1);
+        assert_eq!(g.stats(g.test_entity(2)).range, 1);
+        assert_eq!(g.pos(cog).distance(g.pos(g.test_entity(5))), 2);
+        assert!(!action_texts(&g).iter().any(|a| a.starts_with("attack")), "{:?}", action_texts(&g));
+        let err = g.test_rejection("attack 5");
+        assert!(err.contains("is not adjacent (distance 2)"), "{err}");
+        assert_eq!(
+            err,
+            "'attack 5' is not a legal action now: Blightling b [5] is not adjacent (distance 2). \
+             Call the actions tool for the list."
+        );
+        assert!(!err.contains("out of range"), "{err}");
+        assert_eq!(g.vitals(g.test_entity(5)).hp, 8);
+        assert_eq!(g.vitals(cog).ap, 3);
+    }
+
+    #[test]
+    fn jab_stays_adjacent() {
+        let mut g = ada_with_only_b_at(Hex::new(-2, 0));
+        g.test_set_hand(1, &[Card::Jab, Card::Aim]);
+        let texts = action_texts(&g);
+        assert!(texts.contains(&"attack 5".to_string()), "{texts:?}");
+        assert!(!texts.contains(&"play jab 5".to_string()), "{texts:?}");
+        assert!(!texts.iter().any(|a| a.starts_with("play jab")), "{texts:?}");
+        let err = g.test_rejection("play jab 5");
+        assert!(err.contains("not adjacent"), "{err}");
+        assert!(err.contains("Blightling b [5] is not adjacent (distance 2)"), "{err}");
+        assert!(!err.contains("out of range"), "{err}");
+        // The card stays in the hand.
+        assert_eq!(g.test_deck(1).hand, [Card::Jab, Card::Aim]);
+
+        // Adjacent: the jab is listed, with distance 1 in its description.
+        let mut g = ada_with_only_b_at(Hex::new(-1, 0));
+        g.test_set_hand(1, &[Card::Jab]);
+        assert!(jab_info_description(&g, 5).contains(", distance 1, HP 8/8, 1 damage, 75% to hit (base 75)."));
+    }
+
+    #[test]
+    fn ranged_from_ridge() {
+        // Ada on a ridge, Blightling b on plain at distance 3.
+        let mut g = ada_with_only_b_at(Hex::new(-3, 0));
+        g.test_set_terrain(ORIGIN, Terrain::Ridge);
+        let (ada, b) = (g.test_entity(1), g.test_entity(5));
+        let hit = g.hit_chance(ada, b);
+        assert_eq!((hit.height, hit.distance, hit.flank, hit.chance), (HEIGHT_BONUS, -20, 0, 70));
+        let desc = info_for(&g, "attack 5").description;
+        assert!(desc.contains("height +15") && desc.contains("distance -20"), "{desc}");
+        assert!(desc.contains("70% to hit (base 75, height +15, distance -20)."), "{desc}");
+
+        // Cog next to the target adds flank, even though Ada is not next to it.
+        g.test_place(3, Hex::new(-3, 1));
+        let hit = g.hit_chance(ada, b);
+        assert_eq!((hit.flank, hit.chance), (FLANK_BONUS, 90));
+        let desc = info_for(&g, "attack 5").description;
+        assert!(desc.contains("flank +20"), "{desc}");
+        assert!(desc.contains("90% to hit (base 75, flank +20, height +15, distance -20)."), "{desc}");
+
+        // Aim adds up at range too, and the attack uses it.
+        g.test_set_hand(1, &[Card::Aim]);
+        g.test_act("play aim");
+        g.test_force_rolls(&[94]);
+        let msg = g.test_act("attack 5");
+        assert!(msg.contains("95% to hit (base 75, flank +20, height +15, distance -20, aim +20), roll 94, HIT"), "{msg}");
+    }
+
+    #[test]
+    fn render_shows_range() {
+        let g = Game::new(1);
+        let text = g.render_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let unit_line =
+            |id: u32| lines.iter().copied().find(|l| l.starts_with(&format!("  [{id}] "))).expect("a UNITS line");
+        assert!(unit_line(1).contains("  damage 3  range 4"), "{}", unit_line(1));
+        for id in [2, 3] {
+            assert!(unit_line(id).contains("  damage 3  range 1"), "{}", unit_line(id));
+        }
+        for id in [4, 5, 6] {
+            assert!(unit_line(id).contains("  damage 2  range 1"), "{}", unit_line(id));
+        }
+
+        let rules = lines.iter().find(|l| l.starts_with("RULES:")).expect("a RULES line");
+        assert!(rules.contains("within the attacker's range"), "{rules}");
+        assert!(rules.contains("jab is adjacent only"), "{rules}");
+        assert!(
+            rules.contains(
+                "attack = 2 AP, an enemy within the attacker's range (see 'range' in UNITS; range 1 = adjacent \
+                 only); terrain and units do not block attacks; jab is adjacent only"
+            ),
+            "{rules}"
+        );
+        assert!(!rules.contains("an adjacent enemy only"), "{rules}");
+        let hit = lines.iter().find(|l| l.starts_with("HIT CHANCE:")).expect("a HIT CHANCE line");
+        assert!(hit.contains("distance -10 per hex beyond the first"), "{hit}");
+        // After the height clause, before aim.
+        let at = |s: &str| hit.find(s).unwrap_or_else(|| panic!("{s} missing: {hit}"));
+        assert!(at("height +15") < at("distance -10") && at("distance -10") < at("aim +20"), "{hit}");
+
+        // JSON: a range field for each unit.
+        let snap = g.snapshot();
+        let units = snap["units"].as_array().unwrap();
+        assert_eq!(units.len(), 6);
+        for u in units {
+            let expected = if u["id"] == 1 { 4 } else { 1 };
+            assert_eq!(u["range"].as_u64(), Some(expected), "{u}");
+        }
     }
 }

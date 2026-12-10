@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -192,15 +192,15 @@ fn tools() -> Value {
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), attacks on adjacent enemies (with hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' with hit chance), end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), attacks on enemies within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'attack <unit id>', 'play aim', 'play brace', 'play jab <unit id>' or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -335,12 +335,13 @@ mod tests {
             let (_, is_error) = act(&mut s, &mv.action);
             assert!(!is_error);
         }
-        let (text, is_error) = act(&mut s, "attack 4");
+        let (text, is_error) = act(&mut s, "attack 6");
         assert!(is_error);
-        assert!(text.starts_with("ERROR: 'attack 4' is not a legal action now: "), "{text}");
+        assert!(text.starts_with("ERROR: 'attack 6' is not a legal action now: "), "{text}");
         assert!(text.contains("Ada has 1 AP, an attack needs 2"), "{text}");
-        // Every failed check is listed: Blightling a is not next to Ada either.
-        assert!(text.contains("an attack needs 2; Blightling a [4] is not adjacent (distance "), "{text}");
+        // Every failed check is listed: Blightling c is out of Ada's range (4) too.
+        assert!(text.contains("an attack needs 2; Blightling c [6] is out of range (distance "), "{text}");
+        assert!(text.contains(", Ada's range 4)"), "{text}");
         let first_line = text.lines().next().unwrap();
         assert!(first_line.ends_with("Call the actions tool for the list."), "{text}");
     }
@@ -422,6 +423,33 @@ mod tests {
         let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let instructions = init["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains("'climb 1 -1'"), "{instructions}");
+    }
+
+    #[test]
+    fn tools_mention_range() {
+        let ada = format!("Ada {}", Game::ADA_RANGE);
+        let act_desc = tool_description("act");
+        assert!(act_desc.contains("range"), "{act_desc}");
+        assert!(act_desc.contains(&ada), "{act_desc}");
+        assert!(act_desc.contains("jab is adjacent only"), "{act_desc}");
+        let actions_desc = tool_description("actions");
+        assert!(actions_desc.contains("within the unit's range"), "{actions_desc}");
+        assert!(actions_desc.contains(&ada), "{actions_desc}");
+        let arg = tools()[2]["inputSchema"]["properties"]["action"]["description"].as_str().unwrap().to_string();
+        assert!(arg.contains("'attack <unit id>' (an enemy within the unit's range)"), "{arg}");
+
+        let mut s = session(1);
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("within the unit's range"), "{instructions}");
+        assert!(instructions.contains(&ada), "{instructions}");
+        assert!(instructions.contains("Jab is adjacent only"), "{instructions}");
+
+        // observe shows the range of each unit and the distance rule.
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(text.contains("  range 4"), "{text}");
+        assert!(text.contains("distance -10 per hex beyond the first"), "{text}");
+        assert!(text.contains("\"range\":4"), "{text}");
     }
 
     #[test]
