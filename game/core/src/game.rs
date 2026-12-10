@@ -329,10 +329,14 @@ struct TileView {
 /// One living enemy's attack on its next turn if no unit moves first (the THREATS view).
 struct Threat {
     enemy: Entity,
-    /// The squad unit it will attack (`ai::attack_target`). `None` when no squad unit is in range.
+    /// The hex it steps to before the attack (`ai::plan_attack`). `None` when it attacks from
+    /// where it stands, or when it cannot attack.
+    move_to: Option<Hex>,
+    /// The squad unit it will attack (`ai::plan_attack`). `None` when no squad unit is in range of
+    /// the enemy's hex or of a hex it could step to first.
     target: Option<Entity>,
-    /// Every living squad unit within the enemy's range, sorted by id, each with the enemy's hit
-    /// chance on it now.
+    /// Every living squad unit within the enemy's range of the attack hex (`move_to`, else the
+    /// enemy's hex), sorted by id, each with the enemy's hit chance on it from that hex now.
     in_range: Vec<(Entity, HitChance)>,
 }
 
@@ -347,6 +351,9 @@ struct InRangeView {
 #[derive(Serialize)]
 struct ThreatView {
     enemy: u32,
+    /// The hex the enemy steps to before it attacks; `null` when it attacks from where it stands
+    /// (or cannot attack).
+    move_to: Option<Hex>,
     /// `null` when no squad unit is in range.
     target: Option<u32>,
     in_range: Vec<InRangeView>,
@@ -686,16 +693,24 @@ impl Game {
     /// adjacent). Aim: the attacker played Aim this turn. Brace: the target played Brace and its
     /// next turn has not started yet. All modifiers apply at any distance.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
+        self.hit_chance_from(attacker, self.pos(attacker), target)
+    }
+
+    /// Like `hit_chance`, but with `attacker` standing at `from`: `from` sets the distance and the
+    /// attacker's height. Flank still counts only units other than the attacker and the target, so
+    /// the attacker's real position never flanks. The enemy AI uses this to plan a step, then an
+    /// attack.
+    pub(crate) fn hit_chance_from(&self, attacker: Entity, from: Hex, target: Entity) -> HitChance {
         let side = self.unit(attacker).faction;
         let at = self.pos(target);
-        let distance = distance_modifier(self.pos(attacker).distance(at));
+        let distance = distance_modifier(from.distance(at));
         let cover = if self.map.get(at) == Some(Terrain::Scrub) { COVER_SCRUB } else { 0 };
         let flanked = self
             .units
             .iter()
             .any(|e| *e != attacker && *e != target && self.unit(*e).faction == side && self.pos(*e).distance(at) == 1);
         let flank = if flanked { FLANK_BONUS } else { 0 };
-        let height = match (self.map.is_high(self.pos(attacker)), self.map.is_high(at)) {
+        let height = match (self.map.is_high(from), self.map.is_high(at)) {
             (true, false) => HEIGHT_BONUS,
             (false, true) => -HEIGHT_BONUS,
             _ => 0,
@@ -1267,8 +1282,9 @@ impl Game {
     }
 
     /// Each living enemy's attack on its next turn if no unit moves first, in `units` order (by
-    /// id). The target comes from `ai::attack_target`, the same rule the enemy turn uses; hit
-    /// chances use the current state (statuses such as brace included). Empty when the game is over.
+    /// id). The step and the target come from `ai::plan_attack` with the enemy's full AP, the same
+    /// rule the enemy turn uses; hit chances use the current state (statuses such as brace
+    /// included) from the attack hex. Empty when the game is over.
     fn threats(&self) -> Vec<Threat> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -1278,17 +1294,19 @@ impl Game {
             .copied()
             .filter(|e| self.unit(*e).faction == Faction::Enemy)
             .map(|enemy| {
-                let here = self.pos(enemy);
+                let plan = ai::plan_attack(self, enemy, self.stats(enemy).max_ap);
+                let move_to = plan.as_ref().and_then(|p| p.move_to);
+                let from = move_to.unwrap_or_else(|| self.pos(enemy));
                 let range = self.stats(enemy).range;
                 let squad_in_range = self.by_id(
                     self.units
                         .iter()
                         .copied()
-                        .filter(|u| self.unit(*u).faction == Faction::Squad && in_reach(self.pos(*u).distance(here), range))
+                        .filter(|u| self.unit(*u).faction == Faction::Squad && in_reach(self.pos(*u).distance(from), range))
                         .collect(),
                 );
-                let in_range = squad_in_range.into_iter().map(|u| (u, self.hit_chance(enemy, u))).collect();
-                Threat { enemy, target: ai::attack_target(self, enemy), in_range }
+                let in_range = squad_in_range.into_iter().map(|u| (u, self.hit_chance_from(enemy, from, u))).collect();
+                Threat { enemy, move_to, target: plan.map(|p| p.target), in_range }
             })
             .collect()
     }
@@ -1302,7 +1320,10 @@ impl Game {
         }
         let mut out = format!(
             "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit \
-             in its range with the highest hit chance, tie: lowest HP, then lowest id; enemy attack = {} AP)\n",
+             in its range with the highest hit chance, tie: lowest HP, then lowest id; with AP for both, it first \
+             moves 1 hex (never a climb) when that gives a higher hit chance, or the same chance on a lower-HP unit; \
+             enemy move = {} AP, enemy attack = {} AP)\n",
+            Action::MOVE_AP,
             Action::ATTACK_AP
         );
         for t in threats {
@@ -1314,10 +1335,19 @@ impl Game {
                 );
                 continue;
             };
-            // The target is always one of the units in range.
-            let hit = t.in_range.iter().find(|(u, _)| *u == target).map_or_else(|| self.hit_chance(t.enemy, target), |(_, h)| *h);
+            // The target is always one of the units in range of the attack hex.
+            let from = t.move_to.unwrap_or_else(|| self.pos(t.enemy));
+            let hit = t
+                .in_range
+                .iter()
+                .find(|(u, _)| *u == target)
+                .map_or_else(|| self.hit_chance_from(t.enemy, from, target), |(_, h)| *h);
+            let verb = match t.move_to {
+                Some(h) => format!("will move to {h}, then attack"),
+                None => "will attack".to_string(),
+            };
             let mut line = format!(
-                "{head}: will attack {}: {}, {} damage",
+                "{head}: {verb} {}: {}, {} damage",
                 self.label(target),
                 hit.describe(),
                 self.stats(t.enemy).damage
@@ -1361,7 +1391,8 @@ impl Game {
         self.map.get(self.pos(e)).expect("units stand on map hexes")
     }
 
-    /// `HIT CHANCE: base 75; cover -25 if ...; clamped to 5..95.` Built from the constants.
+    /// `HIT CHANCE: base 75; cover -25 if ...; clamped to 5..95; the same rules apply to enemy
+    /// attacks ...` Built from the constants.
     fn hit_chance_rules() -> String {
         format!(
             "HIT CHANCE: base {BASE_HIT}; cover {COVER_SCRUB:+} if the target stands on scrub; \
@@ -1369,7 +1400,8 @@ impl Game {
              height {HEIGHT_BONUS:+} if the attacker stands on a ridge and the target does not, \
              -{HEIGHT_BONUS} if the target stands on a ridge and the attacker does not; \
              distance {DISTANCE_PENALTY} per hex beyond the first; \
-             aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; clamped to {MIN_HIT}..{MAX_HIT}."
+             aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; clamped to {MIN_HIT}..{MAX_HIT}; \
+             the same rules apply to enemy attacks on the squad (enemies flank for each other too)."
         )
     }
 
@@ -1418,6 +1450,7 @@ impl Game {
                 .into_iter()
                 .map(|t| ThreatView {
                     enemy: self.unit(t.enemy).id,
+                    move_to: t.move_to,
                     target: t.target.map(|e| self.unit(e).id),
                     in_range: t
                         .in_range
@@ -1950,6 +1983,39 @@ mod tests {
         // Cover depends on the target's hex only: Ada on scrub does not change the chance.
         g.test_set_terrain(ORIGIN, Terrain::Scrub);
         assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, 50);
+    }
+
+    #[test]
+    fn hit_chance_from_uses_the_given_hex() {
+        // Ada (0, 0), Blightling a (2, 0), Brask (3, 0) on a plain map; b and c far away.
+        let mut g = flank_setup();
+        let (ada, brask, a, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(4), g.test_entity(5));
+        // From its own hex, the same as `hit_chance`.
+        assert_eq!(g.hit_chance_from(a, g.pos(a), brask), g.hit_chance(a, brask));
+        assert_eq!(g.hit_chance_from(ada, ORIGIN, a), g.hit_chance(ada, a));
+
+        // The hex sets the distance: a from (5, 0) is 2 hexes from Brask.
+        assert_eq!(g.hit_chance_from(a, Hex::new(5, 0), brask).describe(), "65% to hit (base 75, distance -10)");
+        // Ada from (-2, 0) is 4 hexes from a.
+        assert_eq!(g.hit_chance_from(ada, Hex::new(-2, 0), a).distance, 3 * DISTANCE_PENALTY);
+
+        // The hex sets the attacker's height, whatever the attacker stands on.
+        g.test_set_terrain(Hex::new(4, -1), Terrain::Ridge);
+        assert_eq!(g.hit_chance_from(a, Hex::new(4, -1), brask).height, HEIGHT_BONUS);
+        assert_eq!(g.hit_chance(a, brask).height, 0);
+        g.test_set_terrain(Hex::new(2, 0), Terrain::Ridge);
+        assert_eq!(g.hit_chance_from(a, Hex::new(4, 0), brask).height, 0);
+        assert_eq!(g.hit_chance(a, brask).height, HEIGHT_BONUS);
+        g.test_set_terrain(Hex::new(2, 0), Terrain::Plain);
+
+        // Flank excludes the attacker: a stands next to Brask, but its own attack from (4, 0) is
+        // not flanked by itself. For b attacking from (4, 0), a does flank Brask.
+        assert_eq!(g.hit_chance_from(a, Hex::new(4, 0), brask).flank, 0);
+        assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).flank, FLANK_BONUS);
+        assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).chance, 95);
+        // Cover is the target's hex only.
+        g.test_set_terrain(Hex::new(3, 0), Terrain::Scrub);
+        assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).describe(), "70% to hit (base 75, cover -25, flank +20)");
     }
 
     #[test]
@@ -3073,7 +3139,16 @@ mod tests {
             "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +20 if another unit of the \
              attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
              does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
-             the first; aim +20; brace -20; clamped to 5..95."
+             the first; aim +20; brace -20; clamped to 5..95; the same rules apply to enemy attacks on the squad \
+             (enemies flank for each other too)."
+        );
+        assert!(
+            lines[rules + 1].ends_with(
+                "clamped to 5..95; the same rules apply to enemy attacks on the squad (enemies flank for each other \
+                 too)."
+            ),
+            "{}",
+            lines[rules + 1]
         );
         assert!(lines[rules + 1].contains("flank +20 if another unit") && lines[rules + 1].contains("height +15"));
         let cards_line = lines[rules + 2];
@@ -3412,6 +3487,9 @@ mod tests {
         let mut g = ada_with_only_b_at(Hex::new(2, -2));
         g.test_set_terrain(ROCK, Terrain::Rock);
         g.test_set_terrain(Hex::new(0, -1), Terrain::Ridge);
+        // Rock on (2, -1), next to Brask (1, 0): without it, b would step there to attack Brask at
+        // 75% instead of Ada on the rubble at 50%. (2, -1) is not next to Ada at (0, 0).
+        g.test_set_terrain(Hex::new(2, -1), Terrain::Rock);
         let ada = g.test_entity(1);
 
         // Listed after the climbs and before the attacks; the rock is no move.
@@ -3456,7 +3534,10 @@ mod tests {
         assert_eq!(g.test_act("move 1 -1"), "Ada moves to (1, -1). AP left: 1.");
         assert_eq!(g.terrain_under(ada), Terrain::Scrub);
 
-        // An enemy attack on Ada on the rubble shows cover.
+        // An enemy attack on Ada on the rubble shows cover. b attacks from where it stands.
+        let b = g.test_entity(5);
+        let plan = ai::plan_attack(&g, b, g.stats(b).max_ap).expect("a plan");
+        assert_eq!((plan.move_to, plan.target), (None, ada));
         g.test_force_rolls(&[99]);
         g.test_act("end_turn"); // Ada
         g.test_act("end_turn"); // Cog; then Blightling b attacks Ada, the only squad unit next to it.
@@ -4174,7 +4255,9 @@ mod tests {
 
     const THREATS_HEADER: &str = "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy \
                                   attacks the squad unit in its range with the highest hit chance, tie: lowest HP, \
-                                  then lowest id; enemy attack = 2 AP)";
+                                  then lowest id; with AP for both, it first moves 1 hex (never a climb) when that \
+                                  gives a higher hit chance, or the same chance on a lower-HP unit; enemy move = 1 \
+                                  AP, enemy attack = 2 AP)";
 
     #[test]
     fn threats_single_target() {
@@ -4251,7 +4334,8 @@ mod tests {
         assert_eq!(g.unit(ai::attack_target(&g, g.test_entity(4)).unwrap()).id, 1);
 
         // Ada braces: 75% (flank +20, brace -20), the same as Brask. On the tie, the lower HP wins:
-        // a turns to Brask. b has only Ada in range.
+        // a turns to Brask. b has only Ada in range from (1, 1), at 75% now; it moves to (2, 1),
+        // next to Brask (3, 0), which a at (2, 0) flanks: 95% on Brask (4 HP).
         g.test_set_hand(1, &[Card::Brace]);
         g.test_act("play brace");
         let text = g.render_text();
@@ -4261,12 +4345,22 @@ mod tests {
              [1] 75% to hit (base 75, flank +20, brace -20)."
         );
         assert_eq!(threat_json(&g, 4)["target"], 2);
+        assert_eq!(threat_json(&g, 4)["move_to"], serde_json::Value::Null);
+        assert_eq!(threat_json(&g, 4)["in_range"][0]["unit"], 1);
+        assert_eq!(threat_json(&g, 4)["in_range"][0]["hit_chance"]["brace"], BRACE_MODIFIER);
         assert_eq!(
             threat_line(&text, "Blightling b [5]"),
-            "  Blightling b [5] at (1, 1): will attack Ada [1]: 75% to hit (base 75, flank +20, brace -20), 2 damage."
+            "  Blightling b [5] at (1, 1): will move to (2, 1), then attack Brask [2]: 95% to hit (base 75, flank +20), \
+             2 damage."
         );
-        assert_eq!(threat_json(&g, 5)["target"], 1);
-        assert_eq!(threat_json(&g, 5)["in_range"][0]["hit_chance"]["brace"], BRACE_MODIFIER);
+        let b = threat_json(&g, 5);
+        assert_eq!(b["target"], 2);
+        assert_eq!(b["move_to"], serde_json::to_value(Hex::new(2, 1)).unwrap());
+        assert_eq!(b["move_to"], serde_json::json!({ "q": 2, "r": 1 }));
+        let in_range = b["in_range"].as_array().expect("in_range");
+        assert_eq!(in_range.len(), 1, "{b}");
+        assert_eq!(in_range[0]["unit"], 2);
+        assert_eq!(in_range[0]["hit_chance"]["flank"], FLANK_BONUS);
     }
 
     #[test]

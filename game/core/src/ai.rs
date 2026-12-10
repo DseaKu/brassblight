@@ -4,22 +4,31 @@
 //! never play cards, and only squad units can mine, so they never mine.
 //!
 //! On its turn an enemy repeats these rules, one action at a time:
-//! 1. A squad unit within the enemy's range (hex distance <= range; every Blightling has range 1,
-//!    so this means adjacent) and AP >= 2: attack the squad unit in range with the highest hit
-//!    chance (cover, flank, height, distance, brace all count), tie: lowest HP, then lowest id.
-//!    The hit chance compared is the final, clamped one that the roll uses, so two units at 95%
-//!    are a tie.
-//! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
-//!    hexes (ridges included), toward the nearest hex next to any squad unit. A step from low
-//!    ground onto a ridge is a climb: with AP >= 2 the enemy climbs, with less AP it ends the turn
-//!    (the climb waits for its next turn). Steps along or down a ridge are normal moves.
+//! 1. AP >= 2 (an attack): plan the attack (`plan_attack`). The candidate attack hexes are the
+//!    enemy's own hex (0 steps) and, only with AP >= 3 (a move plus an attack), each neighbour
+//!    (1 step) that is on the map, passable, not occupied by a living unit and not a climb (a
+//!    ridge while the enemy is not on a ridge; moves along or down a ridge are allowed). For every
+//!    candidate hex and every squad unit within the enemy's range of that hex (hex distance <=
+//!    range; every Blightling has range 1, so this means adjacent), the key is: highest hit chance
+//!    from that hex (cover, flank, height, distance, brace all count), then lowest HP, then fewer
+//!    steps, then lowest id, then lowest hex. The smallest key wins. The hit chance compared is the
+//!    final, clamped one that the roll uses, so two units at 95% are a tie. So the enemy steps only
+//!    for a higher hit chance, or for the same chance on a lower-HP unit; on a full tie it stays,
+//!    and a lower id alone never makes it step. If the plan has a step, the enemy moves there (the
+//!    next action then attacks the planned unit from the new hex with the 2 AP left); otherwise it
+//!    attacks the planned unit.
+//! 2. Otherwise (no plan), AP >= 1: take one step along a BFS shortest path, through passable
+//!    unoccupied hexes (ridges included), toward the nearest hex next to any squad unit. A step
+//!    from low ground onto a ridge is a climb: with AP >= 2 the enemy climbs, with less AP it ends
+//!    the turn (the climb waits for its next turn). Steps along or down a ridge are normal moves.
 //! 3. Otherwise (no AP left, or no step possible): end the turn.
 //!
-//! Enemies do not seek high ground on purpose; they climb only when a ridge lies on their path.
-//! Pathing always aims for a hex next to a squad unit, whatever the enemy's range.
+//! Enemies take a 1-hex step along or down a ridge when it gives a better attack, but they never
+//! climb for one; otherwise they climb only when a ridge lies on their path. Pathing always aims
+//! for a hex next to a squad unit, whatever the enemy's range.
 //!
-//! The THREATS view (`Game::threats`) uses the same `attack_target`, so it names the unit that
-//! each enemy will attack.
+//! The THREATS view (`Game::threats`) uses the same `plan_attack` with the enemy's full AP, so it
+//! names the step (if any) and the unit that each enemy will attack.
 
 use crate::game::{Action, Game, in_reach};
 use crate::hex::Hex;
@@ -28,19 +37,67 @@ use bevy_ecs::entity::Entity;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-/// The unit that `me` attacks when it has the AP for an attack: the living foe within
-/// `in_reach(distance, range)` with the highest hit chance (`Game::hit_chance(me, foe).chance`,
-/// the final clamped value; cover, flank, height, distance, brace all count), tie: lowest HP, then
-/// lowest id. `None` when no foe is in range. AP does not matter here.
-pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity> {
+/// An enemy's planned attack: an optional 1-hex step, then an attack on `target`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AttackPlan {
+    /// The hex to step to first; `None` to attack from where the enemy stands.
+    pub move_to: Option<Hex>,
+    pub target: Entity,
+}
+
+/// The best attack of `me` from one of `candidates` (each a hex with its number of steps): for
+/// every candidate hex `h` and every living foe `f` with `in_reach(h.distance(pos f), range)`, the
+/// key is `(Reverse(hit_chance_from(me, h, f).chance), hp(f), steps, id(f), h)`, and the smallest
+/// key wins. Returns the winning hex, its steps and the foe; `None` when no foe is in reach of any
+/// candidate.
+fn best_attack(game: &Game, me: Entity, candidates: &[(Hex, u32)]) -> Option<(Hex, u32, Entity)> {
     let faction = game.unit(me).faction;
-    let here = game.pos(me);
     let range = game.stats(me).range;
-    game.living()
+    let foes: Vec<Entity> = game.living().iter().copied().filter(|e| game.unit(*e).faction != faction).collect();
+    candidates
         .iter()
-        .copied()
-        .filter(|e| game.unit(*e).faction != faction && in_reach(game.pos(*e).distance(here), range))
-        .min_by_key(|e| (Reverse(game.hit_chance(me, *e).chance), game.vitals(*e).hp, game.unit(*e).id))
+        .flat_map(|&(h, steps)| foes.iter().map(move |&f| (h, steps, f)))
+        .filter(|&(h, _, f)| in_reach(h.distance(game.pos(f)), range))
+        .min_by_key(|&(h, steps, f)| {
+            (Reverse(game.hit_chance_from(me, h, f).chance), game.vitals(f).hp, steps, game.unit(f).id, h)
+        })
+}
+
+/// The attack that `me` makes with `ap` action points: `None` when `ap < Action::ATTACK_AP` or no
+/// foe is in reach. The candidate hexes are the current hex (0 steps) and, with
+/// `ap >= ATTACK_AP + MOVE_AP`, each neighbour (1 step) that is on the map, passable, not occupied
+/// by a living unit and not a climb (a ridge while `me` is not on a ridge). The choice uses the key
+/// of `best_attack`: highest final (clamped) hit chance from the hex, then lowest HP, then fewer
+/// steps, then lowest id, then lowest hex. So `me` steps only for a higher chance or for the same
+/// chance on a lower-HP foe; a lower id alone never makes it step.
+pub(crate) fn plan_attack(game: &Game, me: Entity, ap: u32) -> Option<AttackPlan> {
+    if ap < Action::ATTACK_AP {
+        return None;
+    }
+    let here = game.pos(me);
+    let mut candidates = vec![(here, 0)];
+    if ap >= Action::ATTACK_AP + Action::MOVE_AP {
+        let map = game.map();
+        let occupied: BTreeSet<Hex> = game.living().iter().map(|e| game.pos(*e)).collect();
+        let on_ridge = map.is_high(here);
+        candidates.extend(
+            here.neighbors()
+                .into_iter()
+                .filter(|n| map.is_passable(*n) && !occupied.contains(n) && (on_ridge || !map.is_high(*n)))
+                .map(|n| (n, 1)),
+        );
+    }
+    let (h, steps, target) = best_attack(game, me, &candidates)?;
+    Some(AttackPlan { move_to: (steps > 0).then_some(h), target })
+}
+
+/// The unit that `me` attacks from where it stands when it has the AP for an attack: the best foe
+/// by the key of `plan_attack` (highest final clamped hit chance, then lowest HP, then lowest id),
+/// with the current hex as the only candidate. `None` when no foe is in range. AP does not matter
+/// here. The game itself uses `plan_attack`; tests use this to check the target from a fixed hex.
+#[cfg(test)]
+pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity> {
+    best_attack(game, me, &[(game.pos(me), 0)]).map(|(_, _, f)| f)
 }
 
 /// The next action for the active unit (an enemy). It is always a legal action.
@@ -51,10 +108,11 @@ pub(crate) fn choose_action(game: &Game) -> Action {
     let ap = game.vitals(me).ap;
     let foes: Vec<Entity> = game.living().iter().copied().filter(|e| game.unit(*e).faction != faction).collect();
 
-    if ap >= Action::ATTACK_AP
-        && let Some(t) = attack_target(game, me)
-    {
-        return Action::Attack { target: game.unit(t).id };
+    if let Some(plan) = plan_attack(game, me, ap) {
+        return match plan.move_to {
+            Some(to) => Action::Move { to },
+            None => Action::Attack { target: game.unit(plan.target).id },
+        };
     }
 
     if ap >= Action::MOVE_AP {
@@ -366,6 +424,220 @@ mod tests {
         g2.test_set_hp(2, 4);
         assert_eq!(attack_target(&g2, g2.test_entity(5)), Some(g2.test_entity(2)));
         assert_eq!(threat_target(&g2, 5), 2);
+    }
+
+    /// The setup of the step-then-attack tests: game seed 1 on a plain map, Blightling a [4] moved
+    /// far away to (0, -5) (so it flanks no one), Blightling b [5] at `b_at`, Ada (0, 0),
+    /// Brask (1, 0), Cog (0, 1), Ada active, the next roll forced to 0. Turn order: Ada, Cog,
+    /// Blightling b, Brask, Blightling c (far away).
+    fn step_setup(b_at: Hex) -> Game {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        g.test_place(4, Hex::new(0, -5));
+        g.test_place(5, b_at);
+        assert_eq!(g.test_name(g.active_unit()), "Ada");
+        assert_eq!(g.pos(g.test_entity(1)), Hex::new(0, 0));
+        assert_eq!(g.pos(g.test_entity(2)), Hex::new(1, 0));
+        assert_eq!(g.pos(g.test_entity(3)), Hex::new(0, 1));
+        assert!(g.pos(g.test_entity(6)).distance(Hex::new(0, 0)) >= 4, "Blightling c is far away");
+        assert_eq!(g.vitals(g.test_entity(5)).ap, 0, "b has not acted in round 1");
+        g.test_force_rolls(&[0]);
+        g
+    }
+
+    /// The `threats` entry of enemy `enemy_id` in the JSON state.
+    fn threat_json(g: &Game, enemy_id: u32) -> serde_json::Value {
+        let snap = g.snapshot();
+        let threats = snap["threats"].as_array().expect("a threats array");
+        threats.iter().find(|t| t["enemy"] == enemy_id).cloned().unwrap_or_else(|| panic!("no threat: {threats:?}"))
+    }
+
+    fn hex_json(h: Hex) -> serde_json::Value {
+        serde_json::to_value(h).expect("hex json")
+    }
+
+    /// Ada and Cog end their turns; then Blightling b acts. Returns b's events of that turn.
+    fn run_b_turn(g: &mut Game) -> Vec<String> {
+        let first = g.events().len();
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        assert_eq!(g.test_name(g.active_unit()), "Brask");
+        g.events()[first..].iter().map(|e| e.text.clone()).filter(|t| t.starts_with("Blightling b ")).collect()
+    }
+
+    #[test]
+    fn enemy_ai_steps_to_better_target() {
+        // b at (2, -1) is next to Brask only, and Brask stands on scrub (50%). One step to (1, -1)
+        // puts b next to Ada on plain (75%), with 2 AP left for the attack.
+        let mut g = step_setup(Hex::new(2, -1));
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        let step = Hex::new(1, -1);
+        assert_eq!(g.hit_chance(b, brask).chance, 50);
+        assert_eq!(g.hit_chance_from(b, step, ada).chance, 75);
+        assert_eq!(g.hit_chance_from(b, step, brask).chance, 50);
+        assert_eq!(g.hit_chance_from(b, Hex::new(2, 0), brask).chance, 50);
+        assert_eq!(attack_target(&g, b), Some(brask));
+
+        // With 3 AP: step, then attack Ada. With only 2 AP: attack Brask from where it stands.
+        assert_eq!(plan_attack(&g, b, 3), Some(AttackPlan { move_to: Some(step), target: ada }));
+        assert_eq!(plan_attack(&g, b, 2), Some(AttackPlan { move_to: None, target: brask }));
+        assert_eq!(plan_attack(&g, b, 1), None);
+
+        // Before Ada's end_turn, THREATS shows the step.
+        assert_eq!(
+            threat_line_b(&g),
+            "  Blightling b [5] at (2, -1): will move to (1, -1), then attack Ada [1]: 75% to hit (base 75), 2 damage; \
+             also in range: Brask [2] 50% to hit (base 75, cover -25)."
+        );
+        let threat = threat_json(&g, 5);
+        assert_eq!(threat["move_to"], hex_json(step));
+        assert_eq!(threat["target"], 1);
+
+        let texts = run_b_turn(&mut g);
+        assert_eq!(
+            texts,
+            [
+                "Blightling b moves to (1, -1). AP left: 2.",
+                "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 8/10. AP left: 0.",
+                "Blightling b ends the turn (all AP used).",
+            ]
+        );
+        // The step and the target match THREATS.
+        assert_eq!(g.pos(b), step);
+        assert_eq!(g.vitals(ada).hp, 8);
+        assert_eq!(g.vitals(brask).hp, 10);
+    }
+
+    #[test]
+    fn enemy_ai_moves_only_for_better_odds_or_lower_hp() {
+        // All plain. From (2, -1) b reaches Brask (75%); from (1, -1) Ada and Brask (75% each).
+        let mut g = step_setup(Hex::new(2, -1));
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        let step = Hex::new(1, -1);
+        assert_eq!(g.hit_chance(b, brask).chance, 75);
+        assert_eq!(g.hit_chance_from(b, step, ada).chance, 75);
+        assert_eq!(g.hit_chance_from(b, step, brask).chance, 75);
+
+        // Same chance, same HP: Ada's lower id alone does not make b step. It attacks Brask.
+        assert_eq!(plan_attack(&g, b, 3), Some(AttackPlan { move_to: None, target: brask }));
+        assert_eq!(threat_json(&g, 5)["move_to"], serde_json::Value::Null);
+        assert_eq!(threat_json(&g, 5)["target"], 2);
+        assert_eq!(threat_line_b(&g), "  Blightling b [5] at (2, -1): will attack Brask [2]: 75% to hit (base 75), 2 damage.");
+        let texts = run_b_turn(&mut g);
+        assert_eq!(
+            texts,
+            [
+                "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 2 damage. Brask HP 8/10. AP left: \
+                 1.",
+                "Blightling b ends the turn (1 AP unused, lost).",
+            ]
+        );
+        assert_eq!(g.pos(b), Hex::new(2, -1));
+
+        // Ada has the lower HP: the same 75% on her is worth the step.
+        let mut g = step_setup(Hex::new(2, -1));
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        g.test_set_hp(1, 4);
+        assert_eq!(g.hit_chance(b, brask).chance, 75);
+        assert_eq!(g.hit_chance_from(b, step, ada).chance, 75);
+        assert_eq!(plan_attack(&g, b, 3), Some(AttackPlan { move_to: Some(step), target: ada }));
+        assert_eq!(threat_json(&g, 5)["move_to"], hex_json(step));
+        assert_eq!(threat_json(&g, 5)["target"], 1);
+        assert_eq!(
+            threat_line_b(&g),
+            "  Blightling b [5] at (2, -1): will move to (1, -1), then attack Ada [1]: 75% to hit (base 75), 2 damage; \
+             also in range: Brask [2] 75% to hit (base 75)."
+        );
+        let texts = run_b_turn(&mut g);
+        assert_eq!(
+            texts,
+            [
+                "Blightling b moves to (1, -1). AP left: 2.",
+                "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 2/10. AP left: 0.",
+                "Blightling b ends the turn (all AP used).",
+            ]
+        );
+        assert_eq!(g.pos(b), step);
+        assert_eq!(g.vitals(brask).hp, 10);
+    }
+
+    #[test]
+    fn enemy_ai_never_climbs_for_an_attack() {
+        // Brask on scrub (50%). (1, -1) is a ridge: from there Ada would be 90%, but b stands on
+        // plain, so the step would be a climb. b attacks Brask from where it stands.
+        let mut g = step_setup(Hex::new(2, -1));
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        g.test_set_terrain(Hex::new(1, -1), Terrain::Ridge);
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        assert_eq!(g.hit_chance(b, brask).chance, 50);
+        assert_eq!(g.hit_chance_from(b, Hex::new(1, -1), ada).describe(), "90% to hit (base 75, height +15)");
+        assert_eq!(g.hit_chance_from(b, Hex::new(2, 0), brask).chance, 50);
+
+        assert_eq!(plan_attack(&g, b, 3), Some(AttackPlan { move_to: None, target: brask }));
+        assert_eq!(threat_json(&g, 5)["move_to"], serde_json::Value::Null);
+        assert_eq!(threat_json(&g, 5)["target"], 2);
+        assert_eq!(
+            threat_line_b(&g),
+            "  Blightling b [5] at (2, -1): will attack Brask [2]: 50% to hit (base 75, cover -25), 2 damage."
+        );
+        let texts = run_b_turn(&mut g);
+        assert_eq!(
+            texts,
+            [
+                "Blightling b attacks Brask [2]: 50% to hit (base 75, cover -25), roll 0, HIT for 2 damage. Brask HP \
+                 8/10. AP left: 1.",
+                "Blightling b ends the turn (1 AP unused, lost).",
+            ]
+        );
+        assert_eq!(g.pos(b), Hex::new(2, -1));
+        assert_eq!(g.vitals(ada).hp, 10);
+    }
+
+    #[test]
+    fn enemy_ai_steps_along_ridge_for_height() {
+        // b on a ridge at (2, -2), next to no squad unit. (2, -1) is a ridge too and next to Brask:
+        // a move along the ridge, then an attack with height +15 (90%). (1, -1) on plain is next
+        // to Ada and Brask, at 75% each.
+        let start = Hex::new(2, -2);
+        let ridge_step = Hex::new(2, -1);
+        let mut g = step_setup(start);
+        g.test_set_terrain(start, Terrain::Ridge);
+        g.test_set_terrain(ridge_step, Terrain::Ridge);
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        assert_eq!(g.hit_chance_from(b, ridge_step, brask).describe(), "90% to hit (base 75, height +15)");
+        assert_eq!(g.hit_chance_from(b, Hex::new(1, -1), ada).chance, 75);
+        assert_eq!(g.hit_chance_from(b, Hex::new(1, -1), brask).chance, 75);
+        assert_eq!(attack_target(&g, b), None);
+
+        // The old path would go to (1, -1), the lowest goal hex; the plan takes the ridge instead.
+        let occupied: BTreeSet<Hex> = g.living().iter().map(|e| g.pos(*e)).collect();
+        let foe_hexes: Vec<Hex> = (1..=3).map(|id| g.pos(g.test_entity(id))).collect();
+        assert_eq!(first_step_toward(g.map(), start, &occupied, &foe_hexes), Some(Hex::new(1, -1)));
+        assert_eq!(plan_attack(&g, b, 3), Some(AttackPlan { move_to: Some(ridge_step), target: brask }));
+
+        assert_eq!(
+            threat_line_b(&g),
+            "  Blightling b [5] at (2, -2): will move to (2, -1), then attack Brask [2]: 90% to hit (base 75, height \
+             +15), 2 damage."
+        );
+        let threat = threat_json(&g, 5);
+        assert_eq!(threat["move_to"], hex_json(ridge_step));
+        assert_eq!(threat["target"], 2);
+        assert_eq!(threat["in_range"].as_array().map(Vec::len), Some(1), "{threat}");
+
+        let texts = run_b_turn(&mut g);
+        assert_eq!(
+            texts,
+            [
+                "Blightling b moves to (2, -1). AP left: 2.",
+                "Blightling b attacks Brask [2]: 90% to hit (base 75, height +15), roll 0, HIT for 2 damage. Brask HP \
+                 8/10. AP left: 0.",
+                "Blightling b ends the turn (all AP used).",
+            ]
+        );
+        assert_eq!(g.pos(b), ridge_step);
+        assert_eq!(g.vitals(ada).hp, 10);
     }
 
     /// Game seed 1 on a plain map with only Blightling b [5] left of the enemies, placed at `at`.
