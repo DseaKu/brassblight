@@ -1302,7 +1302,7 @@ impl Game {
         }
         let mut out = format!(
             "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit \
-             in its range with the lowest HP, tie: lowest id; enemy attack = {} AP)\n",
+             in its range with the highest hit chance, tie: lowest HP, then lowest id; enemy attack = {} AP)\n",
             Action::ATTACK_AP
         );
         for t in threats {
@@ -2717,11 +2717,17 @@ mod tests {
 
     #[test]
     fn enemy_attack_event_shows_breakdown() {
-        // Blightling b next to Ada and Brask; Brask has the lowest HP and stands on scrub.
+        // Blightling b next to Ada and Brask, both on scrub (equal hit chances), so the lower HP
+        // picks Brask.
         let mut g = Game::new(1);
+        // Blightling a (at (1, 1) after its round-1 turn) would flank Brask: move it away.
+        g.test_place(4, Hex::new(0, -5));
         g.test_place(5, Hex::new(1, -1));
         g.test_set_hp(2, 4);
         g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        g.test_set_terrain(ORIGIN, Terrain::Scrub);
+        let b = g.test_entity(5);
+        assert_eq!(g.hit_chance(b, g.test_entity(1)).chance, g.hit_chance(b, g.test_entity(2)).chance);
         g.test_force_rolls(&[99]);
         g.act(&Action::EndTurn).unwrap(); // Ada
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
@@ -4167,8 +4173,8 @@ mod tests {
     }
 
     const THREATS_HEADER: &str = "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy \
-                                  attacks the squad unit in its range with the lowest HP, tie: lowest id; enemy \
-                                  attack = 2 AP)";
+                                  attacks the squad unit in its range with the highest hit chance, tie: lowest HP, \
+                                  then lowest id; enemy attack = 2 AP)";
 
     #[test]
     fn threats_single_target() {
@@ -4212,20 +4218,16 @@ mod tests {
     }
 
     #[test]
-    fn threats_lowest_hp_and_enemy_flank() {
+    fn threats_best_chance_then_lowest_hp() {
         let mut g = flank_setup();
         // Ada and Brask both next to a; b next to Ada (and to a), so a and b flank Ada.
         g.test_place(1, Hex::new(1, 0));
         g.test_place(5, Hex::new(1, 1));
+        let a_base = "  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage; also \
+                      in range: Brask [2] 75% to hit (base 75).";
         let text = g.render_text();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(
-            lines.contains(
-                &"  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage; also \
-                  in range: Brask [2] 75% to hit (base 75)."
-            ),
-            "{text}"
-        );
+        assert!(lines.contains(&a_base), "{text}");
         assert!(
             lines.contains(&"  Blightling b [5] at (1, 1): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage."),
             "{text}"
@@ -4242,36 +4244,28 @@ mod tests {
         assert_eq!(in_range[0]["hit_chance"]["flank"], FLANK_BONUS);
         assert_eq!(threat_json(&g, 5)["target"], 1);
 
-        // Brask now has the lowest HP: a turns to Brask, and Ada is listed after it.
+        // Brask now has the lower HP, but 95% beats 75%: a still attacks Ada.
         g.test_set_hp(2, 4);
-        let a_line = threat_line(&g.render_text(), "Blightling a [4]");
-        assert!(
-            a_line.contains(
-                "will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada [1] 95% to hit (base 75, \
-                 flank +20)."
-            ),
-            "{a_line}"
-        );
-        assert_eq!(
-            a_line,
-            "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada \
-             [1] 95% to hit (base 75, flank +20)."
-        );
-        assert_eq!(threat_json(&g, 4)["target"], 2);
+        assert_eq!(threat_line(&g.render_text(), "Blightling a [4]"), a_base);
+        assert_eq!(threat_json(&g, 4)["target"], 1);
+        assert_eq!(g.unit(ai::attack_target(&g, g.test_entity(4)).unwrap()).id, 1);
 
-        // Current statuses count: Ada braces, and both threats on her show it.
+        // Ada braces: 75% (flank +20, brace -20), the same as Brask. On the tie, the lower HP wins:
+        // a turns to Brask. b has only Ada in range.
         g.test_set_hand(1, &[Card::Brace]);
         g.test_act("play brace");
         let text = g.render_text();
-        assert!(
-            threat_line(&text, "Blightling a [4]")
-                .ends_with("also in range: Ada [1] 75% to hit (base 75, flank +20, brace -20)."),
-            "{text}"
+        assert_eq!(
+            threat_line(&text, "Blightling a [4]"),
+            "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada \
+             [1] 75% to hit (base 75, flank +20, brace -20)."
         );
+        assert_eq!(threat_json(&g, 4)["target"], 2);
         assert_eq!(
             threat_line(&text, "Blightling b [5]"),
             "  Blightling b [5] at (1, 1): will attack Ada [1]: 75% to hit (base 75, flank +20, brace -20), 2 damage."
         );
+        assert_eq!(threat_json(&g, 5)["target"], 1);
         assert_eq!(threat_json(&g, 5)["in_range"][0]["hit_chance"]["brace"], BRACE_MODIFIER);
     }
 
@@ -4325,13 +4319,17 @@ mod tests {
         // The setups of `ai::tests::enemy_ai_attacks_lowest_hp_adjacent`: Blightling b at (1, -1),
         // next to Ada (0, 0) and Brask (1, 0), not next to Cog (0, 1).
         let spot = Hex::new(1, -1);
+        // Blightling a (at (1, 1) after its round-1 turn) would flank Brask, so it is moved away.
+        // Then both stand on plain, unflanked: their hit chances are equal and HP decides.
         // (Ada HP, Brask HP, expected target id): the lowest HP, Brask; on an HP tie, the lowest id, Ada.
         for (ada_hp, brask_hp, expected) in [(6, 4, 2), (5, 5, 1)] {
             let mut g = Game::new(1);
+            g.test_place(4, Hex::new(0, -5));
             g.test_place(5, spot);
             g.test_set_hp(1, ada_hp);
             g.test_set_hp(2, brask_hp);
             let b = g.test_entity(5);
+            assert_eq!(g.hit_chance(b, g.test_entity(1)).chance, g.hit_chance(b, g.test_entity(2)).chance);
             // b has 0 AP now: the target does not depend on AP.
             assert_eq!(g.vitals(b).ap, 0);
             let target = ai::attack_target(&g, b).expect("a target in range");

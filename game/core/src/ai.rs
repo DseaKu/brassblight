@@ -5,9 +5,10 @@
 //!
 //! On its turn an enemy repeats these rules, one action at a time:
 //! 1. A squad unit within the enemy's range (hex distance <= range; every Blightling has range 1,
-//!    so this means adjacent) and AP >= 2: attack the squad unit in range with the lowest HP
-//!    (tie: lowest id). The hit chance (cover, flank, height, distance, brace) does not change
-//!    the choice.
+//!    so this means adjacent) and AP >= 2: attack the squad unit in range with the highest hit
+//!    chance (cover, flank, height, distance, brace all count), tie: lowest HP, then lowest id.
+//!    The hit chance compared is the final, clamped one that the roll uses, so two units at 95%
+//!    are a tie.
 //! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
 //!    hexes (ridges included), toward the nearest hex next to any squad unit. A step from low
 //!    ground onto a ridge is a climb: with AP >= 2 the enemy climbs, with less AP it ends the turn
@@ -24,11 +25,13 @@ use crate::game::{Action, Game, in_reach};
 use crate::hex::Hex;
 use crate::map::HexMap;
 use bevy_ecs::entity::Entity;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 /// The unit that `me` attacks when it has the AP for an attack: the living foe within
-/// `in_reach(distance, range)` with the lowest HP (tie: lowest id). `None` when no foe is in
-/// range. AP does not matter here.
+/// `in_reach(distance, range)` with the highest hit chance (`Game::hit_chance(me, foe).chance`,
+/// the final clamped value; cover, flank, height, distance, brace all count), tie: lowest HP, then
+/// lowest id. `None` when no foe is in range. AP does not matter here.
 pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity> {
     let faction = game.unit(me).faction;
     let here = game.pos(me);
@@ -37,7 +40,7 @@ pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity> {
         .iter()
         .copied()
         .filter(|e| game.unit(*e).faction != faction && in_reach(game.pos(*e).distance(here), range))
-        .min_by_key(|e| (game.vitals(*e).hp, game.unit(*e).id))
+        .min_by_key(|e| (Reverse(game.hit_chance(me, *e).chance), game.vitals(*e).hp, game.unit(*e).id))
 }
 
 /// The next action for the active unit (an enemy). It is always a legal action.
@@ -97,7 +100,8 @@ pub(crate) fn first_step_toward(map: &HexMap, start: Hex, occupied: &BTreeSet<He
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Faction, HEIGHT_BONUS};
+    use crate::cards::Card;
+    use crate::game::{FLANK_BONUS, Faction, HEIGHT_BONUS};
     use crate::map::Terrain;
     use crate::rng::Rng;
 
@@ -145,10 +149,16 @@ mod tests {
     fn enemy_ai_attacks_lowest_hp_adjacent() {
         // (1, -1) is next to Ada (0, 0) and Brask (1, 0), but not next to Cog (0, 1).
         let spot = Hex::new(1, -1);
+        // Blightling a acts before Ada in round 1 and ends at (1, 1), next to Brask: it would flank
+        // Brask for b. Moved far away, Ada and Brask (both on plain) have equal hit chances.
+        let a_away = Hex::new(0, -5);
 
-        // Lowest HP: Brask.
+        // Equal hit chances, so HP decides. Lowest HP: Brask.
         let mut g = Game::new(1);
+        g.test_place(4, a_away);
         g.test_place(5, spot);
+        let b = g.test_entity(5);
+        assert_eq!(g.hit_chance(b, g.test_entity(1)).chance, g.hit_chance(b, g.test_entity(2)).chance);
         g.test_set_hp(1, 6);
         g.test_set_hp(2, 4);
         g.test_force_rolls(&[0]);
@@ -164,8 +174,9 @@ mod tests {
         assert_eq!(g.pos(g.test_entity(5)), spot);
         assert!(g.test_event_texts().contains(&"Blightling b ends the turn (1 AP unused, lost)."));
 
-        // HP tie: the lowest id, Ada.
+        // Hit chance and HP tie: the lowest id, Ada.
         let mut g = Game::new(1);
+        g.test_place(4, a_away);
         g.test_place(5, spot);
         g.test_set_hp(1, 5);
         g.test_set_hp(2, 5);
@@ -178,15 +189,20 @@ mod tests {
 
     #[test]
     fn enemy_attack_uses_hit_chance() {
-        // Blightling b next to Ada and Brask, Brask with the lowest HP; a roll of 99 misses.
+        // Blightling b next to Ada and Brask; a roll of 99 misses.
         let spot = Hex::new(1, -1);
         let mut g = Game::new(1);
+        // Blightling a (at (1, 1) after its round-1 turn) would flank Brask: move it away.
+        g.test_place(4, Hex::new(0, -5));
         g.test_place(5, spot);
         g.test_set_hp(2, 4);
-        // Brask stands on scrub: cover applies to enemy attacks too.
+        // Brask stands on scrub: cover applies to enemy attacks too. Ada stands on scrub as well,
+        // so both have the same hit chance and the lower HP picks Brask.
         g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        g.test_set_terrain(Hex::new(0, 0), Terrain::Scrub);
         let hit = g.hit_chance(g.test_entity(5), g.test_entity(2));
         assert_eq!(hit.cover, -25);
+        assert_eq!(hit.chance, g.hit_chance(g.test_entity(5), g.test_entity(1)).chance);
         g.test_force_rolls(&[99]);
         g.act(&Action::EndTurn).unwrap(); // Ada
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
@@ -203,14 +219,19 @@ mod tests {
 
     #[test]
     fn enemy_attack_shows_height() {
-        // Blightling b on plain next to Ada and Brask; Brask has the lowest HP and stands on a ridge.
+        // Blightling b on plain next to Ada and Brask, both on a ridge (equal hit chances), so the
+        // lower HP picks Brask.
         let spot = Hex::new(1, -1);
         let mut g = Game::new(1);
+        // Blightling a (at (1, 1) after its round-1 turn) would flank Brask: move it away.
+        g.test_place(4, Hex::new(0, -5));
         g.test_place(5, spot);
         g.test_set_hp(2, 4);
         g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        g.test_set_terrain(Hex::new(0, 0), Terrain::Ridge);
         let hit = g.hit_chance(g.test_entity(5), g.test_entity(2));
         assert_eq!(hit.height, -HEIGHT_BONUS);
+        assert_eq!(hit.chance, g.hit_chance(g.test_entity(5), g.test_entity(1)).chance);
         g.test_force_rolls(&[99]);
         g.act(&Action::EndTurn).unwrap(); // Ada
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
@@ -223,6 +244,128 @@ mod tests {
         assert_eq!(g.vitals(g.test_entity(2)).hp, 4);
         // b stays below the ridge: it does not seek high ground.
         assert_eq!(g.pos(g.test_entity(5)), spot);
+    }
+
+    /// The `target` id (or null) of enemy `enemy_id` in the THREATS part of the JSON state.
+    fn threat_target(g: &Game, enemy_id: u32) -> serde_json::Value {
+        let snap = g.snapshot();
+        let threats = snap["threats"].as_array().expect("a threats array");
+        let threat = threats.iter().find(|t| t["enemy"] == enemy_id).unwrap_or_else(|| panic!("no threat: {threats:?}"));
+        threat["target"].clone()
+    }
+
+    /// The THREATS text line of Blightling b [5].
+    fn threat_line_b(g: &Game) -> String {
+        let text = g.render_text();
+        let line = text.lines().find(|l| l.starts_with("  Blightling b [5] at "));
+        line.unwrap_or_else(|| panic!("no THREATS line for b: {text}")).to_string()
+    }
+
+    /// Game seed 1 on a plain map with Blightling b [5] at (1, -1): next to Ada (0, 0) and
+    /// Brask (1, 0), not next to Cog (0, 1). Ada is active; b acts right after Cog. Blightling a
+    /// (which acts first in round 1 and ends at (1, 1), next to Brask) is moved far away, so it
+    /// does not flank Brask for b.
+    fn b_next_to_ada_and_brask() -> Game {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        g.test_place(4, Hex::new(0, -5));
+        g.test_place(5, Hex::new(1, -1));
+        assert_eq!(g.test_name(g.active_unit()), "Ada");
+        assert_eq!(g.pos(g.test_entity(1)), Hex::new(0, 0));
+        assert_eq!(g.pos(g.test_entity(2)), Hex::new(1, 0));
+        g
+    }
+
+    #[test]
+    fn enemy_ai_prefers_best_hit_chance() {
+        // Cover beats low HP: Brask has 4 HP but stands on scrub (50%); Ada is on plain (75%).
+        let mut g = b_next_to_ada_and_brask();
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        g.test_set_hp(2, 4);
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        assert_eq!(g.hit_chance(b, ada).chance, 75);
+        assert_eq!(g.hit_chance(b, brask).chance, 50);
+        assert_eq!(attack_target(&g, b), Some(ada));
+        assert_eq!(threat_target(&g, 5), 1);
+        assert!(threat_line_b(&g).contains(": will attack Ada [1]: 75% to hit (base 75), 2 damage;"));
+        g.test_force_rolls(&[0]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts = g.test_event_texts();
+        let expected = "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 8/10. AP left: 1.";
+        assert!(texts.contains(&expected), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Blightling b attacks Brask")), "{texts:?}");
+        assert_eq!(g.vitals(brask).hp, 4);
+        assert_eq!(g.vitals(ada).hp, 8);
+
+        // Brace moves the attack: Ada and Brask both have 4 HP on plain. Without brace the tie goes
+        // to the lowest id, Ada; after Ada braces (55%), b attacks Brask (75%) instead.
+        let mut g = b_next_to_ada_and_brask();
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        g.test_set_hp(2, 4);
+        g.test_set_hp(1, 4);
+        assert_eq!(attack_target(&g, b), Some(ada));
+        assert_eq!(threat_target(&g, 5), 1);
+        g.test_set_hand(1, &[Card::Brace]);
+        g.test_act("play brace");
+        assert_eq!(g.hit_chance(b, ada).chance, 55);
+        assert_eq!(g.hit_chance(b, brask).chance, 75);
+        assert_eq!(attack_target(&g, b), Some(brask));
+        // Before Ada's end_turn, THREATS names Brask.
+        assert_eq!(threat_target(&g, 5), 2);
+        assert_eq!(
+            threat_line_b(&g),
+            "  Blightling b [5] at (1, -1): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: \
+             Ada [1] 55% to hit (base 75, brace -20)."
+        );
+        g.test_force_rolls(&[0]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts = g.test_event_texts();
+        let expected =
+            "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 2 damage. Brask HP 2/10. AP left: 1.";
+        assert!(texts.contains(&expected), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Blightling b attacks Ada")), "{texts:?}");
+        assert_eq!(g.vitals(ada).hp, 4);
+        assert_eq!(g.vitals(brask).hp, 2);
+
+        // The flank tie is clamped: b stands on a ridge; a flanks Ada, c flanks Brask. Ada on a
+        // ridge too: 75 + 20 = 95. Brask on plain below b: 75 + 20 + 15 = 110, clamped to 95.
+        // Equal chances, so the lower HP, Ada, is chosen, though Brask's raw total is higher.
+        let mut g = b_next_to_ada_and_brask();
+        let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
+        g.test_set_terrain(Hex::new(1, -1), Terrain::Ridge);
+        g.test_set_terrain(Hex::new(0, 0), Terrain::Ridge);
+        g.test_place(4, Hex::new(-1, 0)); // next to Ada, not to Brask
+        g.test_place(6, Hex::new(2, 0)); // next to Brask, not to Ada
+        g.test_set_hp(1, 4);
+        let (to_ada, to_brask) = (g.hit_chance(b, ada), g.hit_chance(b, brask));
+        assert_eq!((to_ada.flank, to_ada.height), (FLANK_BONUS, 0));
+        assert_eq!((to_brask.flank, to_brask.height), (FLANK_BONUS, HEIGHT_BONUS));
+        assert_eq!((to_ada.chance, to_brask.chance), (95, 95));
+        assert_eq!(attack_target(&g, b), Some(ada));
+        assert_eq!(threat_target(&g, 5), 1);
+        g.test_force_rolls(&[0]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts = g.test_event_texts();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks ")).expect("b attacks");
+        assert_eq!(
+            *attack,
+            "Blightling b attacks Ada [1]: 95% to hit (base 75, flank +20), roll 0, HIT for 2 damage. Ada HP 2/10. AP \
+             left: 1."
+        );
+        assert_eq!(g.vitals(brask).hp, 10);
+
+        // With Ada's HP back above Brask's, the same clamped tie goes to Brask.
+        let mut g2 = b_next_to_ada_and_brask();
+        g2.test_set_terrain(Hex::new(1, -1), Terrain::Ridge);
+        g2.test_set_terrain(Hex::new(0, 0), Terrain::Ridge);
+        g2.test_place(4, Hex::new(-1, 0));
+        g2.test_place(6, Hex::new(2, 0));
+        g2.test_set_hp(2, 4);
+        assert_eq!(attack_target(&g2, g2.test_entity(5)), Some(g2.test_entity(2)));
+        assert_eq!(threat_target(&g2, 5), 2);
     }
 
     /// Game seed 1 on a plain map with only Blightling b [5] left of the enemies, placed at `at`.

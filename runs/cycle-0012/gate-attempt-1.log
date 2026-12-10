@@ -1,0 +1,81 @@
+cargo test --workspace failed:
+test game::tests::melee_range_one ... ok
+test game::tests::map_shows_enemy_letters ... ok
+test game::tests::mine_rejections ... ok
+test game::tests::mine_rock ... ok
+test game::tests::parse_flank ... ok
+test game::tests::parse_mine ... ok
+test game::tests::parse_roundtrip ... ok
+test game::tests::hit_chance_distance ... ok
+test game::tests::move_costs_ap_and_end_turn_passes ... ok
+test game::tests::move_description_names_absolute_target ... ok
+test game::tests::move_onto_ridge_rejected ... ok
+test game::tests::play_actions_listed_in_card_order ... ok
+test game::tests::play_rejections ... ok
+test game::tests::ranged_from_ridge ... ok
+test game::tests::rejection_lists_all_reasons ... ok
+test game::tests::new_round_after_all_units ... ok
+test game::tests::play_aim ... ok
+test game::tests::play_brace ... ok
+test game::tests::play_jab ... ok
+test game::tests::render_shows_discard_rule ... ok
+test game::tests::render_shows_flank ... ok
+test game::tests::render_shows_range ... ok
+test game::tests::render_shows_cards ... ok
+test game::tests::render_shows_rules ... ok
+test game::tests::rejection_reasons ... ok
+test game::tests::render_shows_mine ... ok
+test game::tests::ridges_replace_only_plain_hexes ... ok
+test game::tests::rules_line_in_render ... ok
+test game::tests::reshuffle_when_draw_pile_empty ... ok
+test game::tests::threat_matches_enemy_attack ... ok
+test game::tests::same_seed_same_map ... ok
+test game::tests::enemies_never_mine ... ok
+test game::tests::threats_hidden_when_game_over ... ok
+test game::tests::turn_order_includes_enemies ... ok
+test game::tests::threats_single_target ... ok
+test hex::tests::distance_is_symmetric ... ok
+test hex::tests::neighbors_are_distance_one ... ok
+test map::tests::bfs_goes_around_rock_and_stays_on_map ... ok
+test map::tests::ridge_terrain ... ok
+test rng::tests::same_seed_same_values ... ok
+test rng::tests::shuffle_is_a_seeded_permutation ... ok
+test game::tests::threats_best_chance_then_lowest_hp ... ok
+test game::tests::starting_decks ... ok
+test game::tests::victory_when_all_enemies_dead ... ok
+test game::tests::unplayed_hand_discarded_at_end_turn ... ok
+test game::tests::replay_is_deterministic ... ok
+test game::tests::deck_shuffle_deterministic ... ok
+test game::tests::three_enemies_spawn_deterministically ... ok
+test game::tests::replay_with_mine_is_deterministic ... ok
+test game::tests::defeat_when_all_squad_dead ... ok
+test game::tests::enemies_never_flank ... ok
+test game::tests::every_turn_draws_full_hand ... ok
+
+failures:
+
+---- ai::tests::enemy_ai_attacks_lowest_hp_adjacent stdout ----
+
+thread 'ai::tests::enemy_ai_attacks_lowest_hp_adjacent' (89468) panicked at game/core/src/ai.rs:179:9:
+assertion `left == right` failed
+  left: 5
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- game::tests::ai_attack_target_unchanged stdout ----
+
+thread 'game::tests::ai_attack_target_unchanged' (89486) panicked at game/core/src/game.rs:4329:13:
+assertion `left == right` failed
+  left: 2
+ right: 1
+
+
+failures:
+    ai::tests::enemy_ai_attacks_lowest_hp_adjacent
+    game::tests::ai_attack_target_unchanged
+
+test result: FAILED. 97 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running unittests src/lib.rs (target/debug/deps/brassblight_core-5d5822cb712b6558)
+error: test failed, to rerun pass `-p brassblight-core --lib`
