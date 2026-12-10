@@ -184,9 +184,10 @@ max_agent_turns = 50      # tool calls for each agent session
 stop_after_no_progress = 2
 ```
 
-**Note:** The harness gives `model` and `effort` to each `claude -p` call. Check
-the exact CLI option for effort on the dev PC with `claude --help`, because it
-can change between versions.
+**Note:** The harness gives `model` and `effort` to each `claude -p` call with
+`--model` and `--effort`. Player agents also get `--mcp-config`,
+`--strict-mcp-config`, and `--allowedTools` with the game tools only.
+(Checked with Claude Code 2.1.335 on the dev PC.)
 
 ## 9. Folder layout
 
