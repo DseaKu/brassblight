@@ -16,7 +16,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Paths that no agent may change. The harness reverts them after the builder.
-const PROTECTED: [&str; 4] = ["harness", "harness.toml", "docs", "next-steps.md"];
+const PROTECTED: [&str; 5] = ["harness", "harness.toml", "docs", "next-steps.md", "tools"];
 
 fn main() {
     let root = std::env::current_dir().expect("cwd");
@@ -181,7 +181,7 @@ fn build(root: &Path, cfg: &Config, dir: &Path, steps: &str, timeout: Duration) 
             ]
             .map(String::from)
             .to_vec(),
-            disallowed: ["Edit(harness/**)", "Write(harness/**)", "Edit(docs/**)", "Write(docs/**)", "Edit(harness.toml)", "Write(harness.toml)", "Edit(next-steps.md)", "Write(next-steps.md)"]
+            disallowed: ["Edit(harness/**)", "Write(harness/**)", "Edit(docs/**)", "Write(docs/**)", "Edit(harness.toml)", "Write(harness.toml)", "Edit(next-steps.md)", "Write(next-steps.md)", "Edit(tools/**)", "Write(tools/**)"]
                 .map(String::from)
                 .to_vec(),
             mcp_config: None,

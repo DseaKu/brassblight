@@ -95,7 +95,7 @@ Implement the step below in this repository.
 
 RULES
 - Change only files in game/ and assets/ (and the workspace Cargo.toml if you add a crate).
-- Never change harness/, harness.toml, docs/, next-steps.md, or runs/.
+- Never change harness/, harness.toml, docs/, tools/, next-steps.md, or runs/.
 - Read docs/DESIGN.md for the design. Follow the step exactly; respect its Out of scope list.
 - Keep the MCP tool names observe, actions, act, log in game/headless. You may extend their output.
 - The game must stay deterministic for a given seed (use brassblight_core::Rng, never other randomness).
