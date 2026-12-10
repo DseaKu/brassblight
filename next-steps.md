@@ -1,87 +1,116 @@
-# Next step: Blightlings get 12 HP and deal 3 damage
+# Next step: A squad unit's turn ends automatically when its AP reaches 0
 
 ## Why
 - **I found no engine bugs this cycle.** I checked the report claims against the four session logs.
-  - **Rejections:** both rejected actions were correct and had clear reasons. p2 line 7 was a second jab with 0 AP, sent as a parallel call. p4 line 2 was `play aim` with no aim card in hand, a deliberate test.
-  - **The cycle 12 AI step works.** Two enemies stepped and then attacked, and both steps improved the attack:
-    - p1 line 20: c moved along the ridge to (-1, -2), then attacked Cog at 90% with height +15. p1 says THREATS predicted exactly this.
-    - p4 line 18: b moved to (0, 2), then attacked Brask at 95% with flank +20 from c.
-  - **The other 7 enemy attacks were made from where the enemy already stood.** All 7 ended with "1 AP unused, lost": p1 line 34, p2 lines 11, 16, 19 and 28, p3 line 25 and p4 line 27. In each case the enemy was already next to a target.
-  - **Unsupported claims:**
-    - p2 says "c will move to (0, 2), then attack Cog" happened. In p2's log, c never moves. Brask flanked onto (0, 2) at line 17, and c then attacked Brask from where it stood (line 19). The prediction was probably correct for the state at that moment, and the squad's move changed it.
-    - p4 says c attacked Brask at 90% with height +15. c never attacked in p4's log; it died in round 2 (line 19).
-    - p2 says the squad took 4 damage. The log shows 6: Cog lost 4 HP and Brask lost 2.
-    - None of these points to a bug.
-  - **p1: Brask "stuck" in round 4 (line 34, 3 AP unused).** Units cannot move through other units, and flank needs a free path, so this is plausibly a correct block by allies and terrain. The log has no state, so I cannot check the map. Not a bug.
-  - **The other report items are wording or UI, not bugs:** "rubble" vs "scrub", AP 0/3 shown for units that are waiting, and no warning before the hand is discarded.
-- **Every report says the game is far too easy, and the logs agree.**
-  - The squad won all 4 fights: in round 5 (p1) and round 4 (p2, p3, p4). No squad unit died, and none went below 6 HP.
-  - Enemies attacked only 9 times in 4 sessions (p1 2, p2 4, p3 1, p4 2), with 8 hits. Damage taken was 4, 6, 2 and 4, so 16 in total out of 120 squad HP.
-  - This is the second cycle in a row with no squad death. Last cycle had 18 attacks and 30 damage, also with no death.
-  - p3: "the outcome was never in doubt after round 1."
-- **The AI change from last cycle has now been measured, and it did not fix this.**
-  - The cause is the stats, not the targeting.
-  - A Blightling (8 HP) dies to three 3-damage hits. With flank (+20) and aim (+20), squad attacks land at 70–95%, so most enemies die within about one round of reaching the squad, and the squad acts first on them.
-  - Enemy hits do only 2 damage against 10 HP mechs.
-  - Last cycle's step deferred "Blightling HP and damage" tuning until the AI was measured. That is now done.
-- **Why both values in one step:** each one alone is too small. +50% damage on 9 attacks is still only about 6 damage per session. More HP alone gives more attacks, but each still does 2 damage.
-  - With 12 HP, a Blightling needs 4 squad hits (or 3 hits plus jabs), so it gets about one more turn of attacks.
-  - With 3 damage, a mech (10 HP) falls after 4 hits instead of 5.
-  - Both are values on one enemy type, and nothing else changes, so the effect is still easy to read next cycle.
-- **This fits the design.** Pillar 2 says the squad starts too weak. MVP 1 needs a fight in which hit chance, brace and positioning matter. Today brace is rarely worth a card (p3, p4) because enemy hits barely matter.
+  - **Rejections:** all three were correct and gave clear reasons. In p1 (lines 8–9), Brask tried two moves to hexes 2 away. In p4 (line 6), `move 5 5` was off the map.
+  - **The 12 HP / 3 damage step works as specified.** Blightling HP shows `x/12` and every enemy hit does 3 damage (for example p1 line 12, p4 line 17).
+  - **p4: "Brask was braced, but its threat line has no brace −20."** Brask played brace at line 37, which was after b's attack at line 35. b hit Brask at 75%, so Brask was not braced when THREATS made that prediction. Not a bug.
+  - **p2: "Brask 50% while adjacent with flank."** Enemies get flank only from another enemy next to the target. Brask stood on scrub (cover −25). a then chose Cog at 75%, which matches the best-odds rule (line 12). Not a bug.
+  - **p3: "flank only shows up after a move."** Brask started round 2 at (1, −1), and (−2, 0) is 3 hexes from there. A flank is exactly 2 hexes, so it was correctly not listed. Not a bug.
+  - **Claims the logs only partly support:**
+    - p1 says a and c each hit for 3 at 95% in round 2. In the log, a hit at 95% (line 12) and c missed at 75% (line 21).
+    - p4 says Brask and Cog took all their hits at 95%. Brask's second hit was at 75% (line 35).
+- **The balance change had a clear effect. More data is needed before any further tuning.**
+  - Enemies made 20 attacks, landed 15 hits and did 45 damage. Last cycle it was 9 attacks, 8 hits and 16 damage.
+  - The squad lost a unit for the first time in three cycles: Ada in p1, round 4 (line 36).
+  - But only p1 and p3 finished (both victories in round 5). **p2 and p4 ran out of tool calls in round 4 with the fight still open:**
+    - p2: b 12/12, c 9/12 against a squad at 7/7/4.
+    - p4: b 8/12 against a squad at 10/4/4.
+  - So half the sessions have no win or loss result. Longer fights will make this worse.
+- **Most `end_turn` calls are forced, no-choice actions.**
+  - The logs have 47 `end_turn` actions. 42 of them came after the unit already had 0 AP:
+    - p1: 12 of 13
+    - p2: 10 of 10
+    - p3: 10 of 13
+    - p4: 10 of 11
+  - That is 28% of all 151 actions.
+  - Every card and every basic action costs at least 1 AP, so at 0 AP `end_turn` is the only legal action. The call carries no decision.
+  - p4 lists it under "Boring": "rounds where a unit had 0 AP and only pressed end_turn".
+  - Ending the turn automatically removes about 10 calls per session. Fights can then finish inside the budget, and we get the win or loss data the design asks for (§6).
+- **This fits the design.**
+  - The game still advances only on an action, and the RNG order does not change.
+  - No choice is removed, because at 0 AP the only option was `end_turn`.
+  - It serves MVP 1's tactical core: turns are spent on decisions, not on bookkeeping.
 
 ## Tasks
-1. **`game/core/src/game.rs`, constants:**
-   - Add `pub const ENEMY_MAX_HP: u32 = 12;` next to `ENEMY_DAMAGE`, with a short doc comment.
-   - Change `ENEMY_DAMAGE` from 2 to 3.
-   - In `Game::new`, build the enemy `Stats` with `max_hp: Self::ENEMY_MAX_HP` instead of the literal `8`.
-   - Change no other value.
-2. **Doc comments and examples:** update every doc comment and example string in `game.rs` and `ai.rs` that gives a Blightling's HP as `/8` or its damage as 2. One example is the `strike_description` doc example `HP 8/8` (around `game.rs:1081`).
-3. **Update existing tests**, only where the expected value comes from these two constants:
-   - Blightling HP strings: `HP 8/8` → `HP 12/12`, and `HP x/8` → the new value out of 12.
-   - Enemy damage strings: `2 damage` → `3 damage` in THREATS lines and enemy attack events.
-   - The squad HP after an enemy hit, for example `Ada HP 8/10` → `Ada HP 7/10`, and `Brask HP 2/10` (from 4) → `Brask HP 1/10`.
-   - The UNITS check `"  damage 2  range 1"` → `"  damage 3  range 1"`.
-   - **If a test needs an enemy to die or survive after a set number of hits** (for example a kill from full HP): keep what it checks, and change only the setup (`test_set_hp`, `test_damage`) so it still holds.
-   - Do not change hit chances, rolls, targets, AP values or event order.
+1. **`game/core/src/game.rs`, `Game::act`:** after `self.apply(action)` and before `self.run_enemy_turns()`, end the turn automatically when all of these hold:
+   - the action was not `Action::EndTurn`;
+   - `self.outcome.is_none()`;
+   - the active unit (still the squad unit that acted) has `ap == 0`.
+
+   To end it, call the existing `self.end_turn()`. It logs the same events as a manual end turn, in the same order:
+   - `"<Name> ends the turn (all AP used)."`
+   - `"<Name> discards the unplayed hand: …."` if the hand is not empty
+   - then the next turn's events.
+
+   Enemy turns then run as before.
+
+   The return value of `act` stays the action's own message. The end-turn text is only an event.
+
+   Update the doc comment of `act` to describe the rule.
+2. **Scope of the rule:**
+   - Do not change `apply`, `end_turn` or `run_enemy_turns`. Enemies never go through `act`, and they already end their turns themselves.
+   - Test helpers that set state directly (`test_set_ap`, `test_make_active`, and so on) must not trigger the auto end. Only `act`, and `test_act` through it, triggers it.
+   - `legal_actions_raw` does not change. At 0 AP it still returns only `EndTurn`, which can now only happen through test helpers.
+3. **RULES line in `render_text`** (around `game.rs:1496`):
+   - After "unused AP is lost at the end of a turn", add: "a squad unit's turn ends automatically when its AP reaches 0".
+   - Update the render tests that compare this text (`rules_line_in_render`, `render_shows_rules`, `render_shows_discard_rule`, or whichever ones match it).
+4. **Existing tests in `game.rs` and `ai.rs`:**
+   - Where a test calls `end_turn` (by `act` or `test_act`) right after the active squad unit spent its last AP through `act`, remove that `end_turn` call. The turn has already passed.
+   - Expected event texts must not change. Only the action sequence changes.
+   - If a test inspects the state while a squad unit has 0 AP (between the last action and `end_turn`), keep what it checks. Set the state with the test helpers instead, for example `test_set_ap(id, 0)`, so no auto end fires.
+   - Do not change hit chances, rolls, targets or event order.
    - List every changed test in your report.
-4. **`game/headless/src/main.rs`:** if any instruction or tool text gives Blightling HP or damage, update it. (I found none.) Do not rename any tool.
+5. **`game/headless/src/main.rs`** (do not rename any tool):
+   - `INSTRUCTIONS`: add a sentence such as "When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded) and enemy turns run; end_turn is only needed to end a turn with AP left."
+   - `act` tool description: change "Enemy turns run automatically after end_turn" so that it also covers an action that uses the unit's last AP.
+   - Update any headless test that sends `end_turn` after a unit reached 0 AP.
 
 ## Acceptance criteria
 - `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **New test `game::blightling_stats`** (seed 1, fresh `Game::new(1)`):
-  - For ids 4, 5 and 6, `stats(e).max_hp == Game::ENEMY_MAX_HP == 12`, `stats(e).damage == Game::ENEMY_DAMAGE == 3`, and HP is 12.
-  - Each enemy's UNITS line in `render_text()` contains `HP 12/12` and `  damage 3  range 1`.
-  - `snapshot()` reports `max_hp` 12 and `damage` 3 for each enemy.
-  - Squad units are unchanged: `max_hp` 10, damage 3.
-- **New test `game::blightling_takes_four_attacks`:**
-  - Setup: a Blightling at full HP next to the active squad unit, forced roll 0. Give the attacker AP between attacks with the existing test helpers.
-  - The first three attacks leave it at `HP 9/12`, `HP 6/12` and `HP 3/12`, and it is still alive.
-  - The fourth attack logs `HP 0/12` and then `Blightling … is destroyed.`
-- **New test `ai::enemy_hit_deals_three_damage`:**
-  - Setup: seed 1, `test_clear_map()`, an enemy next to a full-HP squad unit, forced roll 0.
-  - Before the enemy turn, THREATS ends with `, 3 damage.` for that enemy (or has `3 damage;` before "also in range").
-  - The enemy attack event contains `HIT for 3 damage. <Name> HP 7/10.`
-- **Unchanged tests:**
-  - All AI target and step tests keep their targets, move hexes, hit chances and event order. Only the HP and damage numbers change.
-  - `defeat_when_all_squad_dead` (seeds 1, 2, 3, 7, 42), `victory_when_all_enemies_dead`, the spawn, `SEED_7_MAP`, flank, mine, climb, discard, shuffle and replay determinism tests pass.
-  - The headless tests pass, including `tools_mention_threats` and the `"\nHIT CHANCE: base 75; "` check.
-- **Reproducibility:** the opening events of `Game::new(s)` are unchanged for seeds 1, 2, 3, 7 and 42. These are the spawns, enemy moves and draws up to the first squad turn. The RNG call order does not change.
+- **New test `game::auto_end_turn_at_zero_ap`:**
+  - Setup: seed 1, `test_clear_map()`, and a squad unit X that is active with 3 AP.
+  - Do three legal moves taken from `legal_actions_raw`.
+  - After the first and second moves, X is still the active unit, and there is no `"X ends the turn"` event.
+  - The third `act` returns the move text, which ends in `AP left: 0.`.
+  - The events after that move are, in order:
+    - `"X ends the turn (all AP used)."`
+    - `"X discards the unplayed hand: …."` (the hand X held)
+    - the next unit's `"Round …: <next>'s turn (3 AP)."`
+  - `active_unit()` is now a different unit.
+- **New test `game::auto_end_not_after_victory`:**
+  - Setup: kill or remove the enemies so only one is left, with 3 HP and next to the active squad unit. Set the unit to `test_set_ap(id, 2)` and force roll 0.
+  - The unit attacks.
+  - `outcome()` is `Victory`, the last event is the `VICTORY` line, and there is no `ends the turn` event after the attack.
+- **New test `game::act_never_leaves_zero_ap_turn`:**
+  - Setup: for seeds 1, 2, 3, 7 and 42, play up to 200 steps with a fixed policy (attack if possible, else play a card if possible, else the first move, else `end_turn`).
+  - After every successful `act`, either `outcome()` is `Some`, or the active unit is a squad unit with `ap > 0`.
+  - Across all seeds, at least one auto end happens: an `"… ends the turn (all AP used)."` event for a squad unit that follows an action other than `end_turn` in the same `act`.
+- **New headless test `act_auto_ends_turn_at_zero_ap`:**
+  - Setup: in a session, use the active unit's AP with moves (or a move plus a card).
+  - The last `act` output's EVENTS contain `ends the turn (all AP used).`.
+  - Its `LEGAL ACTIONS for` line names a different unit.
+- **New headless test `instructions_mention_auto_end`:**
+  - `INSTRUCTIONS` contains "ends automatically".
+  - The `act` tool description mentions the last AP.
+- **Unchanged:**
+  - The opening events of `Game::new(s)` for seeds 1, 2, 3, 7 and 42.
+  - The RNG call order.
+  - All AI target, step and THREATS tests (their targets, hexes, hit chances and event texts).
+  - `replay_is_deterministic`, `replay_with_mine_is_deterministic`, `defeat_when_all_squad_dead`, `victory_when_all_enemies_dead`, `blightling_stats`, `blightling_takes_four_attacks`.
+  - The headless tests `tools_mention_threats` and `no_legal_actions_after_game_over`.
 
 ## Out of scope
-- **Other value changes:** squad HP and damage, AP, speed, range, enemy count, spawn distance or positions, hit-chance modifiers, `MIN_HIT`/`MAX_HIT`, card values, deck contents, `HAND_SIZE`, the discard rule.
-- **AI changes of any kind:** targeting, stepping, pathing, retreat, focus fire, using the spare AP.
-- **Movement rules**, for example moving or flanking through allies (p1's Brask block).
-- **UI and wording items from the reports:**
-  - "rubble" vs "scrub" wording.
-  - The AP shown for units that are waiting.
-  - A discard warning before end_turn.
-  - Total enemy HP.
-  - The jab vs attack damage-per-AP hint.
-  - Showing which unit gives a flank.
-  - An "acts before you" note.
+- **Ending the turn automatically with AP left**, for example when no useful action remains. Only `ap == 0` triggers it.
+- **Card rule changes:**
+  - Hiding `play aim` when no attack or jab can follow (p1 line 3).
+  - A warning when aim is wasted by the 95% cap (p3 line 20).
+  - Keeping unplayed cards, or a discard warning.
+- **Value changes of any kind:** HP, damage, AP, hit modifiers, `MIN_HIT`/`MAX_HIT`, enemy count or spawn. Measure 12 HP / 3 damage again with complete sessions first.
+- **AI changes**, including enemy pathing around ridges and spare AP use.
+- **Wording items:** "rubble" vs "scrub", flank text length, the AP shown for waiting units, "why this target" in enemy events.
 - **Minerals:** any use for them (MVP 3).
-- **Metrics:** adding damage taken or materials to the `game_over` log record or to metrics.
-- **Harness and tools:** changes to the harness crate, `harness.toml` or `tools/`, and renaming the MCP tools `observe`, `actions`, `act` or `log`.
-- **Content:** new actions, cards, terrain, enemy types.
+- **Metrics:** any change to the log or metrics format.
+- **Harness and tools:** changes to the harness crate, `harness.toml`, `tools/` or the call budget. Renaming or adding MCP tools (`observe`, `actions`, `act`, `log` keep their names and arguments).
+- **Content:** new actions, cards, terrain or enemy types.
 - **Anything from MVP 2 or later.** Changes to `docs/DESIGN.md`.

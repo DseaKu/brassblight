@@ -222,11 +222,11 @@ mod tests {
         g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap(); // Ada
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
-        assert_eq!(g.vitals(g.test_entity(2)).hp, 2);
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 1);
         assert_eq!(g.vitals(g.test_entity(1)).hp, 6);
         let hit = g.hit_chance(g.test_entity(5), g.test_entity(2)).describe();
         let expected =
-            format!("Blightling b attacks Brask [2]: {hit}, roll 0, HIT for 2 damage. Brask HP 2/10. AP left: 1.");
+            format!("Blightling b attacks Brask [2]: {hit}, roll 0, HIT for 3 damage. Brask HP 1/10. AP left: 1.");
         assert!(g.test_event_texts().contains(&expected.as_str()), "{:?}", g.test_event_texts());
         // It stays next to the squad with the AP left (no second attack for 1 AP).
         assert_eq!(g.pos(g.test_entity(5)), spot);
@@ -241,7 +241,7 @@ mod tests {
         g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap();
         g.act(&Action::EndTurn).unwrap();
-        assert_eq!(g.vitals(g.test_entity(1)).hp, 3);
+        assert_eq!(g.vitals(g.test_entity(1)).hp, 2);
         assert_eq!(g.vitals(g.test_entity(2)).hp, 5);
     }
 
@@ -345,16 +345,16 @@ mod tests {
         assert_eq!(g.hit_chance(b, brask).chance, 50);
         assert_eq!(attack_target(&g, b), Some(ada));
         assert_eq!(threat_target(&g, 5), 1);
-        assert!(threat_line_b(&g).contains(": will attack Ada [1]: 75% to hit (base 75), 2 damage;"));
+        assert!(threat_line_b(&g).contains(": will attack Ada [1]: 75% to hit (base 75), 3 damage;"));
         g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap(); // Ada
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
         let texts = g.test_event_texts();
-        let expected = "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 8/10. AP left: 1.";
+        let expected = "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 3 damage. Ada HP 7/10. AP left: 1.";
         assert!(texts.contains(&expected), "{texts:?}");
         assert!(!texts.iter().any(|t| t.starts_with("Blightling b attacks Brask")), "{texts:?}");
         assert_eq!(g.vitals(brask).hp, 4);
-        assert_eq!(g.vitals(ada).hp, 8);
+        assert_eq!(g.vitals(ada).hp, 7);
 
         // Brace moves the attack: Ada and Brask both have 4 HP on plain. Without brace the tie goes
         // to the lowest id, Ada; after Ada braces (55%), b attacks Brask (75%) instead.
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(threat_target(&g, 5), 2);
         assert_eq!(
             threat_line_b(&g),
-            "  Blightling b [5] at (1, -1): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: \
+            "  Blightling b [5] at (1, -1): will attack Brask [2]: 75% to hit (base 75), 3 damage; also in range: \
              Ada [1] 55% to hit (base 75, brace -20)."
         );
         g.test_force_rolls(&[0]);
@@ -381,11 +381,11 @@ mod tests {
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
         let texts = g.test_event_texts();
         let expected =
-            "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 2 damage. Brask HP 2/10. AP left: 1.";
+            "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 3 damage. Brask HP 1/10. AP left: 1.";
         assert!(texts.contains(&expected), "{texts:?}");
         assert!(!texts.iter().any(|t| t.starts_with("Blightling b attacks Ada")), "{texts:?}");
         assert_eq!(g.vitals(ada).hp, 4);
-        assert_eq!(g.vitals(brask).hp, 2);
+        assert_eq!(g.vitals(brask).hp, 1);
 
         // The flank tie is clamped: b stands on a ridge; a flanks Ada, c flanks Brask. Ada on a
         // ridge too: 75 + 20 = 95. Brask on plain below b: 75 + 20 + 15 = 110, clamped to 95.
@@ -410,7 +410,7 @@ mod tests {
         let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks ")).expect("b attacks");
         assert_eq!(
             *attack,
-            "Blightling b attacks Ada [1]: 95% to hit (base 75, flank +20), roll 0, HIT for 2 damage. Ada HP 2/10. AP \
+            "Blightling b attacks Ada [1]: 95% to hit (base 75, flank +20), roll 0, HIT for 3 damage. Ada HP 1/10. AP \
              left: 1."
         );
         assert_eq!(g.vitals(brask).hp, 10);
@@ -466,6 +466,27 @@ mod tests {
     }
 
     #[test]
+    fn enemy_hit_deals_three_damage() {
+        // Plain map; b at (2, -1) is next to Brask only, who has full HP. The roll is forced to 0.
+        let mut g = step_setup(Hex::new(2, -1));
+        let (brask, b) = (g.test_entity(2), g.test_entity(5));
+        assert_eq!(g.stats(b).damage, Game::ENEMY_DAMAGE);
+        assert_eq!(Game::ENEMY_DAMAGE, 3);
+        assert_eq!(g.vitals(brask).hp, 10);
+        assert_eq!(g.stats(brask).max_hp, 10);
+
+        // THREATS gives the new damage before the enemy turn.
+        let line = threat_line_b(&g);
+        assert!(line.ends_with(", 3 damage."), "{line}");
+        assert_eq!(line, "  Blightling b [5] at (2, -1): will attack Brask [2]: 75% to hit (base 75), 3 damage.");
+
+        let texts = run_b_turn(&mut g);
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Brask [2]: ")).expect("b attacks Brask");
+        assert!(attack.contains("HIT for 3 damage. Brask HP 7/10."), "{attack}");
+        assert_eq!(g.vitals(brask).hp, 7);
+    }
+
+    #[test]
     fn enemy_ai_steps_to_better_target() {
         // b at (2, -1) is next to Brask only, and Brask stands on scrub (50%). One step to (1, -1)
         // puts b next to Ada on plain (75%), with 2 AP left for the attack.
@@ -487,7 +508,7 @@ mod tests {
         // Before Ada's end_turn, THREATS shows the step.
         assert_eq!(
             threat_line_b(&g),
-            "  Blightling b [5] at (2, -1): will move to (1, -1), then attack Ada [1]: 75% to hit (base 75), 2 damage; \
+            "  Blightling b [5] at (2, -1): will move to (1, -1), then attack Ada [1]: 75% to hit (base 75), 3 damage; \
              also in range: Brask [2] 50% to hit (base 75, cover -25)."
         );
         let threat = threat_json(&g, 5);
@@ -499,13 +520,13 @@ mod tests {
             texts,
             [
                 "Blightling b moves to (1, -1). AP left: 2.",
-                "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 8/10. AP left: 0.",
+                "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 3 damage. Ada HP 7/10. AP left: 0.",
                 "Blightling b ends the turn (all AP used).",
             ]
         );
         // The step and the target match THREATS.
         assert_eq!(g.pos(b), step);
-        assert_eq!(g.vitals(ada).hp, 8);
+        assert_eq!(g.vitals(ada).hp, 7);
         assert_eq!(g.vitals(brask).hp, 10);
     }
 
@@ -523,12 +544,12 @@ mod tests {
         assert_eq!(plan_attack(&g, b, 3), Some(AttackPlan { move_to: None, target: brask }));
         assert_eq!(threat_json(&g, 5)["move_to"], serde_json::Value::Null);
         assert_eq!(threat_json(&g, 5)["target"], 2);
-        assert_eq!(threat_line_b(&g), "  Blightling b [5] at (2, -1): will attack Brask [2]: 75% to hit (base 75), 2 damage.");
+        assert_eq!(threat_line_b(&g), "  Blightling b [5] at (2, -1): will attack Brask [2]: 75% to hit (base 75), 3 damage.");
         let texts = run_b_turn(&mut g);
         assert_eq!(
             texts,
             [
-                "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 2 damage. Brask HP 8/10. AP left: \
+                "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 3 damage. Brask HP 7/10. AP left: \
                  1.",
                 "Blightling b ends the turn (1 AP unused, lost).",
             ]
@@ -546,7 +567,7 @@ mod tests {
         assert_eq!(threat_json(&g, 5)["target"], 1);
         assert_eq!(
             threat_line_b(&g),
-            "  Blightling b [5] at (2, -1): will move to (1, -1), then attack Ada [1]: 75% to hit (base 75), 2 damage; \
+            "  Blightling b [5] at (2, -1): will move to (1, -1), then attack Ada [1]: 75% to hit (base 75), 3 damage; \
              also in range: Brask [2] 75% to hit (base 75)."
         );
         let texts = run_b_turn(&mut g);
@@ -554,7 +575,7 @@ mod tests {
             texts,
             [
                 "Blightling b moves to (1, -1). AP left: 2.",
-                "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 2 damage. Ada HP 2/10. AP left: 0.",
+                "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 3 damage. Ada HP 1/10. AP left: 0.",
                 "Blightling b ends the turn (all AP used).",
             ]
         );
@@ -579,14 +600,14 @@ mod tests {
         assert_eq!(threat_json(&g, 5)["target"], 2);
         assert_eq!(
             threat_line_b(&g),
-            "  Blightling b [5] at (2, -1): will attack Brask [2]: 50% to hit (base 75, cover -25), 2 damage."
+            "  Blightling b [5] at (2, -1): will attack Brask [2]: 50% to hit (base 75, cover -25), 3 damage."
         );
         let texts = run_b_turn(&mut g);
         assert_eq!(
             texts,
             [
-                "Blightling b attacks Brask [2]: 50% to hit (base 75, cover -25), roll 0, HIT for 2 damage. Brask HP \
-                 8/10. AP left: 1.",
+                "Blightling b attacks Brask [2]: 50% to hit (base 75, cover -25), roll 0, HIT for 3 damage. Brask HP \
+                 7/10. AP left: 1.",
                 "Blightling b ends the turn (1 AP unused, lost).",
             ]
         );
@@ -619,7 +640,7 @@ mod tests {
         assert_eq!(
             threat_line_b(&g),
             "  Blightling b [5] at (2, -2): will move to (2, -1), then attack Brask [2]: 90% to hit (base 75, height \
-             +15), 2 damage."
+             +15), 3 damage."
         );
         let threat = threat_json(&g, 5);
         assert_eq!(threat["move_to"], hex_json(ridge_step));
@@ -631,8 +652,8 @@ mod tests {
             texts,
             [
                 "Blightling b moves to (2, -1). AP left: 2.",
-                "Blightling b attacks Brask [2]: 90% to hit (base 75, height +15), roll 0, HIT for 2 damage. Brask HP \
-                 8/10. AP left: 0.",
+                "Blightling b attacks Brask [2]: 90% to hit (base 75, height +15), roll 0, HIT for 3 damage. Brask HP \
+                 7/10. AP left: 0.",
                 "Blightling b ends the turn (all AP used).",
             ]
         );
@@ -727,8 +748,8 @@ mod tests {
         let texts = g.test_event_texts();
         let i = texts.iter().position(|t| t.starts_with("Blightling b moves to")).expect("a step");
         assert!(texts[i + 1].starts_with("Blightling b attacks Ada [1]: "), "{}", texts[i + 1]);
-        assert!(texts[i + 1].contains("roll 0, HIT for 2 damage. Ada HP 8/10."), "{}", texts[i + 1]);
-        assert_eq!(g.vitals(g.test_entity(1)).hp, 8);
+        assert!(texts[i + 1].contains("roll 0, HIT for 3 damage. Ada HP 7/10."), "{}", texts[i + 1]);
+        assert_eq!(g.vitals(g.test_entity(1)).hp, 7);
     }
 
     #[test]

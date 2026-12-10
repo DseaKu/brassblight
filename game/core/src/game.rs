@@ -407,7 +407,9 @@ impl Game {
     /// Enemies spawn at least this far from (0, 0).
     pub const ENEMY_MIN_DISTANCE: i32 = 4;
     pub const SQUAD_DAMAGE: u32 = 3;
-    pub const ENEMY_DAMAGE: u32 = 2;
+    pub const ENEMY_DAMAGE: u32 = 3;
+    /// Max HP of every Blightling: four squad attacks (3 damage each) to destroy one.
+    pub const ENEMY_MAX_HP: u32 = 12;
     /// Range of Ada's basic attack, in hexes.
     pub const ADA_RANGE: u32 = 4;
     /// Range of every other basic attack (Brask, Cog, Blightlings): adjacent only.
@@ -441,7 +443,8 @@ impl Game {
         let occupied: Vec<Hex> = squad.iter().map(|(_, _, _, pos, _)| *pos).collect();
         let spots = pick_enemy_hexes(&map, &occupied, enemies.len(), &mut rng);
         for (i, ((name, speed), pos)) in enemies.into_iter().zip(spots).enumerate() {
-            let stats = Stats { speed, max_ap: 3, max_hp: 8, damage: Self::ENEMY_DAMAGE, range: Self::MELEE_RANGE };
+            let stats =
+                Stats { speed, max_ap: 3, max_hp: Self::ENEMY_MAX_HP, damage: Self::ENEMY_DAMAGE, range: Self::MELEE_RANGE };
             units.push(spawn(&mut world, Self::FIRST_ENEMY_ID + i as u32, name, Faction::Enemy, pos, stats));
         }
 
@@ -1078,7 +1081,7 @@ impl Game {
         out
     }
 
-    /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 8/8, 3 damage, 55% to hit (base 75, distance -20).`
+    /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20).`
     fn strike_description(&self, verb: &str, me: Entity, t: Entity, dmg: u32) -> (String, HitChance) {
         let hit = self.hit_chance(me, t);
         let text = format!(
@@ -1255,7 +1258,7 @@ impl Game {
 
     /// An attack or jab by `e` on `t` for `dmg` damage that costs `cost` AP, hit or miss.
     /// Uses up an Aim of `e`. Logs and returns the event, for example
-    /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 7/8. AP left: 0.`
+    /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 0.`
     fn strike(&mut self, e: Entity, t: Entity, verb: &str, dmg: u32, cost: u32) -> String {
         let name = self.unit(e).name.clone();
         let hit = self.hit_chance(e, t);
@@ -1926,7 +1929,7 @@ mod tests {
         assert_eq!(info.ap_cost, 2);
         assert_eq!(
             info.description,
-            "Attack Blightling a [4] at (-1, 0), distance 1, HP 8/8, 3 damage, 75% to hit (base 75)."
+            "Attack Blightling a [4] at (-1, 0), distance 1, HP 12/12, 3 damage, 75% to hit (base 75)."
         );
         assert_eq!(info.hit_chance, Some(75));
 
@@ -1934,12 +1937,91 @@ mod tests {
         let msg = g.act(&Action::Attack { target: 4 }).unwrap();
         assert_eq!(
             msg,
-            "Ada attacks Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 3 damage. Blightling a HP 5/8. AP left: 1."
+            "Ada attacks Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 3 damage. Blightling a HP 9/12. AP left: 1."
         );
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
-        assert_eq!(g.vitals(g.test_entity(4)).hp, 5);
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 9);
         // 1 AP is not enough for a second attack.
         assert!(g.act(&Action::Attack { target: 4 }).is_err());
+    }
+
+    #[test]
+    fn blightling_stats() {
+        let g = Game::new(1);
+        assert_eq!((Game::ENEMY_MAX_HP, Game::ENEMY_DAMAGE), (12, 3));
+        let text = g.render_text();
+        let unit_line = |id: u32| {
+            let line = text.lines().find(|l| l.starts_with(&format!("  [{id}] ")));
+            line.unwrap_or_else(|| panic!("no UNITS line for {id}: {text}"))
+        };
+        let snap = g.snapshot();
+        let units = snap["units"].as_array().expect("a units array");
+        let unit_json = |id: u32| units.iter().find(|u| u["id"] == id).unwrap_or_else(|| panic!("no unit {id}: {units:?}"));
+
+        for id in [4, 5, 6] {
+            let e = g.test_entity(id);
+            assert_eq!(g.unit(e).faction, Faction::Enemy);
+            assert_eq!(g.stats(e).max_hp, Game::ENEMY_MAX_HP);
+            assert_eq!(g.stats(e).damage, Game::ENEMY_DAMAGE);
+            assert_eq!(g.vitals(e).hp, 12);
+            let line = unit_line(id);
+            assert!(line.contains("HP 12/12"), "{line}");
+            assert!(line.contains("  damage 3  range 1"), "{line}");
+            let json = unit_json(id);
+            assert_eq!((json["hp"].as_u64(), json["max_hp"].as_u64(), json["damage"].as_u64()), (Some(12), Some(12), Some(3)));
+        }
+
+        // The squad is unchanged: 10 HP, 3 damage.
+        assert_eq!(Game::SQUAD_DAMAGE, 3);
+        for id in [1, 2, 3] {
+            let e = g.test_entity(id);
+            assert_eq!(g.unit(e).faction, Faction::Squad);
+            assert_eq!((g.stats(e).max_hp, g.stats(e).damage), (10, Game::SQUAD_DAMAGE));
+            assert_eq!(g.vitals(e).hp, 10);
+            let line = unit_line(id);
+            assert!(line.contains("HP 10/10"), "{line}");
+            assert!(line.contains("  damage 3  range "), "{line}");
+            let json = unit_json(id);
+            assert_eq!((json["max_hp"].as_u64(), json["damage"].as_u64()), (Some(10), Some(3)));
+        }
+    }
+
+    #[test]
+    fn blightling_takes_four_attacks() {
+        // Blightling a at full HP next to Ada (the active unit); every roll hits.
+        let mut g = ada_next_to_blightling_a();
+        assert_eq!(active_name(&g), "Ada");
+        let a = g.test_entity(4);
+        assert_eq!(g.vitals(a).hp, Game::ENEMY_MAX_HP);
+        g.test_force_rolls(&[0, 0, 0, 0]);
+
+        // Three hits of 3 damage: 12 -> 9 -> 6 -> 3, still alive.
+        for hp in [9, 6, 3] {
+            g.test_set_ap(1, 3);
+            let msg = g.test_act("attack 4");
+            assert_eq!(
+                msg,
+                format!(
+                    "Ada attacks Blightling a [4]: 75% to hit (base 75), roll 0, HIT for 3 damage. Blightling a HP \
+                     {hp}/12. AP left: 1."
+                )
+            );
+            assert_eq!(g.vitals(a).hp, hp);
+            assert_eq!(g.entity_by_id(4), Some(a));
+            assert!(!g.test_event_texts().contains(&"Blightling a is destroyed."));
+        }
+        assert_eq!(g.outcome(), None);
+
+        // The fourth hit destroys it.
+        g.test_set_ap(1, 3);
+        let msg = g.test_act("attack 4");
+        assert!(msg.ends_with("HIT for 3 damage. Blightling a HP 0/12. AP left: 1."), "{msg}");
+        let texts = g.test_event_texts();
+        let i = texts.iter().position(|t| *t == msg).expect("the fourth attack is logged");
+        assert_eq!(texts[i + 1], "Blightling a is destroyed.");
+        assert!(g.entity_by_id(4).is_none());
+        // Blightlings b and c are still alive.
+        assert_eq!(g.outcome(), None);
     }
 
     /// Game seed 1 with Blightling a [4] at (-1, 0) on plain, next to Ada (0, 0) and next to no
@@ -2073,7 +2155,7 @@ mod tests {
         g.test_force_rolls(&[3]);
         let msg = g.act(&Action::Attack { target: 4 }).unwrap();
         assert!(msg.contains("HIT"), "{msg}");
-        assert_eq!(g.vitals(g.test_entity(4)).hp, 5);
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 9);
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
 
         // A roll of 99 misses: no damage, but the 2 AP are spent.
@@ -2082,7 +2164,7 @@ mod tests {
         let msg = g.act(&Action::Attack { target: 4 }).unwrap();
         assert_eq!(msg, "Ada attacks Blightling a [4]: 75% to hit (base 75), roll 99, MISS. AP left: 1.");
         assert!(g.test_event_texts().last().unwrap().contains("MISS"));
-        assert_eq!(g.vitals(g.test_entity(4)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 12);
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
 
         // The edge: a hit needs roll < chance.
@@ -2091,7 +2173,7 @@ mod tests {
             g.test_force_rolls(&[roll]);
             let msg = g.act(&Action::Attack { target: 4 }).unwrap();
             assert_eq!(msg.contains("HIT"), hits, "{msg}");
-            assert_eq!(g.vitals(g.test_entity(4)).hp, if hits { 5 } else { 8 });
+            assert_eq!(g.vitals(g.test_entity(4)).hp, if hits { 9 } else { 12 });
         }
 
         // Without forced rolls the seeded rng decides, and the same seed gives the same roll.
@@ -2149,7 +2231,7 @@ mod tests {
         assert!(reject(&mut g, "move 1 0").contains("Ada has 0 AP, a move needs 1"));
         // Nothing changed through the rejections.
         assert_eq!(g.vitals(g.test_entity(2)).hp, 10);
-        assert_eq!(g.vitals(g.test_entity(6)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(6)).hp, 12);
 
         // The game-over error stays as it was.
         let mut g = Game::new(1);
@@ -2187,7 +2269,7 @@ mod tests {
         assert!(g.act(&Action::Attack { target: 6 }).is_err());
         assert!(g.act(&Action::Attack { target: 99 }).is_err());
         assert_eq!(g.vitals(g.active_unit()).ap, 3);
-        assert_eq!(g.vitals(c).hp, 8);
+        assert_eq!(g.vitals(c).hp, 12);
     }
 
     #[test]
@@ -2594,7 +2676,7 @@ mod tests {
         assert_eq!(g.hit_chance(b, ada).chance, 75);
         assert_eq!(
             jab_info_description(&g, 5),
-            "Jab Blightling b [5] at (-1, 0), distance 1, HP 8/8, 1 damage, 75% to hit (base 75)."
+            "Jab Blightling b [5] at (-1, 0), distance 1, HP 12/12, 1 damage, 75% to hit (base 75)."
         );
 
         let msg = g.test_act("play brace");
@@ -2641,7 +2723,7 @@ mod tests {
         assert_eq!(info.ap_cost, 1);
         assert_eq!(
             info.description,
-            "Jab Blightling a [4] at (-1, 0), distance 1, HP 8/8, 1 damage, 75% to hit (base 75)."
+            "Jab Blightling a [4] at (-1, 0), distance 1, HP 12/12, 1 damage, 75% to hit (base 75)."
         );
         assert_eq!(info.hit_chance, Some(75));
         // Two jab cards, one target: listed once.
@@ -2650,16 +2732,16 @@ mod tests {
         let msg = g.test_act("play jab 4");
         assert_eq!(
             msg,
-            "Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 7/8. AP left: 2."
+            "Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 2."
         );
         assert!(msg.contains("jabs") && msg.contains("HIT for 1 damage"));
-        assert_eq!(g.vitals(a).hp, 7);
+        assert_eq!(g.vitals(a).hp, 11);
 
         // Roll 99 misses: no damage, but the AP is spent.
         g.test_force_rolls(&[99]);
         let msg = g.test_act("play jab 4");
         assert!(msg.contains("roll 99, MISS. AP left: 1."), "{msg}");
-        assert_eq!(g.vitals(a).hp, 7);
+        assert_eq!(g.vitals(a).hp, 11);
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
         assert_eq!(pile_sizes(&g, 1), (0, 4, 2));
         assert!(!g.legal_actions_raw().iter().any(|x| matches!(x, Action::Play { .. })));
@@ -2680,7 +2762,7 @@ mod tests {
         g.test_set_hp(4, 1);
         g.test_force_rolls(&[0]);
         let msg = g.test_act("play jab 4");
-        assert!(msg.ends_with("HIT for 1 damage. Blightling a HP 0/8. AP left: 2."), "{msg}");
+        assert!(msg.ends_with("HIT for 1 damage. Blightling a HP 0/12. AP left: 2."), "{msg}");
         assert!(g.test_event_texts().contains(&"Blightling a is destroyed."));
         assert!(g.entity_by_id(4).is_none());
         assert_eq!(active_name(&g), "Ada");
@@ -2751,7 +2833,7 @@ mod tests {
         );
 
         // Nothing changed through the rejections.
-        assert_eq!(g.vitals(g.test_entity(4)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 12);
         assert_eq!(g.vitals(g.test_entity(2)).hp, 10);
     }
 
@@ -2886,7 +2968,7 @@ mod tests {
             assert_eq!(cells.matches(c).count(), 1, "glyph {c} must be on the map once");
         }
         assert!(text.contains("[5] Blightling b Enemy"));
-        assert!(text.contains("HP  8/8"));
+        assert!(text.contains("HP 12/12"));
     }
 
     // ----- High ground -----
@@ -3256,7 +3338,7 @@ mod tests {
         assert!(info.description.contains("distance -20"), "{}", info.description);
         assert_eq!(
             info.description,
-            "Attack Blightling b [5] at (-3, 0), distance 3, HP 8/8, 3 damage, 55% to hit (base 75, distance -20)."
+            "Attack Blightling b [5] at (-3, 0), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20)."
         );
         assert_eq!((info.ap_cost, info.hit_chance), (2, Some(55)));
 
@@ -3265,10 +3347,10 @@ mod tests {
         assert_eq!(
             msg,
             "Ada attacks Blightling b [5]: 55% to hit (base 75, distance -20), roll 0, HIT for 3 damage. \
-             Blightling b HP 5/8. AP left: 1."
+             Blightling b HP 9/12. AP left: 1."
         );
         assert!(g.test_event_texts().last().unwrap().contains("distance -20"));
-        assert_eq!((g.vitals(b).hp, g.vitals(ada).ap), (5, 1));
+        assert_eq!((g.vitals(b).hp, g.vitals(ada).ap), (9, 1));
         // Nobody moved: the attack works from where Ada stands.
         assert_eq!(g.pos(ada), ORIGIN);
 
@@ -3294,7 +3376,7 @@ mod tests {
         g.test_set_ap(1, 1);
         let err = g.test_rejection("attack 5");
         assert!(err.contains(": Ada has 1 AP, an attack needs 2; Blightling b [5] is out of range (distance 5"), "{err}");
-        assert_eq!(g.vitals(g.test_entity(5)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(5)).hp, 12);
 
         // Terrain and units in between do not block the attack: rock at (-1, 0), Brask at (-2, 0).
         let mut g = ada_with_only_b_at(Hex::new(-3, 0));
@@ -3338,7 +3420,7 @@ mod tests {
              Call the actions tool for the list."
         );
         assert!(!err.contains("out of range"), "{err}");
-        assert_eq!(g.vitals(g.test_entity(5)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(5)).hp, 12);
         assert_eq!(g.vitals(cog).ap, 3);
     }
 
@@ -3360,7 +3442,7 @@ mod tests {
         // Adjacent: the jab is listed, with distance 1 in its description.
         let mut g = ada_with_only_b_at(Hex::new(-1, 0));
         g.test_set_hand(1, &[Card::Jab]);
-        assert!(jab_info_description(&g, 5).contains(", distance 1, HP 8/8, 1 damage, 75% to hit (base 75)."));
+        assert!(jab_info_description(&g, 5).contains(", distance 1, HP 12/12, 1 damage, 75% to hit (base 75)."));
     }
 
     #[test]
@@ -3403,7 +3485,7 @@ mod tests {
             assert!(unit_line(id).contains("  damage 3  range 1"), "{}", unit_line(id));
         }
         for id in [4, 5, 6] {
-            assert!(unit_line(id).contains("  damage 2  range 1"), "{}", unit_line(id));
+            assert!(unit_line(id).contains("  damage 3  range 1"), "{}", unit_line(id));
         }
 
         let rules = lines.iter().find(|l| l.starts_with("RULES:")).expect("a RULES line");
@@ -4018,7 +4100,7 @@ mod tests {
         assert_eq!(
             msg,
             "Ada attacks Blightling a [4]: 95% to hit (base 75, flank +20), roll 50, HIT for 3 damage. Blightling a HP \
-             5/8. AP left: 0."
+             9/12. AP left: 0."
         );
         assert_eq!(*g.test_event_texts().last().unwrap(), msg);
     }
@@ -4264,7 +4346,7 @@ mod tests {
         let g = flank_setup();
         let text = g.render_text();
         let lines: Vec<&str> = text.lines().collect();
-        let a_line = "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage.";
+        let a_line = "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 3 damage.";
         let b_line = "  Blightling b [5] at (-5, 0): no squad unit in range 1; it walks toward the nearest squad unit.";
         let c_line = "  Blightling c [6] at (0, -5): no squad unit in range 1; it walks toward the nearest squad unit.";
         assert!(lines.contains(&a_line), "{text}");
@@ -4306,13 +4388,13 @@ mod tests {
         // Ada and Brask both next to a; b next to Ada (and to a), so a and b flank Ada.
         g.test_place(1, Hex::new(1, 0));
         g.test_place(5, Hex::new(1, 1));
-        let a_base = "  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage; also \
+        let a_base = "  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 3 damage; also \
                       in range: Brask [2] 75% to hit (base 75).";
         let text = g.render_text();
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.contains(&a_base), "{text}");
         assert!(
-            lines.contains(&"  Blightling b [5] at (1, 1): will attack Ada [1]: 95% to hit (base 75, flank +20), 2 damage."),
+            lines.contains(&"  Blightling b [5] at (1, 1): will attack Ada [1]: 95% to hit (base 75, flank +20), 3 damage."),
             "{text}"
         );
 
@@ -4341,7 +4423,7 @@ mod tests {
         let text = g.render_text();
         assert_eq!(
             threat_line(&text, "Blightling a [4]"),
-            "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage; also in range: Ada \
+            "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 3 damage; also in range: Ada \
              [1] 75% to hit (base 75, flank +20, brace -20)."
         );
         assert_eq!(threat_json(&g, 4)["target"], 2);
@@ -4351,7 +4433,7 @@ mod tests {
         assert_eq!(
             threat_line(&text, "Blightling b [5]"),
             "  Blightling b [5] at (1, 1): will move to (2, 1), then attack Brask [2]: 95% to hit (base 75, flank +20), \
-             2 damage."
+             3 damage."
         );
         let b = threat_json(&g, 5);
         assert_eq!(b["target"], 2);
@@ -4372,7 +4454,7 @@ mod tests {
         assert_eq!(g.outcome(), None);
         let line = threat_line(&g.render_text(), "Blightling a [4]");
         assert!(line.contains("will attack Brask [2]: 75% to hit (base 75)"), "{line}");
-        assert_eq!(line, "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 2 damage.");
+        assert_eq!(line, "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 3 damage.");
         assert_eq!(threat_json(&g, 4)["target"], 2);
 
         // Squad units only end their turns until a has acted (a is first in round 2).
@@ -4389,7 +4471,7 @@ mod tests {
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
         let attack = texts.iter().find(|t| t.starts_with("Blightling a attacks")).expect("a attacks");
         assert!(attack.starts_with("Blightling a attacks Brask [2]: 75% to hit (base 75), roll 0, HIT"), "{attack}");
-        assert_eq!(g.vitals(g.test_entity(2)).hp, 2);
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 1);
     }
 
     #[test]
@@ -4441,7 +4523,7 @@ mod tests {
             g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
             let prefix = format!("Blightling b attacks {label}: ");
             assert!(g.test_event_texts().iter().any(|t| t.starts_with(&prefix)), "{:?}", g.test_event_texts());
-            assert_eq!(g.vitals(target).hp, hp - 2);
+            assert_eq!(g.vitals(target).hp, hp - 3);
         }
     }
 }
