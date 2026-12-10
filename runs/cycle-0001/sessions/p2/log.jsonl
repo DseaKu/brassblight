@@ -1,0 +1,16 @@
+{"seed":116638905,"type":"start"}
+{"action":"move 0 -1","ok":true,"result":"Ada moves to (0, -1). AP left: 2.","round":1,"type":"act"}
+{"action":"move 1 -2","ok":false,"result":"'move 1 -2' is not a legal action now. Call the actions tool for the list.","round":1,"type":"act"}
+{"action":"move 0 0","ok":true,"result":"Ada moves to (0, 0). AP left: 1.","round":1,"type":"act"}
+{"action":"fly 3 3","ok":false,"result":"unknown action 'fly 3 3'. Use the exact text from the actions tool, e.g. 'move 1 0' or 'end_turn'.","round":1,"type":"act"}
+{"action":"move 1 0","ok":false,"result":"'move 1 0' is not a legal action now. Call the actions tool for the list.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":1,"type":"act"}
+{"action":"move 1 1","ok":true,"result":"Cog moves to (1, 1). AP left: 2.","round":1,"type":"act"}
+{"action":"move 1 1","ok":false,"result":"'move 1 1' is not a legal action now. Call the actions tool for the list.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":1,"type":"act"}
+{"action":"move 1 -1","ok":true,"result":"Ada moves to (1, -1). AP left: 2.","round":2,"type":"act"}
+{"action":"move 2 -2","ok":true,"result":"Ada moves to (2, -2). AP left: 1.","round":2,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":2,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":2,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":2,"type":"act"}

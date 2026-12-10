@@ -1,0 +1,23 @@
+{"seed":771074660,"type":"start"}
+{"action":"move -1 0","ok":true,"result":"Ada moves to (-1, 0). AP left: 2.","round":1,"type":"act"}
+{"action":"move 5 5","ok":false,"result":"'move 5 5' is not a legal action now. Call the actions tool for the list.","round":1,"type":"act"}
+{"action":"move -2 0","ok":true,"result":"Ada moves to (-2, 0). AP left: 1.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":1,"type":"act"}
+{"action":"move 0 2","ok":true,"result":"Cog moves to (0, 2). AP left: 2.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":1,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":2,"type":"act"}
+{"action":"attack","ok":false,"result":"unknown action 'attack'. Use the exact text from the actions tool, e.g. 'move 1 0' or 'end_turn'.","round":2,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":2,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":2,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":3,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":3,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":3,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":4,"type":"act"}
+{"action":"move 3 0","ok":false,"result":"'move 3 0' is not a legal action now. Call the actions tool for the list.","round":4,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":4,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":4,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":5,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Cog ends the turn.","round":5,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Brask ends the turn.","round":5,"type":"act"}
+{"action":"end_turn","ok":true,"result":"Ada ends the turn.","round":6,"type":"act"}
