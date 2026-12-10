@@ -25,6 +25,9 @@ struct Session {
 
 const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached. Stop playing and write your report now.";
 
+/// Number of events that `observe` shows before the state.
+const RECENT_EVENTS: usize = 15;
+
 impl Session {
     fn write_log(&mut self, entry: Value) {
         if let Some(f) = self.log.as_mut() {
@@ -88,8 +91,16 @@ impl Session {
         }
         match name {
             "observe" => {
+                // The opening events (enemy turns inside Game::new) are visible here from the first call.
+                let events = self.game.events();
+                let start = events.len().saturating_sub(RECENT_EVENTS);
+                let mut out = format!("RECENT EVENTS (last {RECENT_EVENTS}; use the log tool for more)\n");
+                for e in &events[start..] {
+                    out += &format!("  [round {}] {}\n", e.round, e.text);
+                }
                 let json = serde_json::to_string(&self.game.snapshot()).expect("json");
-                (format!("{}\nJSON STATE\n{}", self.game.render_text(), json), false)
+                out += &format!("\n{}\nJSON STATE\n{}", self.game.render_text(), json);
+                (out, false)
             }
             "actions" => {
                 if let Some(outcome) = self.game.outcome() {
@@ -150,12 +161,12 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the full visible game state: round, outcome, turn order, all squad units and enemies (HP, AP), and the hex map as text, plus the same state as JSON.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, turn order, all squad units and enemies (HP, AP), and the hex map as text, plus the same state as JSON.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, attacks on adjacent enemies, end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, attacks on adjacent enemies (with hit chance and its modifiers), end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -237,5 +248,71 @@ fn main() {
         {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(seed: u64) -> Session {
+        Session {
+            game: Game::new(seed),
+            log: None,
+            calls: 0,
+            actions: 0,
+            max_calls: u64::MAX,
+            max_actions: u64::MAX,
+            game_over_logged: false,
+        }
+    }
+
+    fn act(s: &mut Session, action: &str) -> (String, bool) {
+        s.call("act", &json!({ "action": action }))
+    }
+
+    #[test]
+    fn first_observe_shows_opening_events() {
+        let mut s = session(1);
+        let (text, is_error) = s.call("observe", &json!({}));
+        assert!(!is_error);
+        assert!(text.starts_with("RECENT EVENTS (last 15; use the log tool for more)\n"), "{text}");
+        assert!(text.contains("[round 0] The squad lands on the planet."), "{text}");
+        assert!(text.contains("[round 1] Round 1: Blightling a's turn (3 AP)."), "{text}");
+        // The events come before the state, and the state is still complete.
+        let events_at = text.find("Blightling a's turn").unwrap();
+        assert!(events_at < text.find("ROUND 1 | active unit: Ada").unwrap());
+        assert!(text.contains("RULES: "));
+        assert!(text.contains("\nJSON STATE\n"));
+    }
+
+    #[test]
+    fn observe_shows_at_most_15_events() {
+        let mut s = session(1);
+        for _ in 0..6 {
+            act(&mut s, "end_turn");
+        }
+        assert!(s.game.events().len() > RECENT_EVENTS);
+        let (text, _) = s.call("observe", &json!({}));
+        let section = text.split("\n\n").next().unwrap();
+        assert_eq!(section.lines().count(), 1 + RECENT_EVENTS, "{section}");
+        let last = s.game.events().last().unwrap();
+        assert!(section.ends_with(&format!("  [round {}] {}", last.round, last.text)), "{section}");
+    }
+
+    #[test]
+    fn rejected_attack_gives_reason() {
+        let mut s = session(1);
+        // Two moves leave Ada with 1 AP.
+        for _ in 0..2 {
+            let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
+            let (_, is_error) = act(&mut s, &mv.action);
+            assert!(!is_error);
+        }
+        let (text, is_error) = act(&mut s, "attack 4");
+        assert!(is_error);
+        assert!(text.starts_with("ERROR: 'attack 4' is not a legal action now: "), "{text}");
+        assert!(text.contains("Ada has 1 AP, an attack needs 2"), "{text}");
+        assert!(text.ends_with("Call the actions tool for the list."), "{text}");
     }
 }

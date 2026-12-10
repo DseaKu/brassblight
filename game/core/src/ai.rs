@@ -1,8 +1,9 @@
-//! Enemy AI. Deterministic: no randomness, fixed tie-breaks.
+//! Enemy AI. The choice of action is deterministic: no randomness, fixed tie-breaks. Enemy
+//! attacks use the same hit chance (`Game::hit_chance`) and the same seeded roll as squad attacks.
 //!
 //! On its turn an enemy repeats these rules, one action at a time:
 //! 1. Next to a squad unit and AP >= 2: attack the adjacent squad unit with the lowest HP
-//!    (tie: lowest id).
+//!    (tie: lowest id). The hit chance does not change the choice.
 //! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
 //!    hexes, toward the nearest hex next to any squad unit.
 //! 3. Otherwise (no AP left, or no step possible): end the turn.
@@ -123,11 +124,15 @@ mod tests {
         g.test_place(5, spot);
         g.test_set_hp(1, 6);
         g.test_set_hp(2, 4);
+        g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap(); // Ada
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
         assert_eq!(g.vitals(g.test_entity(2)).hp, 2);
         assert_eq!(g.vitals(g.test_entity(1)).hp, 6);
-        assert!(g.test_event_texts().contains(&"Blightling b attacks Brask [2] for 2 damage. Brask HP 2/10. AP left: 1."));
+        let chance = g.hit_chance(g.test_entity(5), g.test_entity(2)).chance;
+        let expected =
+            format!("Blightling b attacks Brask [2]: {chance}% to hit, roll 0, HIT for 2 damage. Brask HP 2/10. AP left: 1.");
+        assert!(g.test_event_texts().contains(&expected.as_str()), "{:?}", g.test_event_texts());
         // It stays next to the squad with the AP left (no second attack for 1 AP).
         assert_eq!(g.pos(g.test_entity(5)), spot);
         assert!(g.test_event_texts().contains(&"Blightling b ends the turn (1 AP unused, lost)."));
@@ -137,10 +142,35 @@ mod tests {
         g.test_place(5, spot);
         g.test_set_hp(1, 5);
         g.test_set_hp(2, 5);
+        g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap();
         g.act(&Action::EndTurn).unwrap();
         assert_eq!(g.vitals(g.test_entity(1)).hp, 3);
         assert_eq!(g.vitals(g.test_entity(2)).hp, 5);
+    }
+
+    #[test]
+    fn enemy_attack_uses_hit_chance() {
+        // Blightling b next to Ada and Brask, Brask with the lowest HP; a roll of 99 misses.
+        let spot = Hex::new(1, -1);
+        let mut g = Game::new(1);
+        g.test_place(5, spot);
+        g.test_set_hp(2, 4);
+        // Brask stands on scrub: cover applies to enemy attacks too.
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        let hit = g.hit_chance(g.test_entity(5), g.test_entity(2));
+        assert_eq!(hit.cover, -25);
+        g.test_force_rolls(&[99]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+
+        let texts = g.test_event_texts();
+        let expected = format!("Blightling b attacks Brask [2]: {}% to hit, roll 99, MISS. AP left: 1.", hit.chance);
+        assert!(texts.contains(&expected.as_str()), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("MISS")));
+        // No damage; the attack still cost 2 AP, so 1 AP is left and lost.
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 4);
+        assert!(texts.contains(&"Blightling b ends the turn (1 AP unused, lost)."));
     }
 
     #[test]
@@ -149,11 +179,13 @@ mod tests {
         g.test_clear_map();
         // Two steps from Ada: (-2, 0) -> (-1, 0) is next to Ada, then 2 AP are left for an attack.
         g.test_place(5, Hex::new(-2, 0));
+        g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap();
         g.act(&Action::EndTurn).unwrap();
         let texts = g.test_event_texts();
         let i = texts.iter().position(|t| t.starts_with("Blightling b moves to")).expect("a step");
-        assert!(texts[i + 1].starts_with("Blightling b attacks Ada [1] for 2 damage."), "{}", texts[i + 1]);
+        assert!(texts[i + 1].starts_with("Blightling b attacks Ada [1]: "), "{}", texts[i + 1]);
+        assert!(texts[i + 1].contains("roll 0, HIT for 2 damage. Ada HP 8/10."), "{}", texts[i + 1]);
         assert_eq!(g.vitals(g.test_entity(1)).hp, 8);
     }
 

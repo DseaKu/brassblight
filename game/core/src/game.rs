@@ -1,6 +1,6 @@
 //! Game state and rules: one hex map, the squad against three enemies, speed order, AP,
-//! move, attack, end turn, death, and the win/loss outcome. Enemy turns run automatically
-//! (see `ai`).
+//! move, attack with a hit chance (cover and flanking), end turn, death, and the win/loss
+//! outcome. Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::hex::Hex;
@@ -9,7 +9,56 @@ use crate::rng::Rng;
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::fmt;
+
+/// Hit chance of every attack before modifiers, in percent.
+pub const BASE_HIT: i32 = 75;
+/// Modifier when the target stands on scrub.
+pub const COVER_SCRUB: i32 = -25;
+/// Modifier when at least one other living unit of the attacker's faction is adjacent to the target.
+pub const FLANK_BONUS: i32 = 20;
+/// Lowest possible hit chance, in percent.
+pub const MIN_HIT: i32 = 5;
+/// Highest possible hit chance, in percent.
+pub const MAX_HIT: i32 = 95;
+
+/// Clamps a raw hit chance (base plus modifiers) to `MIN_HIT..=MAX_HIT`.
+pub fn clamp_hit(raw: i32) -> u32 {
+    raw.clamp(MIN_HIT, MAX_HIT) as u32
+}
+
+/// The hit chance of one attack and its parts. An attack hits when a roll in 0..=99 is
+/// lower than `chance`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct HitChance {
+    /// Final chance in percent, clamped to `MIN_HIT..=MAX_HIT`.
+    pub chance: u32,
+    pub base: i32,
+    /// `COVER_SCRUB` when the target stands on scrub, else 0.
+    pub cover: i32,
+    /// `FLANK_BONUS` when the target is flanked, else 0.
+    pub flank: i32,
+}
+
+impl HitChance {
+    pub fn new(base: i32, cover: i32, flank: i32) -> Self {
+        Self { chance: clamp_hit(base + cover + flank), base, cover, flank }
+    }
+
+    /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero.
+    pub fn describe(&self) -> String {
+        let mut parts = vec![format!("base {}", self.base)];
+        if self.cover != 0 {
+            parts.push(format!("cover {:+}", self.cover));
+        }
+        if self.flank != 0 {
+            parts.push(format!("flank {:+}", self.flank));
+        }
+        format!("{}% to hit ({})", self.chance, parts.join(", "))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,6 +177,8 @@ pub struct ActionInfo {
     pub action: String,
     pub ap_cost: u32,
     pub description: String,
+    /// Hit chance in percent for attacks. `None` for moves and `end_turn`.
+    pub hit_chance: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -176,11 +227,14 @@ pub struct Game {
     active: usize,
     round: u32,
     seed: u64,
-    #[allow(dead_code)] // used for hit chances later
+    /// Seeded randomness: map, enemy spawns, then attack rolls.
     rng: Rng,
     map: HexMap,
     events: Vec<Event>,
     outcome: Option<Outcome>,
+    /// Tests only: rolls that `roll_percent` returns before it uses `rng`.
+    #[cfg(test)]
+    forced_rolls: VecDeque<u32>,
 }
 
 impl Game {
@@ -229,6 +283,8 @@ impl Game {
             map,
             events: Vec::new(),
             outcome: None,
+            #[cfg(test)]
+            forced_rolls: VecDeque::new(),
         };
         game.log("The squad lands on the planet. Blightlings a, b and c lurk nearby. Destroy them all.");
         game.check_outcome();
@@ -386,6 +442,82 @@ impl Game {
         self.units.iter().copied().find(|e| self.pos(*e) == h)
     }
 
+    /// Hit chance of an attack by `attacker` on `target`, for squad and enemies alike.
+    /// Cover: the target stands on scrub. Flank: at least one other living unit of the
+    /// attacker's faction is adjacent to the target. Distance and height do not apply yet.
+    pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
+        let side = self.unit(attacker).faction;
+        let at = self.pos(target);
+        let cover = if self.map.get(at) == Some(Terrain::Scrub) { COVER_SCRUB } else { 0 };
+        let flanked = self
+            .units
+            .iter()
+            .any(|e| *e != attacker && *e != target && self.unit(*e).faction == side && self.pos(*e).distance(at) == 1);
+        let flank = if flanked { FLANK_BONUS } else { 0 };
+        HitChance::new(BASE_HIT, cover, flank)
+    }
+
+    /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
+    fn roll_percent(&mut self) -> u32 {
+        #[cfg(test)]
+        if let Some(roll) = self.forced_rolls.pop_front() {
+            return roll;
+        }
+        self.rng.percent()
+    }
+
+    /// `Name [id]` of a unit.
+    fn label(&self, e: Entity) -> String {
+        let u = self.unit(e);
+        format!("{} [{}]", u.name, u.id)
+    }
+
+    /// Why `action` is not legal for the active unit now. Checked in a fixed order; the first
+    /// failed check is the reason.
+    fn illegal_reason(&self, action: &Action) -> String {
+        let e = self.active_unit();
+        let name = self.unit(e).name.clone();
+        let ap = self.vitals(e).ap;
+        let here = self.pos(e);
+        match *action {
+            Action::Move { to } => {
+                if ap < Action::MOVE_AP {
+                    return format!("{name} has {ap} AP, a move needs {}", Action::MOVE_AP);
+                }
+                let Some(terrain) = self.map.get(to) else {
+                    return format!("{to} is off the map");
+                };
+                let d = here.distance(to);
+                if d != 1 {
+                    return format!("{to} is not adjacent to {name} at {here} (distance {d})");
+                }
+                if !terrain.passable() {
+                    return format!("{to} is rock");
+                }
+                if let Some(other) = self.unit_at(to) {
+                    return format!("{to} is occupied by {}", self.unit(other).name);
+                }
+            }
+            Action::Attack { target } => {
+                let Some(t) = self.entity_by_id(target) else {
+                    return format!("no living unit has id {target}");
+                };
+                if self.unit(t).faction == self.unit(e).faction {
+                    return format!("{} is on your side", self.label(t));
+                }
+                if ap < Action::ATTACK_AP {
+                    return format!("{name} has {ap} AP, an attack needs {}", Action::ATTACK_AP);
+                }
+                let d = here.distance(self.pos(t));
+                if d != 1 {
+                    return format!("{} is not adjacent (distance {d})", self.label(t));
+                }
+            }
+            Action::EndTurn => {}
+        }
+        "it does not fit the current state".to_string()
+    }
+
     /// Legal actions of the active unit (squad or enemy). Empty when the game is over.
     pub(crate) fn legal_actions_raw(&self) -> Vec<Action> {
         if self.outcome.is_some() {
@@ -422,21 +554,25 @@ impl Game {
         self.legal_actions_raw()
             .into_iter()
             .map(|a| {
+                let mut hit_chance = None;
                 let description = match &a {
                     Action::Move { to } => {
                         let t = self.map.get(*to).expect("tile");
                         format!("Move to the adjacent hex {to} ({t:?}). Arguments are absolute target coordinates.")
                     }
                     Action::Attack { target } => {
+                        let me = self.active_unit();
                         let t = self.entity_by_id(*target).expect("attack target");
-                        let dmg = self.stats(self.active_unit()).damage;
+                        let dmg = self.stats(me).damage;
+                        let hit = self.hit_chance(me, t);
+                        hit_chance = Some(hit.chance);
                         format!(
-                            "Attack {} [{}] at {}, HP {}/{}, for {dmg} damage.",
-                            self.unit(t).name,
-                            target,
+                            "Attack {} at {}, HP {}/{}, {dmg} damage, {}.",
+                            self.label(t),
                             self.pos(t),
                             self.vitals(t).hp,
-                            self.stats(t).max_hp
+                            self.stats(t).max_hp,
+                            hit.describe()
                         )
                     }
                     Action::EndTurn => match self.vitals(self.active_unit()).ap {
@@ -444,7 +580,7 @@ impl Game {
                         ap => format!("End the turn of the active unit ({ap} AP unused, lost)."),
                     },
                 };
-                ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description }
+                ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance }
             })
             .collect()
     }
@@ -457,7 +593,8 @@ impl Game {
             return Err(format!("The game is over: {outcome}."));
         }
         if !self.legal_actions_raw().contains(action) {
-            return Err(format!("'{action}' is not a legal action now. Call the actions tool for the list."));
+            let reason = self.illegal_reason(action);
+            return Err(format!("'{action}' is not a legal action now: {reason}. Call the actions tool for the list."));
         }
         let msg = self.apply(action);
         self.run_enemy_turns();
@@ -478,14 +615,21 @@ impl Game {
             }
             Action::Attack { target } => {
                 let t = self.entity_by_id(target).expect("attack target");
+                let chance = self.hit_chance(e, t).chance;
+                // The attack costs its AP whether it hits or misses.
                 let ap = self.spend_ap(e, action.ap_cost());
+                let roll = self.roll_percent();
+                let target_name = self.unit(t).name.clone();
+                let head = format!("{name} attacks {target_name} [{target}]: {chance}% to hit, roll {roll}");
+                if roll >= chance {
+                    let msg = format!("{head}, MISS. AP left: {ap}.");
+                    self.log(msg.clone());
+                    return msg;
+                }
                 let dmg = self.stats(e).damage;
                 let hp = self.damage(t, dmg);
                 let max_hp = self.stats(t).max_hp;
-                let target_name = self.unit(t).name.clone();
-                let msg = format!(
-                    "{name} attacks {target_name} [{target}] for {dmg} damage. {target_name} HP {hp}/{max_hp}. AP left: {ap}."
-                );
+                let msg = format!("{head}, HIT for {dmg} damage. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
                 self.log(msg.clone());
                 if hp == 0 {
                     self.destroy(t);
@@ -570,7 +714,8 @@ impl Game {
             let v = self.vitals(a);
             out += &format!("ROUND {} | active unit: {} [{}] | AP {}/{}\n", self.round, u.name, u.id, v.ap, self.stats(a).max_ap);
         }
-        out += "Rule: unused AP is lost at the end of a turn.\n";
+        out += "RULES: move = 1 AP to an adjacent passable free hex; attack = 2 AP, an adjacent enemy only, \
+                hit chance applies; unused AP is lost at the end of a turn.\n";
         out += "Goal: destroy all enemies. The squad loses when all its units are destroyed.\n";
         let order: Vec<String> = self
             .order
@@ -606,8 +751,10 @@ impl Game {
         }
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q)\n";
-        out += "Legend: . plain   \" scrub   # rock (blocked)   1-3 squad units (by id)   \
-                a-c enemies (a = id 4, b = id 5, c = id 6)\n";
+        out += &format!(
+            "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   # rock (blocked)   \
+             1-3 squad units (by id)   a-c enemies (a = id 4, b = id 5, c = id 6)\n"
+        );
         out += "Neighbors of (q, r): (q+1, r) (q-1, r) (q, r-1) (q+1, r-1) (q, r+1) (q-1, r+1)\n";
         let rad = self.map.radius;
         let width = (4 * rad + 1) as usize;
@@ -728,6 +875,26 @@ impl Game {
 
     pub(crate) fn test_event_texts(&self) -> Vec<&str> {
         self.events.iter().map(|e| e.text.as_str()).collect()
+    }
+
+    /// The next attack rolls return these values (0..=99), in order, before `rng` is used again.
+    pub(crate) fn test_force_rolls(&mut self, rolls: &[u32]) {
+        self.forced_rolls.extend(rolls.iter().copied());
+    }
+
+    pub(crate) fn test_set_ap(&mut self, id: u32, ap: u32) {
+        let e = self.test_entity(id);
+        self.world.get_mut::<Vitals>(e).expect("vitals").ap = ap;
+    }
+
+    pub(crate) fn test_set_terrain(&mut self, h: Hex, t: Terrain) {
+        self.map.set(h, t);
+    }
+
+    /// The error text of a rejected action. Panics if the action is accepted.
+    pub(crate) fn test_rejection(&mut self, action: &str) -> String {
+        let a = Action::parse(action).expect("parse");
+        self.act(&a).expect_err("the action must be rejected")
     }
 }
 
@@ -851,7 +1018,7 @@ mod tests {
         let snap = g.snapshot();
         let ada_view = snap["units"].as_array().unwrap().iter().find(|u| u["id"] == 1).unwrap();
         assert_eq!(ada_view["ap"], 0);
-        assert!(g.render_text().contains("Rule: unused AP is lost at the end of a turn."));
+        assert!(g.render_text().contains("unused AP is lost at the end of a turn."));
     }
 
     #[test]
@@ -899,14 +1066,201 @@ mod tests {
         g.test_place(4, Hex::new(-1, 0));
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").expect("attack 4 is legal");
         assert_eq!(info.ap_cost, 2);
-        assert_eq!(info.description, "Attack Blightling a [4] at (-1, 0), HP 8/8, for 3 damage.");
+        assert_eq!(info.description, "Attack Blightling a [4] at (-1, 0), HP 8/8, 3 damage, 75% to hit (base 75).");
+        assert_eq!(info.hit_chance, Some(75));
 
+        g.test_force_rolls(&[42]);
         let msg = g.act(&Action::Attack { target: 4 }).unwrap();
-        assert_eq!(msg, "Ada attacks Blightling a [4] for 3 damage. Blightling a HP 5/8. AP left: 1.");
+        assert_eq!(
+            msg,
+            "Ada attacks Blightling a [4]: 75% to hit, roll 42, HIT for 3 damage. Blightling a HP 5/8. AP left: 1."
+        );
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
         assert_eq!(g.vitals(g.test_entity(4)).hp, 5);
         // 1 AP is not enough for a second attack.
         assert!(g.act(&Action::Attack { target: 4 }).is_err());
+    }
+
+    /// Game seed 1 with Blightling a [4] at (-1, 0) on plain, next to Ada (0, 0) and next to no
+    /// other squad unit (Brask (1, 0) and Cog (0, 1) are 2 hexes away).
+    fn ada_next_to_blightling_a() -> Game {
+        let mut g = Game::new(1);
+        g.test_place(4, Hex::new(-1, 0));
+        g
+    }
+
+    fn attack_4_description(g: &Game) -> String {
+        g.legal_actions().into_iter().find(|a| a.action == "attack 4").expect("attack 4 is legal").description
+    }
+
+    #[test]
+    fn hit_chance_base() {
+        let g = ada_next_to_blightling_a();
+        let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
+        assert_eq!(hit, HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0 });
+        let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
+        assert_eq!(info.hit_chance, Some(75));
+        assert!(info.description.contains("75% to hit (base 75)."), "{}", info.description);
+        // Moves and end_turn have no hit chance.
+        assert!(g.legal_actions().iter().filter(|a| !a.action.starts_with("attack")).all(|a| a.hit_chance.is_none()));
+    }
+
+    #[test]
+    fn hit_chance_cover() {
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Scrub);
+        let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
+        assert_eq!((hit.chance, hit.cover, hit.flank), (50, COVER_SCRUB, 0));
+        let desc = attack_4_description(&g);
+        assert!(desc.contains("50% to hit (base 75, cover -25)."), "{desc}");
+        // Cover depends on the target's hex only: Ada on scrub does not change the chance.
+        g.test_set_terrain(ORIGIN, Terrain::Scrub);
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, 50);
+    }
+
+    #[test]
+    fn hit_chance_flank() {
+        let mut g = ada_next_to_blightling_a();
+        // Cog [3] next to the target as well.
+        g.test_place(3, Hex::new(-1, 1));
+        let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
+        assert_eq!((hit.chance, hit.cover, hit.flank), (95, 0, FLANK_BONUS));
+        assert!(attack_4_description(&g).contains("95% to hit (base 75, flank +20)."));
+
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Scrub);
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, 70);
+        assert!(attack_4_description(&g).contains("70% to hit (base 75, cover -25, flank +20)."));
+
+        // An enemy of the target's own faction next to it does not flank. Blightling b next to
+        // Blightling a does not change Ada's chance.
+        g.test_place(5, Hex::new(-2, 0));
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, 70);
+
+        // The same rule for enemies: Blightling b is next to Ada, so a's attack on Ada is flanked.
+        let mut g = ada_next_to_blightling_a();
+        g.test_place(5, Hex::new(0, -1));
+        assert_eq!(g.hit_chance(g.test_entity(4), g.test_entity(1)).flank, FLANK_BONUS);
+        assert_eq!(g.hit_chance(g.test_entity(4), g.test_entity(1)).chance, 95);
+    }
+
+    #[test]
+    fn hit_chance_clamped() {
+        assert_eq!(clamp_hit(-1000), 5);
+        assert_eq!(clamp_hit(4), 5);
+        assert_eq!(clamp_hit(5), 5);
+        assert_eq!(clamp_hit(50), 50);
+        assert_eq!(clamp_hit(95), 95);
+        assert_eq!(clamp_hit(96), 95);
+        assert_eq!(clamp_hit(1000), 95);
+        assert_eq!(HitChance::new(BASE_HIT, -500, 0).chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 500).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS).chance, 70);
+    }
+
+    #[test]
+    fn attack_hit_and_miss() {
+        // A low roll hits.
+        let mut g = ada_next_to_blightling_a();
+        g.test_force_rolls(&[3]);
+        let msg = g.act(&Action::Attack { target: 4 }).unwrap();
+        assert!(msg.contains("HIT"), "{msg}");
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 5);
+        assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
+
+        // A roll of 99 misses: no damage, but the 2 AP are spent.
+        let mut g = ada_next_to_blightling_a();
+        g.test_force_rolls(&[99]);
+        let msg = g.act(&Action::Attack { target: 4 }).unwrap();
+        assert_eq!(msg, "Ada attacks Blightling a [4]: 75% to hit, roll 99, MISS. AP left: 1.");
+        assert!(g.test_event_texts().last().unwrap().contains("MISS"));
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
+
+        // The edge: a hit needs roll < chance.
+        for (roll, hits) in [(74, true), (75, false)] {
+            let mut g = ada_next_to_blightling_a();
+            g.test_force_rolls(&[roll]);
+            let msg = g.act(&Action::Attack { target: 4 }).unwrap();
+            assert_eq!(msg.contains("HIT"), hits, "{msg}");
+            assert_eq!(g.vitals(g.test_entity(4)).hp, if hits { 5 } else { 8 });
+        }
+
+        // Without forced rolls the seeded rng decides, and the same seed gives the same roll.
+        let roll_text = || {
+            let mut g = ada_next_to_blightling_a();
+            g.act(&Action::Attack { target: 4 }).unwrap()
+        };
+        assert_eq!(roll_text(), roll_text());
+    }
+
+    #[test]
+    fn rejection_reasons() {
+        let reject = |g: &mut Game, action: &str| -> String {
+            let err = g.test_rejection(action);
+            assert!(err.starts_with(&format!("'{action}' is not a legal action now: ")), "{err}");
+            assert!(err.ends_with(". Call the actions tool for the list."), "{err}");
+            err
+        };
+
+        // Attack with 1 AP.
+        let mut g = ada_next_to_blightling_a();
+        g.test_force_rolls(&[0]);
+        g.act(&Action::Attack { target: 4 }).unwrap();
+        let err = reject(&mut g, "attack 4");
+        assert!(err.contains("Ada has 1 AP, an attack needs 2"), "{err}");
+
+        let mut g = Game::new(1);
+        // Attack on a target that is not adjacent.
+        let err = reject(&mut g, "attack 6");
+        assert!(err.contains("Blightling c [6] is not adjacent (distance "), "{err}");
+        // Attack on an own unit.
+        assert_eq!(
+            reject(&mut g, "attack 2"),
+            "'attack 2' is not a legal action now: Brask [2] is on your side. Call the actions tool for the list."
+        );
+        // Unknown id.
+        assert!(reject(&mut g, "attack 99").contains("no living unit has id 99"));
+        // Move off the map.
+        assert!(reject(&mut g, "move 9 9").contains("(9, 9) is off the map"));
+        // Move to a hex that is not adjacent.
+        let err = reject(&mut g, "move 2 -2");
+        assert!(err.contains("(2, -2) is not adjacent to Ada at (0, 0) (distance 2)"), "{err}");
+        // Move onto rock.
+        let spot = ORIGIN
+            .neighbors()
+            .into_iter()
+            .find(|h| g.unit_at(*h).is_none())
+            .expect("a free neighbor of Ada");
+        g.test_set_terrain(spot, Terrain::Rock);
+        assert!(reject(&mut g, &format!("move {} {}", spot.q, spot.r)).contains(&format!("{spot} is rock")));
+        // Move onto a unit.
+        assert!(reject(&mut g, "move 1 0").contains("(1, 0) is occupied by Brask"));
+        // Move with 0 AP.
+        g.test_set_ap(1, 0);
+        assert!(reject(&mut g, "move 1 0").contains("Ada has 0 AP, a move needs 1"));
+        // Nothing changed through the rejections.
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 10);
+        assert_eq!(g.vitals(g.test_entity(6)).hp, 8);
+
+        // The game-over error stays as it was.
+        let mut g = Game::new(1);
+        for id in [4, 5, 6] {
+            g.test_damage(id, 99);
+        }
+        assert_eq!(g.act(&Action::EndTurn), Err("The game is over: victory.".to_string()));
+    }
+
+    #[test]
+    fn rules_line_in_render() {
+        let text = Game::new(1).render_text();
+        let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
+        assert!(rules.contains("an adjacent enemy only"), "{rules}");
+        assert!(rules.contains("move = 1 AP to an adjacent passable free hex"), "{rules}");
+        assert!(rules.contains("hit chance applies"), "{rules}");
+        assert!(rules.contains("unused AP is lost at the end of a turn."), "{rules}");
+        assert!(!text.contains("Rule: "));
+        assert!(text.contains("Goal: destroy all enemies."));
+        assert!(text.contains("\" scrub (cover: -25% to hit a unit on it)"));
     }
 
     #[test]
@@ -939,6 +1293,7 @@ mod tests {
         // Blightling a acts before Ada in the order: removing it must keep Ada active.
         g.test_place(4, Hex::new(-1, 0));
         g.test_set_hp(4, 3);
+        g.test_force_rolls(&[0]);
         g.act(&Action::Attack { target: 4 }).unwrap();
         assert!(g.test_event_texts().contains(&"Blightling a is destroyed."));
         assert_eq!(active_name(&g), "Ada");
@@ -955,6 +1310,7 @@ mod tests {
         let spot = cog_pos.add(Hex::new(-1, 0));
         g.test_place(5, spot);
         g.test_set_hp(5, 2);
+        g.test_force_rolls(&[0]);
         g.act(&Action::Attack { target: 5 }).unwrap();
         assert!(g.test_event_texts().contains(&"Blightling b is destroyed."));
         assert_eq!(g.unit_at(spot), None);
@@ -974,6 +1330,7 @@ mod tests {
         assert_eq!(g.outcome(), None);
         g.test_place(6, Hex::new(-1, 0));
         g.test_set_hp(6, 3);
+        g.test_force_rolls(&[0]);
         g.act(&Action::Attack { target: 6 }).unwrap();
 
         assert_eq!(g.outcome(), Some(Outcome::Victory));
@@ -1029,6 +1386,9 @@ mod tests {
             script.push(action);
         }
         assert!(script.len() > 20);
+        // Rolls are involved: both hits and misses happened.
+        assert!(a.events().iter().any(|e| e.text.contains(", HIT for ")));
+        assert!(a.events().iter().any(|e| e.text.contains(", MISS.")));
 
         let mut b = Game::new(99);
         for action in &script {
