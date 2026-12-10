@@ -1,9 +1,10 @@
 //! Game state and rules: one hex map, the squad against three enemies, speed order, AP,
-//! move, attack with a hit chance (cover, flanking, aim, brace), cards (see `cards`), end turn,
-//! death, and the win/loss outcome. Enemy turns run automatically (see `ai`).
+//! move, climb onto ridges (high ground), attack with a hit chance (cover, flanking, height, aim,
+//! brace), cards (see `cards`), end turn, death, and the win/loss outcome. Enemy turns run
+//! automatically (see `ai`).
 
 use crate::ai;
-use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
+use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::rng::Rng;
@@ -20,6 +21,9 @@ pub const BASE_HIT: i32 = 75;
 pub const COVER_SCRUB: i32 = -25;
 /// Modifier when at least one other living unit of the attacker's faction is adjacent to the target.
 pub const FLANK_BONUS: i32 = 20;
+/// `+HEIGHT_BONUS` when the attacker stands on a ridge and the target does not;
+/// `-HEIGHT_BONUS` when the target stands on a ridge and the attacker does not.
+pub const HEIGHT_BONUS: i32 = 15;
 /// Lowest possible hit chance, in percent.
 pub const MIN_HIT: i32 = 5;
 /// Highest possible hit chance, in percent.
@@ -41,6 +45,9 @@ pub struct HitChance {
     pub cover: i32,
     /// `FLANK_BONUS` when the target is flanked, else 0.
     pub flank: i32,
+    /// `HEIGHT_BONUS` when only the attacker stands on a ridge, `-HEIGHT_BONUS` when only the
+    /// target does, else 0.
+    pub height: i32,
     /// `AIM_BONUS` when the attacker is aimed, else 0.
     pub aim: i32,
     /// `BRACE_MODIFIER` when the target is braced, else 0.
@@ -49,15 +56,22 @@ pub struct HitChance {
 
 impl HitChance {
     /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`.
-    pub fn new(base: i32, cover: i32, flank: i32, aim: i32, brace: i32) -> Self {
-        Self { chance: clamp_hit(base + cover + flank + aim + brace), base, cover, flank, aim, brace }
+    pub fn new(base: i32, cover: i32, flank: i32, height: i32, aim: i32, brace: i32) -> Self {
+        Self { chance: clamp_hit(base + cover + flank + height + aim + brace), base, cover, flank, height, aim, brace }
     }
 
     /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero, in
-    /// the order base, cover, flank, aim, brace.
+    /// the order base, cover, flank, height, aim, brace.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("base {}", self.base)];
-        for (name, value) in [("cover", self.cover), ("flank", self.flank), ("aim", self.aim), ("brace", self.brace)] {
+        let modifiers = [
+            ("cover", self.cover),
+            ("flank", self.flank),
+            ("height", self.height),
+            ("aim", self.aim),
+            ("brace", self.brace),
+        ];
+        for (name, value) in modifiers {
             if value != 0 {
                 parts.push(format!("{name} {value:+}"));
             }
@@ -120,7 +134,10 @@ pub struct Vitals {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
+    /// Step to an adjacent hex. Onto a ridge only from another ridge.
     Move { to: Hex },
+    /// Step from low ground onto an adjacent free ridge.
+    Climb { to: Hex },
     Attack { target: u32 },
     /// Play a card from the hand. Only Jab takes a `target` (a unit id).
     Play { card: Card, target: Option<u32> },
@@ -129,31 +146,37 @@ pub enum Action {
 
 impl Action {
     pub const MOVE_AP: u32 = 1;
+    pub const CLIMB_AP: u32 = 2;
     pub const ATTACK_AP: u32 = 2;
 
     pub fn ap_cost(&self) -> u32 {
         match self {
             Action::Move { .. } => Self::MOVE_AP,
+            Action::Climb { .. } => Self::CLIMB_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
             Action::EndTurn => 0,
         }
     }
 
-    /// Text form: `move <q> <r>`, `attack <unit id>`, `play aim`, `play brace`,
+    /// Text form: `move <q> <r>`, `climb <q> <r>`, `attack <unit id>`, `play aim`, `play brace`,
     /// `play jab <unit id>` or `end_turn`. `play jab` without a target parses; `act` rejects it
     /// with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
         let play_help = "Use 'play aim', 'play brace' or 'play jab <unit id>', e.g. 'play jab 4'.";
+        let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
+        let coords = |q: &str, r: &str| -> Result<Hex, String> {
+            let q = q.parse().map_err(|_| format!("bad q value: {q}"))?;
+            let r = r.parse().map_err(|_| format!("bad r value: {r}"))?;
+            Ok(Hex::new(q, r))
+        };
         match parts.as_slice() {
             ["end_turn"] => Ok(Action::EndTurn),
-            ["move", q, r] => {
-                let q = q.parse().map_err(|_| format!("bad q value: {q}"))?;
-                let r = r.parse().map_err(|_| format!("bad r value: {r}"))?;
-                Ok(Action::Move { to: Hex::new(q, r) })
-            }
+            ["move", q, r] => Ok(Action::Move { to: coords(q, r)? }),
+            ["climb", q, r] => Ok(Action::Climb { to: coords(q, r).map_err(|e| format!("{e}. {climb_help}"))? }),
+            ["climb", ..] => Err(format!("'{s}' needs two coordinates. {climb_help}")),
             ["attack", id] => {
                 let target = id
                     .parse()
@@ -176,9 +199,9 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, attack, play, end_turn. \
-                 Use the exact text from the actions tool, e.g. 'move 1 0', 'attack 4', 'play aim', \
-                 'play jab 4' or 'end_turn'."
+                "unknown action '{s}'. Valid verbs: move, climb, attack, play, end_turn. \
+                 Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'attack 4', \
+                 'play aim', 'play jab 4' or 'end_turn'."
             )),
         }
     }
@@ -188,6 +211,7 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Action::Move { to } => write!(f, "move {} {}", to.q, to.r),
+            Action::Climb { to } => write!(f, "climb {} {}", to.q, to.r),
             Action::Attack { target } => write!(f, "attack {target}"),
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
@@ -207,7 +231,7 @@ pub struct ActionInfo {
     pub action: String,
     pub ap_cost: u32,
     pub description: String,
-    /// Hit chance in percent for attacks and jabs. `None` for moves, aim, brace and `end_turn`.
+    /// Hit chance in percent for attacks and jabs. `None` for moves, climbs, aim, brace and `end_turn`.
     pub hit_chance: Option<u32>,
 }
 
@@ -225,6 +249,8 @@ struct UnitView {
     name: String,
     faction: Faction,
     pos: Hex,
+    /// The terrain under the unit (the text map draws the unit over it).
+    terrain: Terrain,
     hp: u32,
     max_hp: u32,
     ap: u32,
@@ -540,9 +566,10 @@ impl Game {
 
     /// Hit chance of an attack or jab by `attacker` on `target`, for squad and enemies alike.
     /// Cover: the target stands on scrub. Flank: at least one other living unit of the
-    /// attacker's faction is adjacent to the target. Aim: the attacker played Aim this turn.
-    /// Brace: the target played Brace and its next turn has not started yet. Distance and height
-    /// do not apply yet.
+    /// attacker's faction is adjacent to the target. Height: `+HEIGHT_BONUS` when only the
+    /// attacker stands on a ridge, `-HEIGHT_BONUS` when only the target does. Aim: the attacker
+    /// played Aim this turn. Brace: the target played Brace and its next turn has not started yet.
+    /// Distance does not apply yet.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
         let side = self.unit(attacker).faction;
         let at = self.pos(target);
@@ -552,9 +579,14 @@ impl Game {
             .iter()
             .any(|e| *e != attacker && *e != target && self.unit(*e).faction == side && self.pos(*e).distance(at) == 1);
         let flank = if flanked { FLANK_BONUS } else { 0 };
+        let height = match (self.map.is_high(self.pos(attacker)), self.map.is_high(at)) {
+            (true, false) => HEIGHT_BONUS,
+            (false, true) => -HEIGHT_BONUS,
+            _ => 0,
+        };
         let aim = if self.deck(attacker).is_some_and(|d| d.aimed) { AIM_BONUS } else { 0 };
         let brace = if self.deck(target).is_some_and(|d| d.braced) { BRACE_MODIFIER } else { 0 };
-        HitChance::new(BASE_HIT, cover, flank, aim, brace)
+        HitChance::new(BASE_HIT, cover, flank, height, aim, brace)
     }
 
     /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
@@ -596,8 +628,39 @@ impl Game {
                 if !terrain.passable() {
                     reasons.push(format!("{to} is rock"));
                 }
+                if terrain.is_high() && !self.map.is_high(here) {
+                    reasons.push(format!(
+                        "{to} is a ridge: climb onto it with 'climb {} {}' ({} AP)",
+                        to.q,
+                        to.r,
+                        Action::CLIMB_AP
+                    ));
+                }
                 if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
                     reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                }
+            }
+            Action::Climb { to } => {
+                let Some(terrain) = self.map.get(to) else {
+                    return format!("{to} is off the map");
+                };
+                if ap < Action::CLIMB_AP {
+                    reasons.push(format!("{name} has {ap} AP, a climb needs {}", Action::CLIMB_AP));
+                }
+                let d = here.distance(to);
+                if d != 1 {
+                    reasons.push(format!("{to} is not adjacent to {name} at {here} (distance {d})"));
+                }
+                if !terrain.passable() {
+                    reasons.push(format!("{to} is rock"));
+                } else if !terrain.is_high() {
+                    reasons.push(format!("{to} is not a ridge ({}): use 'move {} {}'", terrain.name(), to.q, to.r));
+                }
+                if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
+                    reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                }
+                if self.map.is_high(here) {
+                    reasons.push(format!("{name} already stands on a ridge: use 'move {} {}'", to.q, to.r));
                 }
             }
             Action::Attack { target } => {
@@ -671,8 +734,11 @@ impl Game {
         ids
     }
 
-    /// Legal actions of the active unit (squad or enemy), in this order: moves, attacks, card
-    /// plays (aim, brace, then jab by target id), `end_turn`. Empty when the game is over.
+    /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, attacks,
+    /// card plays (aim, brace, then jab by target id), `end_turn`. Empty when the game is over.
+    ///
+    /// A move goes to an adjacent passable free hex, but onto a ridge only from another ridge.
+    /// A climb goes from low ground onto an adjacent free ridge.
     pub(crate) fn legal_actions_raw(&self) -> Vec<Action> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -680,11 +746,20 @@ impl Game {
         let e = self.active_unit();
         let ap = self.vitals(e).ap;
         let here = self.pos(e);
+        let high = self.map.is_high(here);
+        let free = |n: Hex| self.map.is_passable(n) && self.unit_at(n).is_none();
         let mut out = Vec::new();
         if ap >= Action::MOVE_AP {
             for n in here.neighbors() {
-                if self.map.is_passable(n) && self.unit_at(n).is_none() {
+                if free(n) && (high || !self.map.is_high(n)) {
                     out.push(Action::Move { to: n });
+                }
+            }
+        }
+        if ap >= Action::CLIMB_AP && !high {
+            for n in here.neighbors() {
+                if free(n) && self.map.is_high(n) {
+                    out.push(Action::Climb { to: n });
                 }
             }
         }
@@ -739,6 +814,10 @@ impl Game {
                         let t = self.map.get(*to).expect("tile");
                         format!("Move to the adjacent hex {to} ({t:?}). Arguments are absolute target coordinates.")
                     }
+                    Action::Climb { to } => format!(
+                        "Climb onto the ridge at {to}: high ground, {HEIGHT_BONUS:+} to hit units below, \
+                         -{HEIGHT_BONUS} for units below to hit this unit. Arguments are absolute target coordinates."
+                    ),
                     Action::Attack { target } => {
                         let t = self.entity_by_id(*target).expect("attack target");
                         let (text, hit) = self.strike_description("Attack", me, t, self.stats(me).damage);
@@ -787,6 +866,13 @@ impl Game {
                 self.world.get_mut::<Pos>(e).expect("pos").0 = to;
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} moves to {to}. AP left: {ap}.");
+                self.log(msg.clone());
+                msg
+            }
+            Action::Climb { to } => {
+                self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+                let ap = self.spend_ap(e, action.ap_cost());
+                let msg = format!("{name} climbs onto the ridge at {to}. AP left: {ap}.");
                 self.log(msg.clone());
                 msg
             }
@@ -875,6 +961,22 @@ impl Game {
         glyph.unwrap_or('?')
     }
 
+    /// The terrain of the hex a unit stands on.
+    fn terrain_under(&self, e: Entity) -> Terrain {
+        self.map.get(self.pos(e)).expect("units stand on map hexes")
+    }
+
+    /// `HIT CHANCE: base 75; cover -25 if ...; clamped to 5..95.` Built from the constants.
+    fn hit_chance_rules() -> String {
+        format!(
+            "HIT CHANCE: base {BASE_HIT}; cover {COVER_SCRUB:+} if the target stands on scrub; \
+             flank {FLANK_BONUS:+} if another unit of the attacker's side stands next to the target; \
+             height {HEIGHT_BONUS:+} if the attacker stands on a ridge and the target does not, \
+             -{HEIGHT_BONUS} if the target stands on a ridge and the attacker does not; \
+             aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; clamped to {MIN_HIT}..{MAX_HIT}."
+        )
+    }
+
     pub fn snapshot(&self) -> serde_json::Value {
         let active = self.outcome.is_none().then(|| self.active_unit());
         let units = self
@@ -889,6 +991,7 @@ impl Game {
                     name: u.name.clone(),
                     faction: u.faction,
                     pos: self.pos(*e),
+                    terrain: self.terrain_under(*e),
                     hp: v.hp,
                     max_hp: s.max_hp,
                     ap: v.ap,
@@ -936,15 +1039,20 @@ impl Game {
             out += &format!("ROUND {} | active unit: {} [{}] | AP {}/{}\n", self.round, u.name, u.id, v.ap, self.stats(a).max_ap);
         }
         out += &format!(
-            "RULES: move = {} AP to an adjacent passable free hex; attack = {} AP, an adjacent enemy only, \
-             hit chance applies; card = {} AP, play with 'play <card> [target]'; a unit draws up to {HAND_SIZE} \
-             cards at the start of its turn; unused AP is lost at the end of a turn.\n",
+            "RULES: move = {} AP to an adjacent passable free hex; climb = {} AP onto an adjacent free ridge ({}); \
+             moving along or down a ridge is a normal move; attack = {} AP, an adjacent enemy only, \
+             hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
+             up to {HAND_SIZE} cards at the start of its turn; unused AP is lost at the end of a turn.\n",
             Action::MOVE_AP,
+            Action::CLIMB_AP,
+            Terrain::Ridge.glyph(),
             Action::ATTACK_AP,
             cards::CARD_AP
         );
+        out += &Self::hit_chance_rules();
+        out += "\n";
         let card_rules: Vec<String> = Card::ALL.into_iter().map(Card::rules_text).collect();
-        out += &format!("CARDS: {}\n", card_rules.join(" "));
+        out += &format!("CARDS: {} {DECK_CYCLE_TEXT}\n", card_rules.join(" "));
         out += "Goal: destroy all enemies. The squad loses when all its units are destroyed.\n";
         let order: Vec<String> = self
             .order
@@ -962,13 +1070,15 @@ impl Game {
             // Padded columns: Faction (Debug) and Hex (Display) ignore width flags, so format them first.
             let faction = format!("{:?}", u.faction);
             let pos = self.pos(*e).to_string();
+            // The map draws the unit over its hex, so the terrain under it is listed here.
             out += &format!(
-                "  [{}] {:<12} {:<5} map '{}' at {:<8}  HP {:>2}/{:<2}  AP {}/{}  speed {}  damage {}{}\n",
+                "  [{}] {:<12} {:<5} map '{}' at {:<8} on {:<5}  HP {:>2}/{:<2}  AP {}/{}  speed {}  damage {}{}\n",
                 u.id,
                 u.name,
                 faction,
                 self.glyph(*e),
                 pos,
+                self.terrain_under(*e).name(),
                 v.hp,
                 s.max_hp,
                 v.ap,
@@ -992,8 +1102,9 @@ impl Game {
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q)\n";
         out += &format!(
-            "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   # rock (blocked)   \
-             1-3 squad units (by id)   a-c enemies (a = id 4, b = id 5, c = id 6)\n"
+            "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
+             enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-c enemies (a = id 4, b = id 5, \
+             c = id 6); the UNITS list shows the terrain under each unit\n"
         );
         out += "Neighbors of (q, r): (q+1, r) (q-1, r) (q, r-1) (q+1, r-1) (q, r+1) (q-1, r+1)\n";
         let rad = self.map.radius;
@@ -1170,8 +1281,23 @@ mod tests {
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
-    /// Seed 7 map glyphs in `Hex` order, recorded before enemies were added.
-    const SEED_7_MAP: &str = ".#.#.#...\".\"....\"..#..\"\".##....\".\"#...#..#\".#.#.......................\"...\"..\"....#\"##...#..\"#.........\"....#\"..\"......\"\"..\"...";
+    /// Seed 7 map glyphs in `Hex` order, with ridges.
+    const SEED_7_MAP: &str = ".#.#.#...\".\"....\"..#..\"\".##.^.^\".\"#...#^^#\".#.#^...^.......^.......^..\"...\"..\"...^#\"##.^^#..\"#...^.....\"....#\"..\"......\"\"..\"^^.";
+    /// Seed 7 map glyphs in `Hex` order, recorded before enemies and ridges were added.
+    const SEED_7_MAP_BEFORE_RIDGES: &str = ".#.#.#...\".\"....\"..#..\"\".##....\".\"#...#..#\".#.#.......................\"...\"..\"....#\"##...#..\"#.........\"....#\"..\"......\"\"..\"...";
+
+    #[test]
+    fn ridges_replace_only_plain_hexes() {
+        assert!(SEED_7_MAP.contains('^'));
+        assert_eq!(SEED_7_MAP.replace('^', "."), SEED_7_MAP_BEFORE_RIDGES);
+        let g = Game::new(7);
+        let glyphs: String = g.map.iter().map(|(_, t)| t.glyph()).collect();
+        assert_eq!(glyphs, SEED_7_MAP);
+        // Squad start hexes stay plain.
+        for id in 1..=3 {
+            assert_eq!(g.terrain_under(g.test_entity(id)), Terrain::Plain);
+        }
+    }
 
     fn names_in_order(g: &Game) -> Vec<&str> {
         g.order.iter().map(|e| g.test_name(*e)).collect()
@@ -1363,7 +1489,7 @@ mod tests {
     fn hit_chance_base() {
         let g = ada_next_to_blightling_a();
         let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
-        assert_eq!(hit, HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0, aim: 0, brace: 0 });
+        assert_eq!(hit, HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0, height: 0, aim: 0, brace: 0 });
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
         assert_eq!(info.hit_chance, Some(75));
         assert!(info.description.contains("75% to hit (base 75)."), "{}", info.description);
@@ -1421,15 +1547,18 @@ mod tests {
         assert_eq!(clamp_hit(95), 95);
         assert_eq!(clamp_hit(96), 95);
         assert_eq!(clamp_hit(1000), 95);
-        assert_eq!(HitChance::new(BASE_HIT, -500, 0, 0, 0).chance, 5);
-        assert_eq!(HitChance::new(BASE_HIT, 0, 500, 0, 0).chance, 95);
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0).chance, 70);
+        assert_eq!(HitChance::new(BASE_HIT, -500, 0, 0, 0, 0).chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 500, 0, 0, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, 0).chance, 70);
         // Aim and brace add up with the rest, and the result is clamped as before.
-        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, AIM_BONUS, BRACE_MODIFIER);
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, AIM_BONUS, BRACE_MODIFIER);
         assert_eq!(all.chance, 70);
         assert_eq!(all.describe(), "70% to hit (base 75, cover -25, flank +20, aim +20, brace -20)");
-        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, AIM_BONUS, 0).chance, 95);
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, 0, BRACE_MODIFIER).describe(), "30% to hit (base 75, cover -25, brace -20)");
+        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, 0, AIM_BONUS, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, 0, 0, BRACE_MODIFIER).describe(), "30% to hit (base 75, cover -25, brace -20)");
+        // Height adds up and clamps like the rest.
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, -HEIGHT_BONUS, 0, BRACE_MODIFIER).chance, 15);
+        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, HEIGHT_BONUS, 0, 0).chance, 95);
     }
 
     #[test]
@@ -1650,9 +1779,21 @@ mod tests {
 
     #[test]
     fn replay_is_deterministic() {
-        // A fixed policy: attack when possible; on even steps play a card when possible;
-        // otherwise cycle through the legal actions.
-        let mut a = Game::new(99);
+        // Seed 99 with an extra ridge next to Ada, so the script climbs at least once.
+        let setup = || {
+            let mut g = Game::new(99);
+            let here = g.pos(g.test_entity(1));
+            let spot = here
+                .neighbors()
+                .into_iter()
+                .find(|h| g.map.is_passable(*h) && g.unit_at(*h).is_none())
+                .expect("a free neighbor of Ada");
+            g.test_set_terrain(spot, Terrain::Ridge);
+            g
+        };
+        // A fixed policy: attack when possible; then climb when possible; on even steps play a
+        // card when possible; otherwise cycle through the legal actions.
+        let mut a = setup();
         let mut script = Vec::new();
         for step in 0..300usize {
             if a.outcome().is_some() {
@@ -1661,19 +1802,22 @@ mod tests {
             let legal = a.legal_actions_raw();
             let find = |pred: fn(&Action) -> bool| legal.iter().find(|x| pred(x)).cloned();
             let action = find(|x| matches!(x, Action::Attack { .. }))
+                .or_else(|| find(|x| matches!(x, Action::Climb { .. })))
                 .or_else(|| if step % 2 == 0 { find(|x| matches!(x, Action::Play { .. })) } else { None })
                 .unwrap_or_else(|| legal[step % legal.len()].clone());
             a.act(&action).unwrap();
             script.push(action);
         }
         assert!(script.len() > 20);
-        // Cards are part of the replay.
+        // Cards and climbs are part of the replay.
         assert!(script.iter().any(|x| matches!(x, Action::Play { .. })), "{script:?}");
+        assert!(script.iter().any(|x| matches!(x, Action::Climb { .. })), "{script:?}");
+        assert!(a.events().iter().any(|e| e.text.contains(" climbs onto the ridge at ")));
         // Rolls are involved: both hits and misses happened.
         assert!(a.events().iter().any(|e| e.text.contains(", HIT for ")));
         assert!(a.events().iter().any(|e| e.text.contains(", MISS.")));
 
-        let mut b = Game::new(99);
+        let mut b = setup();
         for action in &script {
             b.act(action).unwrap();
         }
@@ -1684,14 +1828,28 @@ mod tests {
 
     #[test]
     fn parse_roundtrip() {
-        for s in ["move 1 -1", "attack 4", "end_turn", "play aim", "play brace", "play jab 4"] {
+        for s in ["move 1 -1", "climb 1 -1", "attack 4", "end_turn", "play aim", "play brace", "play jab 4"] {
             assert_eq!(Action::parse(s).unwrap().to_string(), s);
         }
         assert_eq!(Action::parse("move (1, -1)").unwrap(), Action::Move { to: Hex::new(1, -1) });
+        assert_eq!(Action::parse("climb 1 -1").unwrap(), Action::Climb { to: Hex::new(1, -1) });
+        assert_eq!(Action::parse("climb (1, -1)").unwrap(), Action::Climb { to: Hex::new(1, -1) });
+        assert_eq!(Action::Climb { to: ORIGIN }.ap_cost(), Action::CLIMB_AP);
+        assert_eq!(Action::CLIMB_AP, 2);
         assert_eq!(Action::parse("attack [4]").unwrap(), Action::Attack { target: 4 });
         assert!(Action::parse("attack a").is_err());
-        let err = Action::parse("fly 1 2").unwrap_err();
-        assert!(err.contains("move, attack, play, end_turn"), "{err}");
+        for s in ["fly 1 2", "fly 1 1"] {
+            let err = Action::parse(s).unwrap_err();
+            assert!(err.contains("move, climb, attack, play, end_turn"), "{err}");
+            assert!(err.contains("'climb 1 -1'"), "{err}");
+        }
+        // A climb needs two coordinates; the error gives an example.
+        for s in ["climb 1", "climb", "climb 1 2 3"] {
+            let err = Action::parse(s).unwrap_err();
+            assert!(err.contains("Use 'climb <q> <r>'") && err.contains("e.g. 'climb 1 -1'"), "{s}: {err}");
+        }
+        let err = Action::parse("climb x 1").unwrap_err();
+        assert!(err.starts_with("bad q value: x. Use 'climb <q> <r>'"), "{err}");
 
         assert_eq!(Action::parse("play aim").unwrap(), Action::Play { card: Card::Aim, target: None });
         assert_eq!(Action::parse("play brace").unwrap(), Action::Play { card: Card::Brace, target: None });
@@ -1710,6 +1868,10 @@ mod tests {
         let json = serde_json::to_value(&jab).unwrap();
         assert_eq!(json, serde_json::json!({ "kind": "play", "card": "jab", "target": 4 }));
         assert_eq!(serde_json::from_value::<Action>(json).unwrap(), jab);
+        let climb = Action::Climb { to: Hex::new(1, -1) };
+        let json = serde_json::to_value(&climb).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "climb", "to": { "q": 1, "r": -1 } }));
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), climb);
     }
 
     // ----- Cards -----
@@ -2187,5 +2349,292 @@ mod tests {
         }
         assert!(text.contains("[5] Blightling b Enemy"));
         assert!(text.contains("HP  8/8"));
+    }
+
+    // ----- High ground -----
+
+    /// The ridge next to Ada in `ada_next_to_ridge`.
+    const RIDGE: Hex = Hex::new(1, -1);
+
+    /// Game seed 1 with Ada [1] active at (0, 0) on plain with 3 AP, and a free ridge at (1, -1)
+    /// next to her.
+    fn ada_next_to_ridge() -> Game {
+        let mut g = Game::new(1);
+        assert_eq!(active_name(&g), "Ada");
+        assert_eq!(g.unit_at(RIDGE), None, "{RIDGE} must be free");
+        g.test_set_terrain(RIDGE, Terrain::Ridge);
+        g
+    }
+
+    fn action_texts(g: &Game) -> Vec<String> {
+        g.legal_actions_raw().iter().map(Action::to_string).collect()
+    }
+
+    #[test]
+    fn climb_onto_ridge() {
+        let mut g = ada_next_to_ridge();
+        let ada = g.test_entity(1);
+        // Along the ridge: (2, -2). Down from there: (1, -2).
+        let (along, down) = (Hex::new(2, -2), Hex::new(1, -2));
+        for h in [along, down] {
+            assert_eq!(g.unit_at(h), None, "{h} must be free");
+        }
+        g.test_set_terrain(along, Terrain::Ridge);
+        g.test_set_terrain(down, Terrain::Plain);
+
+        let msg = g.test_act("climb 1 -1");
+        assert_eq!(msg, "Ada climbs onto the ridge at (1, -1). AP left: 1.");
+        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Ada climbs onto the ridge at ")));
+        assert_eq!(g.test_event_texts().last(), Some(&msg.as_str()));
+        assert_eq!((g.pos(ada), g.vitals(ada).ap), (RIDGE, 1));
+        assert_eq!(g.terrain_under(ada), Terrain::Ridge);
+
+        // Along the ridge: a normal move for 1 AP.
+        assert!(g.legal_actions_raw().contains(&Action::Move { to: along }));
+        let msg = g.test_act("move 2 -2");
+        assert_eq!(msg, "Ada moves to (2, -2). AP left: 0.");
+        assert_eq!((g.pos(ada), g.vitals(ada).ap), (along, 0));
+
+        // Down to plain: a normal move for 1 AP.
+        g.test_set_ap(1, 1);
+        let msg = g.test_act("move 1 -2");
+        assert_eq!(msg, "Ada moves to (1, -2). AP left: 0.");
+        assert_eq!((g.pos(ada), g.vitals(ada).ap), (down, 0));
+        assert_eq!(g.terrain_under(ada), Terrain::Plain);
+    }
+
+    #[test]
+    fn move_onto_ridge_rejected() {
+        let mut g = ada_next_to_ridge();
+        assert!(!g.legal_actions_raw().contains(&Action::Move { to: RIDGE }));
+        let err = g.test_rejection("move 1 -1");
+        assert!(err.contains("climb onto it with 'climb"), "{err}");
+        assert_eq!(
+            err,
+            "'move 1 -1' is not a legal action now: (1, -1) is a ridge: climb onto it with 'climb 1 -1' (2 AP). \
+             Call the actions tool for the list."
+        );
+        // Other failed checks are listed too.
+        g.test_set_ap(1, 0);
+        let err = g.test_rejection("move 1 -1");
+        assert!(err.contains(": Ada has 0 AP, a move needs 1; (1, -1) is a ridge: climb onto it"), "{err}");
+        // Nothing changed.
+        assert_eq!(g.pos(g.test_entity(1)), ORIGIN);
+    }
+
+    #[test]
+    fn climb_rejections() {
+        let reject = |g: &mut Game, action: &str| -> String {
+            let err = g.test_rejection(action);
+            assert!(err.starts_with(&format!("'{action}' is not a legal action now: ")), "{err}");
+            assert!(err.ends_with(". Call the actions tool for the list."), "{err}");
+            err
+        };
+        let mut g = ada_next_to_ridge();
+
+        // Too little AP.
+        g.test_set_ap(1, 1);
+        let err = reject(&mut g, "climb 1 -1");
+        assert!(err.contains(": Ada has 1 AP, a climb needs 2."), "{err}");
+        assert!(err.contains("a climb needs 2"), "{err}");
+        // Too little AP and not adjacent: both reasons.
+        let far = Hex::new(3, -3);
+        assert_eq!(g.unit_at(far), None);
+        g.test_set_terrain(far, Terrain::Ridge);
+        let err = reject(&mut g, "climb 3 -3");
+        assert!(
+            err.contains(": Ada has 1 AP, a climb needs 2; (3, -3) is not adjacent to Ada at (0, 0) (distance 3)."),
+            "{err}"
+        );
+        assert!(err.contains("not adjacent"), "{err}");
+        g.test_set_ap(1, 3);
+
+        // Not a ridge: the name of the terrain and the right action.
+        let low = Hex::new(0, -1);
+        assert_eq!(g.unit_at(low), None);
+        g.test_set_terrain(low, Terrain::Plain);
+        assert_eq!(
+            reject(&mut g, "climb 0 -1"),
+            "'climb 0 -1' is not a legal action now: (0, -1) is not a ridge (plain): use 'move 0 -1'. \
+             Call the actions tool for the list."
+        );
+        g.test_set_terrain(low, Terrain::Scrub);
+        assert!(reject(&mut g, "climb 0 -1").contains("(0, -1) is not a ridge (scrub): use 'move 0 -1'"));
+        // Rock: only the rock reason.
+        g.test_set_terrain(low, Terrain::Rock);
+        let err = reject(&mut g, "climb 0 -1");
+        assert!(err.contains(": (0, -1) is rock."), "{err}");
+        assert!(!err.contains("not a ridge"), "{err}");
+        // A ridge with a unit on it: Brask stands at (1, 0).
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        let err = reject(&mut g, "climb 1 0");
+        assert!(err.contains(": (1, 0) is occupied by Brask."), "{err}");
+        assert!(err.contains("is occupied by"), "{err}");
+        // Off the map returns alone, even with other problems.
+        g.test_set_ap(1, 0);
+        assert_eq!(
+            reject(&mut g, "climb 9 9"),
+            "'climb 9 9' is not a legal action now: (9, 9) is off the map. Call the actions tool for the list."
+        );
+        g.test_set_ap(1, 3);
+
+        // Already on a ridge: walking along the ridge is a move.
+        g.test_set_terrain(ORIGIN, Terrain::Ridge);
+        let err = reject(&mut g, "climb 1 -1");
+        assert!(err.contains(": Ada already stands on a ridge: use 'move 1 -1'."), "{err}");
+        assert!(err.contains("already stands on a ridge"), "{err}");
+
+        // Nothing changed through the rejections.
+        assert_eq!(g.pos(g.test_entity(1)), ORIGIN);
+        assert_eq!(g.vitals(g.test_entity(1)).ap, 3);
+    }
+
+    #[test]
+    fn legal_actions_list_climb() {
+        let mut g = ada_next_to_ridge();
+        let texts = action_texts(&g);
+        assert!(texts.contains(&"climb 1 -1".to_string()), "{texts:?}");
+        assert!(!texts.contains(&"move 1 -1".to_string()), "{texts:?}");
+        // Order: moves, climbs, attacks, card plays, end_turn.
+        let rank = |a: &Action| match a {
+            Action::Move { .. } => 0,
+            Action::Climb { .. } => 1,
+            Action::Attack { .. } => 2,
+            Action::Play { .. } => 3,
+            Action::EndTurn => 4,
+        };
+        let ranks: Vec<u8> = g.legal_actions_raw().iter().map(rank).collect();
+        assert!(ranks.is_sorted(), "{texts:?}");
+        assert!(ranks.contains(&0), "{texts:?}");
+        let info = g.legal_actions().into_iter().find(|i| i.action == "climb 1 -1").expect("climb 1 -1 is listed");
+        assert_eq!((info.ap_cost, info.hit_chance), (2, None));
+        assert_eq!(
+            info.description,
+            "Climb onto the ridge at (1, -1): high ground, +15 to hit units below, -15 for units below to hit this \
+             unit. Arguments are absolute target coordinates."
+        );
+
+        // A ridge with a unit on it is no climb.
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        assert!(!action_texts(&g).contains(&"climb 1 0".to_string()));
+
+        // 1 AP: no climb, and the ridge is no move either.
+        g.test_set_ap(1, 1);
+        let texts = action_texts(&g);
+        assert!(!texts.iter().any(|t| t.starts_with("climb")), "{texts:?}");
+        assert!(!texts.contains(&"move 1 -1".to_string()), "{texts:?}");
+
+        // On a ridge: the adjacent ridge is a move, and there is no climb.
+        g.test_set_ap(1, 3);
+        g.test_set_terrain(ORIGIN, Terrain::Ridge);
+        let texts = action_texts(&g);
+        assert!(texts.contains(&"move 1 -1".to_string()), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("climb")), "{texts:?}");
+    }
+
+    #[test]
+    fn hit_chance_height() {
+        // Ada on a ridge, Blightling a below her on plain.
+        let mut g = ada_next_to_blightling_a();
+        let (ada, a) = (g.test_entity(1), g.test_entity(4));
+        g.test_set_terrain(ORIGIN, Terrain::Ridge);
+        let hit = g.hit_chance(ada, a);
+        assert_eq!((hit.height, hit.chance), (15, 90));
+        assert_eq!(hit.height, HEIGHT_BONUS);
+        assert!(hit.describe().contains("height +15"), "{}", hit.describe());
+        let desc = attack_4_description(&g);
+        assert!(desc.contains("90% to hit (base 75, height +15)."), "{desc}");
+        // Jabs use the same hit chance.
+        g.test_set_hand(1, &[Card::Jab]);
+        assert!(jab_4_info(&g).description.contains("90% to hit (base 75, height +15)."));
+
+        // Reversed: Blightling a below attacks Ada on the ridge.
+        let up = g.hit_chance(a, ada);
+        assert_eq!((up.height, up.chance), (-15, 60));
+        assert_eq!(up.describe(), "60% to hit (base 75, height -15)");
+
+        // Both on ridges: no height modifier.
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Ridge);
+        assert_eq!(g.hit_chance(ada, a).height, 0);
+        assert_eq!(g.hit_chance(a, ada).height, 0);
+        assert_eq!(g.hit_chance(ada, a).describe(), "75% to hit (base 75)");
+
+        // Order of all parts: base, cover, flank, height, aim, brace.
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, AIM_BONUS, 0);
+        assert_eq!(all.describe(), "95% to hit (base 75, cover -25, flank +20, height +15, aim +20)");
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, AIM_BONUS, BRACE_MODIFIER);
+        assert_eq!(all.describe(), "85% to hit (base 75, cover -25, flank +20, height +15, aim +20, brace -20)");
+
+        // The same order in a game: Ada aimed on a ridge; a on scrub below, flanked by Cog.
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_terrain(ORIGIN, Terrain::Ridge);
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Scrub);
+        g.test_place(3, Hex::new(-1, 1));
+        g.test_set_hand(1, &[Card::Aim]);
+        g.test_act("play aim");
+        let desc = attack_4_description(&g);
+        assert!(desc.contains("95% to hit (base 75, cover -25, flank +20, height +15, aim +20)."), "{desc}");
+    }
+
+    #[test]
+    fn render_shows_rules() {
+        let mut g = Game::new(1);
+        // Ada on scrub, Brask on a ridge, Cog on plain.
+        g.test_set_terrain(ORIGIN, Terrain::Scrub);
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        let text = g.render_text();
+        let lines: Vec<&str> = text.lines().collect();
+
+        let rules = lines.iter().position(|l| l.starts_with("RULES: ")).expect("a RULES line");
+        assert!(
+            lines[rules].contains(
+                "climb = 2 AP onto an adjacent free ridge (^); moving along or down a ridge is a normal move"
+            ),
+            "{}",
+            lines[rules]
+        );
+        // HIT CHANCE right after RULES, then CARDS.
+        assert_eq!(
+            lines[rules + 1],
+            "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +20 if another unit of the \
+             attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
+             does not, -15 if the target stands on a ridge and the attacker does not; aim +20; brace -20; clamped to \
+             5..95."
+        );
+        assert!(lines[rules + 1].contains("flank +20 if another unit") && lines[rules + 1].contains("height +15"));
+        let cards_line = lines[rules + 2];
+        assert!(cards_line.starts_with("CARDS: "), "{cards_line}");
+        assert!(cards_line.contains("discard pile is shuffled into a new draw pile"), "{cards_line}");
+        assert!(
+            cards_line.ends_with(
+                "Unplayed cards stay in the hand. A played card goes to the discard pile. When the draw pile is \
+                 empty, the discard pile is shuffled into a new draw pile."
+            ),
+            "{cards_line}"
+        );
+        let legend = lines.iter().find(|l| l.starts_with("Legend: ")).expect("a legend");
+        assert!(legend.contains("^ ridge (high ground, enter with climb)"), "{legend}");
+
+        // Every UNITS line shows the terrain under the unit.
+        let unit_lines: Vec<&str> = lines.iter().copied().filter(|l| l.starts_with("  [")).collect();
+        assert_eq!(unit_lines.len(), g.units.len());
+        for (line, e) in unit_lines.iter().zip(&g.units) {
+            // Hex (Display) ignores width flags, so format it first.
+            let pos = g.pos(*e).to_string();
+            let expected = format!("at {pos:<8} on {:<5}  HP", g.terrain_under(*e).name());
+            assert!(line.contains(&expected), "{line} lacks {expected}");
+        }
+        assert!(unit_lines[0].contains("at (0, 0)   on scrub  HP"), "{}", unit_lines[0]);
+        assert!(unit_lines[1].contains("at (1, 0)   on ridge  HP"), "{}", unit_lines[1]);
+        assert!(unit_lines[2].contains("at (0, 1)   on plain  HP"), "{}", unit_lines[2]);
+
+        // JSON: a terrain field for each unit.
+        let snap = g.snapshot();
+        let units = snap["units"].as_array().unwrap();
+        assert_eq!(units.len(), 6);
+        for (u, e) in units.iter().zip(&g.units) {
+            assert_eq!(u["terrain"], g.terrain_under(*e).name(), "{u}");
+        }
+        assert_eq!((units[0]["terrain"].as_str(), units[1]["terrain"].as_str()), (Some("scrub"), Some("ridge")));
     }
 }

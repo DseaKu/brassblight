@@ -6,3 +6,9 @@ id = "blightling"
 description = "Blightling: a small alien enemy creature, alien biology fused with scraps of brass. Basic MVP 1 enemy (text-mode glyphs a, b, c). One sprite for all Blightlings."
 size = "16x16"
 status = "needs-sprite"
+
+[[asset]]
+id = "ridge"
+description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
+size = "16x16"
+status = "needs-sprite"

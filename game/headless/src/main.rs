@@ -28,6 +28,9 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 /// Number of events that `observe` shows before the state.
 const RECENT_EVENTS: usize = 15;
 
+/// The MCP `instructions` string for player agents.
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
+
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
 fn legal_actions_text(game: &Game) -> Option<String> {
@@ -76,7 +79,7 @@ impl Session {
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(DEFAULT_PROTOCOL),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "brassblight", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action."
+                "instructions": INSTRUCTIONS
             }),
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools() }),
@@ -184,20 +187,20 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, card rules, turn order, all squad units and enemies (HP, AP), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), and the hex map as text, plus the same state as JSON.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, hit chance rules, card rules, turn order, all squad units and enemies (HP, AP, the terrain each one stands on), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), and the hex map as text, plus the same state as JSON.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, attacks on adjacent enemies (with hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' with hit chance), end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), attacks on adjacent enemies (with hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' with hit chance), end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'attack <unit id>', 'play aim', 'play brace', 'play jab <unit id>' or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'attack <unit id>', 'play aim', 'play brace', 'play jab <unit id>' or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -393,6 +396,48 @@ mod tests {
         assert!(is_error);
         assert!(text.starts_with("Missing argument 'action'."));
         assert!(text.contains("LEGAL ACTIONS for Ada [1]"), "{text}");
+    }
+
+    /// The description of the MCP tool `name`.
+    fn tool_description(name: &str) -> String {
+        let tools = tools();
+        let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == name).expect("tool");
+        tool["description"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn tools_mention_climb() {
+        // The four tool names stay as they are.
+        let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["observe", "actions", "act", "log"]);
+
+        let act_desc = tool_description("act");
+        assert!(act_desc.contains("climb"), "{act_desc}");
+        assert!(act_desc.contains("'climb 1 -1'"), "{act_desc}");
+        assert!(tool_description("actions").contains("'climb 1 -1'"));
+        let arg = tools()[2]["inputSchema"]["properties"]["action"]["description"].as_str().unwrap().to_string();
+        assert!(arg.contains("'climb <q> <r>'"), "{arg}");
+
+        let mut s = session(1);
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("'climb 1 -1'"), "{instructions}");
+    }
+
+    #[test]
+    fn observe_shows_height_rules() {
+        let mut s = session(1);
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(text.contains("\nHIT CHANCE: base 75; "), "{text}");
+        assert!(text.contains("^ ridge (high ground, enter with climb)"), "{text}");
+        assert!(text.contains("at (0, 0)   on plain  HP"), "{text}");
+        assert!(text.contains("\"terrain\":\"plain\""), "{text}");
+
+        // A climb without both coordinates gives an example and the legal actions.
+        let (text, is_error) = act(&mut s, "climb 1");
+        assert!(is_error);
+        assert!(text.starts_with("ERROR: 'climb 1' needs two coordinates. Use 'climb <q> <r>'"), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
     }
 
     #[test]

@@ -7,8 +7,12 @@
 //! 1. Next to a squad unit and AP >= 2: attack the adjacent squad unit with the lowest HP
 //!    (tie: lowest id). The hit chance (cover, flank, brace) does not change the choice.
 //! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
-//!    hexes, toward the nearest hex next to any squad unit.
+//!    hexes (ridges included), toward the nearest hex next to any squad unit. A step from low
+//!    ground onto a ridge is a climb: with AP >= 2 the enemy climbs, with less AP it ends the turn
+//!    (the climb waits for its next turn). Steps along or down a ridge are normal moves.
 //! 3. Otherwise (no AP left, or no step possible): end the turn.
+//!
+//! Enemies do not seek high ground on purpose; they climb only when a ridge lies on their path.
 
 use crate::game::{Action, Game};
 use crate::hex::Hex;
@@ -38,7 +42,12 @@ pub(crate) fn choose_action(game: &Game) -> Action {
         let occupied: BTreeSet<Hex> = game.living().iter().map(|e| game.pos(*e)).collect();
         let foe_hexes: Vec<Hex> = foes.iter().map(|e| game.pos(*e)).collect();
         if let Some(step) = first_step_toward(game.map(), here, &occupied, &foe_hexes) {
-            return Action::Move { to: step };
+            let climb = game.map().is_high(step) && !game.map().is_high(here);
+            return match (climb, ap >= Action::CLIMB_AP) {
+                (false, _) => Action::Move { to: step },
+                (true, true) => Action::Climb { to: step },
+                (true, false) => Action::EndTurn,
+            };
         }
     }
 
@@ -72,7 +81,7 @@ pub(crate) fn first_step_toward(map: &HexMap, start: Hex, occupied: &BTreeSet<He
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Faction;
+    use crate::game::{Faction, HEIGHT_BONUS};
     use crate::map::Terrain;
     use crate::rng::Rng;
 
@@ -174,6 +183,105 @@ mod tests {
         // No damage; the attack still cost 2 AP, so 1 AP is left and lost.
         assert_eq!(g.vitals(g.test_entity(2)).hp, 4);
         assert!(texts.contains(&"Blightling b ends the turn (1 AP unused, lost)."));
+    }
+
+    #[test]
+    fn enemy_attack_shows_height() {
+        // Blightling b on plain next to Ada and Brask; Brask has the lowest HP and stands on a ridge.
+        let spot = Hex::new(1, -1);
+        let mut g = Game::new(1);
+        g.test_place(5, spot);
+        g.test_set_hp(2, 4);
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        let hit = g.hit_chance(g.test_entity(5), g.test_entity(2));
+        assert_eq!(hit.height, -HEIGHT_BONUS);
+        g.test_force_rolls(&[99]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+
+        let texts = g.test_event_texts();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Brask [2]: ")).expect("b attacks Brask");
+        assert!(attack.contains("height -15"), "{attack}");
+        assert!(attack.contains("MISS"), "{attack}");
+        assert_eq!(*attack, format!("Blightling b attacks Brask [2]: {}, roll 99, MISS. AP left: 1.", hit.describe()));
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 4);
+        // b stays below the ridge: it does not seek high ground.
+        assert_eq!(g.pos(g.test_entity(5)), spot);
+    }
+
+    /// Game seed 1 on a plain map with only Blightling b [5] left of the enemies, placed at `at`.
+    /// Turn order: Ada, Cog, Blightling b, Brask.
+    fn only_blightling_b_at(at: Hex) -> Game {
+        let mut g = Game::new(1);
+        g.test_damage(4, 99);
+        g.test_damage(6, 99);
+        g.test_clear_map();
+        g.test_place(5, at);
+        g
+    }
+
+    #[test]
+    fn enemy_ai_climbs() {
+        // Blightling b surrounded by ridges: every way to the squad starts with a climb.
+        let start = Hex::new(-3, 0);
+        let mut g = only_blightling_b_at(start);
+        for n in start.neighbors() {
+            g.test_set_terrain(n, Terrain::Ridge);
+        }
+        let first = g.events().len();
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        let i = texts
+            .iter()
+            .position(|t| t.starts_with("Blightling b climbs onto the ridge at "))
+            .unwrap_or_else(|| panic!("no climb: {texts:?}"));
+        assert!(texts[i].ends_with(". AP left: 1."), "{}", texts[i]);
+        // The last AP: one normal step (along or down the ridge), then the turn ends.
+        assert!(texts[i + 1].starts_with("Blightling b moves to "), "{texts:?}");
+        assert_eq!(texts[i + 2], "Blightling b ends the turn (all AP used).");
+        let b = g.test_entity(5);
+        assert_eq!(g.vitals(b).ap, 0);
+        assert_eq!(g.pos(b).distance(start), 2);
+        assert_eq!(nearest_squad_distance(&g, b), 1);
+    }
+
+    #[test]
+    fn enemy_ai_waits_below_ridge_with_1_ap() {
+        // A ring of ridges 3 hexes around Blightling b: after two steps on plain, 1 AP is left,
+        // which is not enough to climb.
+        let start = Hex::new(-5, 0);
+        let mut g = only_blightling_b_at(start);
+        let ring: Vec<Hex> = g.map().iter().map(|(h, _)| h).filter(|h| h.distance(start) == 3).collect();
+        for h in &ring {
+            g.test_set_terrain(*h, Terrain::Ridge);
+        }
+        let first = g.events().len();
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        let b_texts: Vec<&str> = texts.iter().copied().filter(|t| t.starts_with("Blightling b ")).collect();
+        assert_eq!(b_texts.len(), 3, "{texts:?}");
+        assert!(b_texts[0].starts_with("Blightling b moves to ") && b_texts[0].ends_with("AP left: 2."));
+        assert!(b_texts[1].starts_with("Blightling b moves to ") && b_texts[1].ends_with("AP left: 1."));
+        assert_eq!(b_texts[2], "Blightling b ends the turn (1 AP unused, lost).");
+        let b = g.test_entity(5);
+        assert_eq!(g.pos(b).distance(start), 2);
+
+        // Its next turn starts with 3 AP: now it climbs.
+        g.act(&Action::EndTurn).unwrap(); // Brask; round 2 starts with Ada.
+        assert_eq!(g.round(), 2);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let climb = g
+            .events()
+            .iter()
+            .find(|e| e.round == 2 && e.text.starts_with("Blightling b climbs onto the ridge at "))
+            .unwrap_or_else(|| panic!("no climb in round 2: {:?}", g.test_event_texts()));
+        assert!(climb.text.ends_with(". AP left: 1."), "{}", climb.text);
+        // Climb (2 AP) plus one step (1 AP): the 4-step way to a hex next to Ada is done.
+        assert_eq!(nearest_squad_distance(&g, b), 1);
+        assert_eq!(g.vitals(b).ap, 0);
     }
 
     #[test]

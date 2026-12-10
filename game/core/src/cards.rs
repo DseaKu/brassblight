@@ -24,6 +24,9 @@ pub const JAB_DAMAGE: u32 = 1;
 pub const HAND_SIZE: usize = 2;
 /// AP cost of every card.
 pub const CARD_AP: u32 = 1;
+/// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
+pub const DECK_CYCLE_TEXT: &str = "Unplayed cards stay in the hand. A played card goes to the discard pile. \
+     When the draw pile is empty, the discard pile is shuffled into a new draw pile.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +209,9 @@ mod tests {
         assert!(Card::Aim.rules_text().contains("+20 to hit"));
         assert!(Card::Brace.rules_text().contains("-20 to hit"));
         assert!(Card::Jab.rules_text().contains("1 damage"));
+        assert!(!DECK_CYCLE_TEXT.contains('\n'));
+        assert!(!DECK_CYCLE_TEXT.contains("  "), "{DECK_CYCLE_TEXT}");
+        assert!(DECK_CYCLE_TEXT.ends_with("the discard pile is shuffled into a new draw pile."));
     }
 
     #[test]

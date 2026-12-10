@@ -1,110 +1,102 @@
-# Next step: High ground (ridge terrain, `climb` action and height modifier), plus the missing rules text
+# Next step: Distance — a ranged basic attack for Ada (range stat and distance modifier)
 
 ## Why
-- **No engine bugs this cycle.** I checked every report claim that had evidence against the four session logs. All of them follow the rules:
-  - p4 says Brask's round-2 attack showed `flank +20` with only b adjacent. In fact, p4 log line 20 reads `Brask attacks Blightling b [5]: 75% to hit (base 75)`, with no flank. The `flank +20` lines are enemy attacks on Brask, and both b and c stood next to Brask (lines 22 and 29). That is correct.
-  - p3 says Brask "could not attack" without a damage card. The basic attack needs no card, and Brask attacked in p3 line 33. In round 4 (line 41), Brask was 3 hexes from c and ended the turn without moving, so the player made a mistake.
-  - p3 says c (speed 2) acted before Brask (speed 3). In p3 line 41, Brask's turn comes before c's.
-  - p1 lost 3 AP with Brask because the agent sent two `end_turn` calls in one batch (p1 lines 26–27). The event says `3 AP unused, lost`, so this was player error.
-  - Brace expires at the start of the unit's own turn (p3 lines 29 → 37), which is what the rules text says.
-  - No session reached a reshuffle: there is no `shuffles` event in any log. Ada's draw pile reached 0 in p3 round 5.
-- **Cards fixed the wasted AP.** Last cycle, 31 of 40 `end_turn`s lost AP. This cycle, 10 of 48 did (p1 5/11, p2 0/11, p3 2/13, p4 3/13). There were 36 card plays out of 161 actions. No session hit the call limit (3 of 4 did last cycle). p1 and p2 won in round 4. p3 lost Cog, and p4 had Brask at 2/10 when the session stopped in round 5.
-- **Real gaps in rule information (design §6: agents must see everything a human can see):**
-  - The flank rule appears nowhere. The `RULES:` line says only "hit chance applies", and the legend explains only cover. p2 and p4 both say they could not plan around `flank +20`.
-  - The deck cycle is not stated. The `CARDS:` texts never say that unplayed cards stay in the hand, that played cards go to the discard pile, or that the discard pile is reshuffled. p1, p2 and p4 all asked about this.
-  - The text map draws a unit's glyph over its tile, and the UNITS lines do not show terrain. So the text view cannot show whether a unit stands on scrub, which gives cover. Height will need the same fix.
-- **MVP 1 is not complete.** Design §3.3 lists these basic actions: move, mine, climb, flank and basic attack. It lists these hit-chance factors: cover, distance, height and flanking. Still missing are **climb**, **height**, **distance**, **mine** and the **flank action**.
-  - Climb and height belong together: one terrain feature delivers both.
-  - It also answers the "checklist" complaint in the reports (p1: "monsters never forced a decision about position"; p2: "the same turn repeated") without tuning stats.
-  - Distance needs ranged attacks, which is a bigger step. Mine and the flank action come later.
-- **Balance is context only.** Flank +20 appears in most hit lines in all four logs, and aim plus flank often reaches the 95% cap. Do not tune in this step.
+- **I found no engine bugs this cycle.** I checked every report claim that had evidence against the four session logs. All of them follow the rules:
+  - p1 and p4 report a MISS at 95% (p1 line 14 and p4 line 23, both `roll 95, MISS`). The roll is in 0..=99, and a hit needs `roll < chance` (`game.rs:37`, `game.rs:929`). So 95 misses at 95%, which is correct.
+  - p1 says the action list does not show damage. `strike_description` (`game.rs:790`) already prints `HP x/y, 3 damage` for each attack and jab, so the claim is wrong.
+  - p2 says Brask has "no attack card". The basic attack needs no card, and Brask attacked in p2 lines 21 and 31. The player was confused, as in cycle 4.
+  - p3 says Blightling a "did not act" in round 1. Blightling a has speed 6, so it acted first, before Ada (p3 line 1).
+  - Height works. In p2, Blightling a climbed (line 14) and then hit Ada with `height +15` (lines 23 and 33). Ada's attacks on it showed `height -15` (lines 16, 25 and 34).
+  - Enemies lose 1 AP after almost every attack ("1 AP unused, lost" in all four logs). This follows the AI rules, because enemies have no 1-AP action. It is a balance and AI question, not a bug.
+- **High ground exists, but squad players don't use it.**
+  - No session has a `climb` action (metrics `action_kinds`). In the logs, the only climb was by an enemy (p2 line 14).
+  - p3 and p4 say they never reached a ridge or tested height.
+  - The cause: every squad attack is adjacent. A ridge helps only when an enemy walks up next to it, so climbing 2 AP onto one is rarely worth it.
+- **The three squad units play the same.** All three have range 1 and the same HP, AP and damage. Only speed and deck differ.
+  - p1: "the repeated jab and attack cycle".
+  - p3: "repeated flank kills felt rote".
+  - p4: "the dull moments were the long walks".
+  - Ada's deck already has three Aim cards (`cards.rs:40`), so a long-range shooter fits her.
+- **MVP 1 is not complete.** Design §3.3 lists four hit-chance factors: cover, distance, height and flanking.
+  - Distance is the only factor still missing. `hit_chance` says "Distance does not apply yet" (`game.rs:572`).
+  - A range stat plus a distance modifier adds this factor and gives high ground a real use: shooting from a ridge.
+  - The basic actions `mine` and `flank` stay for later steps.
+- **Balance is context only.** p3 won in round 4 without a squad loss, and p1, p2 and p4 call the enemies weak. Do not tune in this step.
 
 ## Tasks
-1. **Ridge terrain** (`game/core/src/map.rs`):
-   - Add `Terrain::Ridge` with glyph `^`, serde `"ridge"` and `passable() == true`. Add `Terrain::is_high()`, which is true only for `Ridge`.
-   - `HexMap::generate` keeps exactly one `rng.below(100)` roll per hex. Thresholds: `< 12` rock, `< 30` scrub, `< 38` ridge, otherwise plain. The rng sequence stays the same, so ridges only replace former plain hexes.
-   - Ridges are passable, so the enemy spawns (`pick_enemy_hexes`) and the deck shuffles for a seed stay the same.
-   - Squad start hexes are still set to `Plain`.
-2. **Climb action** (`game/core/src/game.rs`):
-   - Add `Action::Climb { to: Hex }` and `Action::CLIMB_AP = 2`. The text form is `climb <q> <r>`. Add `climb` to the valid verbs in the `unknown action` message, and give `climb 1` a parse error with an example.
-   - Climb is legal when all of these hold:
-     - The active unit stands on a non-ridge hex.
-     - `to` is an adjacent, unoccupied ridge.
-     - AP >= 2.
-   - A `move` onto a ridge is legal only when the unit already stands on a ridge (walking along the ridge). Moving down from a ridge is a normal `move`.
-   - Event: `Ada climbs onto the ridge at (1, -1). AP left: 1.`
-   - `legal_actions_raw` order: moves, climbs, attacks, card plays, `end_turn`.
-   - `ActionInfo` description: `Climb onto the ridge at (q, r): high ground, +15 to hit units below, -15 for units below to hit this unit. Arguments are absolute target coordinates.`
-   - `illegal_reason` lists all failed checks, joined with `; `. Off the map still returns alone. The checks:
-     - Climb with too little AP: `Ada has 1 AP, a climb needs 2`
-     - Climb to a hex that is not adjacent: same text as for moves.
-     - Climb onto rock: `(q, r) is rock`
-     - Climb onto a non-ridge hex: `(q, r) is not a ridge (plain): use 'move q r'`
-     - Climb onto an occupied hex: `(q, r) is occupied by <name>`
-     - Climb while already on a ridge: `Ada already stands on a ridge: use 'move q r'`
-     - Move from low ground onto a ridge: `(q, r) is a ridge: climb onto it with 'climb q r' (2 AP)`
-3. **Height modifier** (`hit_chance`, `HitChance`):
-   - Add the constant `HEIGHT_BONUS = 15` and the field `height` to `HitChance`:
-     - `+15` when the attacker stands on a ridge and the target does not.
-     - `-15` when the target stands on a ridge and the attacker does not.
-     - `0` otherwise.
-   - `HitChance::new` gets `height`. `describe()` order: base, cover, flank, height, aim, brace. Clamping is unchanged.
-   - The same function serves squad attacks, jabs and enemy attacks.
-4. **Enemy AI** (`ai.rs`):
-   - The BFS path is unchanged; ridges are passable.
-   - When the next step enters a ridge from low ground:
-     - With AP >= 2, return `Action::Climb { to: step }`.
-     - Otherwise, return `EndTurn`.
-   - Targeting is unchanged. Update the doc comment.
-5. **Rules text** (`render_text`, `cards.rs`):
-   - Change the `RULES:` line to add `climb = 2 AP onto an adjacent free ridge (^); moving along or down a ridge is a normal move`.
-   - Add a `HIT CHANCE:` line: `base 75; cover -25 if the target stands on scrub; flank +20 if another unit of the attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target does not, -15 if the target stands on a ridge and the attacker does not; aim +20; brace -20; clamped to 5..95.` Build it from the constants.
-   - End the `CARDS:` line with `Unplayed cards stay in the hand. A played card goes to the discard pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile.`
-   - Map legend: add `^ ridge (high ground, enter with climb)`.
-6. **Terrain under units:**
-   - Each UNITS line shows the terrain after the position, for example `at (0, 0)   on plain`.
-   - JSON `UnitView` gets `terrain`.
+1. **Range stat** (`game.rs`):
+   - Add `range: u32` to `Stats`, with doc comment: "the farthest hex distance of the basic attack".
+   - Values: Ada 4, Brask 1, Cog 1, all Blightlings 1.
+   - Add the constant `Game::ADA_RANGE = 4`, or keep the value in the squad table next to speed.
+   - Spawn order, rng use, map and decks stay unchanged.
+2. **Attack at range:**
+   - `attack <id>` is legal when the target is a living enemy at distance `1..=range` of the attacker and AP >= 2.
+   - Replace `adjacent_foes` for attacks with `foes_in_range(e, range)`, sorted by id.
+   - **Jab stays adjacent only.** Jab keeps using distance 1.
+   - `target_problem` takes the maximum distance:
+     - For max 1, keep the current text: `Blightling c [6] is not adjacent (distance 2)`.
+     - For max > 1, use the new text: `Blightling c [6] is out of range (distance 5, Ada's range 4)`.
+   - Terrain and units do **not** block attacks: there is no line of sight.
+3. **Distance modifier** (`hit_chance`, `HitChance`):
+   - Add the constant `DISTANCE_PENALTY = -10` and the field `distance: i32` on `HitChance`. The value is `DISTANCE_PENALTY * (d - 1)` for hex distance `d` (0 when adjacent).
+   - Add `distance` to `HitChance::new`, then update every caller and the existing tests.
+   - New `describe()` order: base, cover, flank, height, distance, aim, brace. It still lists only non-zero values, and clamping is unchanged.
+   - Flank, cover, height, aim and brace work as before at any distance. For example, flank still means another unit of the attacker's side stands next to the *target*.
+   - Update the `hit_chance` doc comment.
+4. **Action list:**
+   - The attack `ActionInfo` description includes the distance. Example: `Attack Blightling a [4] at (-1, 3), distance 3, HP 8/8, 3 damage, 55% to hit (base 75, distance -20).`
+   - The jab description gets the same `distance 1` part, for consistency.
+   - `hit_chance` stays filled.
+5. **Enemy AI** (`ai.rs`):
+   - Rule 1 uses `distance <= range` instead of `== 1`. With range 1, the behaviour is identical.
+   - Pathing and target choice are unchanged. Update the module doc comment.
+6. **Rules text** (`render_text`):
+   - In `RULES:`, replace `an adjacent enemy only` with: `an enemy within the attacker's range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; jab is adjacent only`.
+   - In `HIT CHANCE:`, add `distance -10 per hex beyond the first` after the height clause. Build it from the constant.
+   - Each UNITS line shows `range N` after `damage N`.
+   - JSON `UnitView` gets `range`.
 7. **Headless** (`game/headless/src/main.rs`):
-   - Add `climb 1 -1` examples to the MCP `instructions` string and the `act` and `actions` tool descriptions. Do not rename any tool.
+   - The `actions` and `act` tool descriptions and the MCP `instructions` say that attacks reach enemies within the unit's range (Ada 4, others 1) and that jab is adjacent only.
+   - Do not rename any tool.
 
 ## Acceptance criteria
 - `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **Map:**
-  - `SEED_7_MAP` is updated. A new test checks that the new seed-7 map string, with every `^` replaced by `.`, equals the old string, which is kept as `SEED_7_MAP_BEFORE_RIDGES`.
-  - `three_enemies_spawn_deterministically`, `deck_shuffle_deterministic` and `defeat_when_all_squad_dead` (all seeds) pass without changes to their expected values.
+- `SEED_7_MAP`, `three_enemies_spawn_deterministically`, `deck_shuffle_deterministic` and `defeat_when_all_squad_dead` pass without changes to their expected values.
+- Existing tests that use `HitChance::new`, the RULES text or attack descriptions may change only in the parts this step changes.
 - **New core tests:**
-  - `ridge_terrain`: the glyph is `^`, the tile is passable, `is_high()` is true, and the serialized terrain is `"ridge"`. At least one of seeds 1–5 generates a ridge.
-  - `climb_onto_ridge`:
-    - After `climb` from plain, the unit is on the ridge, AP has dropped by 2, and the event `… climbs onto the ridge at …` exists.
-    - From the ridge, `move` to an adjacent ridge costs 1 AP, and `move` down to plain costs 1 AP.
-  - `move_onto_ridge_rejected`: a `move` from plain onto a ridge is rejected with `climb onto it with 'climb`.
-  - `climb_rejections`, as substrings: `a climb needs 2`, `not a ridge`, `already stands on a ridge`, `is occupied by`, `not adjacent`, `is rock`. One climb with 1 AP onto a non-adjacent hex must list both reasons.
-  - `legal_actions_list_climb`:
-    - With 3 AP next to a free ridge, the list contains `climb q r` and no `move q r` for that hex.
-    - With 1 AP, there is no climb.
-    - On a ridge, an adjacent ridge appears as `move`.
-  - `hit_chance_height`:
-    - Attacker on a ridge, target on plain: `height == 15`, and `describe()` contains `height +15`.
-    - Reversed: `-15`.
-    - Both on ridges: `0`.
-    - The order is checked with `(base 75, cover -25, flank +20, height +15, aim +20)`.
-  - `enemy_attack_shows_height`: an enemy on plain attacks a squad unit on a ridge with forced roll 99. The event contains `height -15` and `MISS`.
-  - `enemy_ai_climbs`: on a cleared map, an enemy is surrounded only by ridge hexes on the way to the squad. On its turn it climbs, and the event `Blightling … climbs onto the ridge` exists. No `debug_assert` fires.
-  - `parse_roundtrip` covers `climb 1 -1`. `climb 1` and `fly 1 1` give errors, and the `fly 1 1` error lists `climb`.
-  - `render_shows_rules`:
-    - `render_text` contains `HIT CHANCE:` with `flank +20 if another unit` and `height +15`.
-    - The `CARDS:` line contains `discard pile is shuffled into a new draw pile`.
-    - The legend contains `^ ridge`.
-    - Every UNITS line shows `on <terrain>`.
-    - The snapshot has a `terrain` field for each unit.
-  - `replay_is_deterministic` still passes. Its script contains at least one `Action::Climb`; place a ridge next to a squad unit with a test helper if needed.
-- **Headless:** existing tests pass, and a test checks that the `act` tool description contains `climb`.
+  - `hit_chance_distance`:
+    - Distances 1, 2, 3 and 4 give `distance` 0, -10, -20 and -30.
+    - `HitChance::new` with cover -25, flank +20, height +15, distance -20 and aim +20 describes as `(base 75, cover -25, flank +20, height +15, distance -20, aim +20)`.
+    - Clamping still holds: a raw value below 5 gives 5.
+  - `ada_ranged_attack`, on a cleared map:
+    - With Blightling b at distance 3 from Ada, `attack 5` is in `legal_actions_raw`.
+    - Its `ActionInfo` contains `distance 3` and `distance -20`.
+    - With forced roll 0, the attack HITs for 3 damage, and the event contains `distance -20`.
+    - At distance 4 the attack is legal with `distance -30`.
+    - At distance 5 it is rejected with `out of range (distance 5, Ada's range 4)`.
+  - `melee_range_one`: Cog with an enemy at distance 2 has no `attack` in the list. `attack <id>` is rejected with `is not adjacent (distance 2)`.
+  - `jab_stays_adjacent`: Ada holds a jab, and an enemy is at distance 2. The list contains `attack <id>` but no `play jab <id>`, and `play jab <id>` is rejected with `not adjacent`.
+  - `ranged_from_ridge`:
+    - Ada on a ridge shooting a target on plain at distance 3 gets `height +15` and `distance -20`.
+    - A second friendly unit next to the target adds `flank +20`.
+  - `render_shows_range`:
+    - Ada's UNITS line contains `range 4`. Brask's, Cog's and each Blightling's line contains `range 1`.
+    - `RULES:` contains `within the attacker's range` and `jab is adjacent only`.
+    - `HIT CHANCE:` contains `distance -10 per hex beyond the first`.
+    - Every snapshot unit has a `range` field.
+  - All existing AI tests pass unchanged. Add `enemy_range_one_still_walks`: a Blightling at distance 2 from Ada steps toward her and does not attack from distance 2.
+  - `replay_is_deterministic` passes, and its script contains an Ada attack at distance >= 2.
+- **Headless:** existing tests pass. A test checks that the `act` tool description contains `range`.
 
 ## Out of scope
-- Ranged attacks and distance modifiers. The `mine` and `flank` basic actions.
-- Line of sight, ridges that block attacks, or ridges that give cover. Fall damage or a climb-down cost.
-- Changes to unit stats, HP, damage, AP, speed, enemy count, card values, deck contents or `HAND_SIZE`. Do not tune the flank bonus.
-- Enemy AI changes beyond climbing on its path, for example seeking high ground, picking targets by hit chance, or retreating.
-- Confirmation prompts or guards for `end_turn` with unused AP.
+- Line of sight, and terrain or units that block attacks. Range for jab or for enemies. New enemy types or ranged enemies.
+- The `mine` and `flank` basic actions.
+- Enemy AI changes beyond `distance <= range` in rule 1, for example these:
+  - targeting by hit chance
+  - avoiding Ada
+  - spending the leftover 1 AP
+  - seeking high ground
+- Changes to HP, damage, AP, speed, enemy count, card values, deck contents, `HAND_SIZE`, the flank, cover, height, aim or brace values, or the map generator.
+- Showing deck or draw-pile contents. Confirmation prompts for `end_turn`.
 - Changes to the harness crate, metrics, call limits or `harness.toml`. Renaming the MCP tools `observe`, `actions`, `act` or `log`.
 - Anything from MVP 2 or later. Changes to `docs/DESIGN.md`.
