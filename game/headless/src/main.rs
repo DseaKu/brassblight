@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows which squad unit each enemy will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows which squad unit each enemy will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -197,7 +197,7 @@ fn tools() -> Value {
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex),'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
@@ -588,5 +588,49 @@ mod tests {
         assert_eq!(text, "ERROR: The game is over: defeat.");
         let (text, _) = s.call("actions", &json!({}));
         assert_eq!(text, "No legal actions: the game is over (defeat).");
+    }
+
+    #[test]
+    fn act_auto_ends_turn_at_zero_ap() {
+        let mut s = session(1);
+        // Three moves use Ada's 3 AP; the first two keep the turn with Ada.
+        let mut text = String::new();
+        for ap_left in [2, 1, 0] {
+            let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
+            let is_error;
+            (text, is_error) = act(&mut s, &mv.action);
+            assert!(!is_error, "{text}");
+            let first_line = text.lines().next().unwrap();
+            assert!(first_line.starts_with("RESULT: Ada moves to "), "{text}");
+            assert!(first_line.ends_with(&format!("AP left: {ap_left}.")), "{text}");
+            if ap_left > 0 {
+                assert!(!text.contains("ends the turn (all AP used)."), "{text}");
+                assert!(legal_list(&text).starts_with(&format!("LEGAL ACTIONS for Ada [1], AP {ap_left}/3 ")), "{text}");
+            }
+        }
+        // The last move ended Ada's turn: the EVENTS section shows it, and the list is for Cog.
+        let events = text.split("\n\n").nth(1).expect("an EVENTS section");
+        assert!(events.starts_with("EVENTS "), "{events}");
+        assert!(events.contains("] Ada ends the turn (all AP used)."), "{events}");
+        assert!(events.contains("] Ada discards the unplayed hand: "), "{events}");
+        let list = legal_list(&text);
+        assert!(list.starts_with("LEGAL ACTIONS for "), "{list}");
+        assert!(!list.starts_with("LEGAL ACTIONS for Ada [1]"), "{list}");
+        assert!(list.starts_with("LEGAL ACTIONS for Cog [3], AP 3/3 "), "{list}");
+    }
+
+    #[test]
+    fn instructions_mention_auto_end() {
+        let mut s = session(1);
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("ends automatically"), "{instructions}");
+        assert!(instructions.contains("When a squad unit has 0 AP left after an action, its turn ends automatically"));
+        let act_desc = tool_description("act");
+        assert!(act_desc.contains("last AP"), "{act_desc}");
+        assert!(act_desc.contains("An action that uses the unit's last AP ends its turn automatically"), "{act_desc}");
+        // The tool names stay as they are.
+        let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["observe", "actions", "act", "log"]);
     }
 }

@@ -1159,9 +1159,12 @@ impl Game {
             .collect()
     }
 
-    /// Does one action for the active squad unit. If the turn passes to enemies, their turns run
-    /// automatically until a squad unit is active or the game is over. Returns a short result
-    /// text; everything that happened is in `events`.
+    /// Does one action for the active squad unit. When an action other than `end_turn` leaves the
+    /// unit with 0 AP and the game is not over, its turn ends automatically, exactly like a manual
+    /// `end_turn` (same events, unplayed cards discarded): at 0 AP `end_turn` is the only legal
+    /// action anyway. If the turn passes to enemies, their turns run automatically until a squad
+    /// unit is active or the game is over. Returns the action's own short result text (never the
+    /// automatic end-turn text); everything that happened is in `events`.
     pub fn act(&mut self, action: &Action) -> Result<String, String> {
         if let Some(outcome) = self.outcome {
             return Err(format!("The game is over: {outcome}."));
@@ -1171,6 +1174,10 @@ impl Game {
             return Err(format!("'{action}' is not a legal action now: {reason}. Call the actions tool for the list."));
         }
         let msg = self.apply(action);
+        // The active unit cannot die in its own turn, so it is still the unit that acted.
+        if *action != Action::EndTurn && self.outcome.is_none() && self.vitals(self.active_unit()).ap == 0 {
+            self.end_turn();
+        }
         self.run_enemy_turns();
         Ok(msg)
     }
@@ -1494,7 +1501,7 @@ impl Game {
              range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it; \
-             unused AP is lost at the end of a turn.\n",
+             unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
             Terrain::Ridge.glyph(),
@@ -1879,7 +1886,7 @@ mod tests {
         let snap = g.snapshot();
         let ada_view = snap["units"].as_array().unwrap().iter().find(|u| u["id"] == 1).unwrap();
         assert_eq!(ada_view["ap"], 0);
-        assert!(g.render_text().contains("unused AP is lost at the end of a turn."));
+        assert!(g.render_text().contains("unused AP is lost at the end of a turn;"));
     }
 
     #[test]
@@ -2255,7 +2262,12 @@ mod tests {
             ),
             "{rules}"
         );
-        assert!(rules.contains("unused AP is lost at the end of a turn."), "{rules}");
+        assert!(
+            rules.ends_with(
+                "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0."
+            ),
+            "{rules}"
+        );
         assert!(!text.contains("Rule: "));
         assert!(text.contains("Goal: destroy all enemies."));
         assert!(text.contains("\" scrub (cover: -25% to hit a unit on it)"));
@@ -2894,7 +2906,7 @@ mod tests {
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
         assert!(rules.contains("card = 1 AP, play with 'play <card> [target]'"), "{rules}");
         assert!(rules.contains("a unit draws up to 2 cards at the start of its turn"), "{rules}");
-        assert!(rules.ends_with("unused AP is lost at the end of a turn."), "{rules}");
+        assert!(rules.ends_with("a squad unit's turn ends automatically when its AP reaches 0."), "{rules}");
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         for c in Card::ALL {
             assert!(cards_line.contains(&c.rules_text()), "{cards_line}");
@@ -3015,7 +3027,10 @@ mod tests {
         assert_eq!(msg, "Ada moves to (2, -2). AP left: 0.");
         assert_eq!((g.pos(ada), g.vitals(ada).ap), (along, 0));
 
-        // Down to plain: a normal move for 1 AP.
+        // Down to plain: a normal move for 1 AP. The move above used Ada's last AP, so her turn
+        // ended automatically: make her active again.
+        assert_eq!(active_name(&g), "Cog");
+        g.test_make_active(1);
         g.test_set_ap(1, 1);
         let msg = g.test_act("move 1 -2");
         assert_eq!(msg, "Ada moves to (1, -2). AP left: 0.");
@@ -4102,7 +4117,10 @@ mod tests {
             "Ada attacks Blightling a [4]: 95% to hit (base 75, flank +20), roll 50, HIT for 3 damage. Blightling a HP \
              9/12. AP left: 0."
         );
-        assert_eq!(*g.test_event_texts().last().unwrap(), msg);
+        // The attack used Ada's last AP: her turn ended automatically right after it.
+        let texts = g.test_event_texts();
+        let i = texts.iter().rposition(|t| *t == msg).expect("the attack is logged");
+        assert_eq!(texts[i + 1], "Ada ends the turn (all AP used).");
     }
 
     #[test]
@@ -4525,5 +4543,102 @@ mod tests {
             assert!(g.test_event_texts().iter().any(|t| t.starts_with(&prefix)), "{:?}", g.test_event_texts());
             assert_eq!(g.vitals(target).hp, hp - 3);
         }
+    }
+
+    // ----- Automatic end of turn -----
+
+    #[test]
+    fn auto_end_turn_at_zero_ap() {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        let x = g.active_unit();
+        let name = g.test_name(x).to_string();
+        assert_eq!(g.unit(x).faction, Faction::Squad);
+        assert_eq!(g.vitals(x).ap, 3);
+        let ends = format!("{name} ends the turn");
+        let first_move = |g: &Game| {
+            g.legal_actions_raw().into_iter().find(|a| matches!(a, Action::Move { .. })).expect("a legal move")
+        };
+
+        // Two moves: AP is left, so the turn goes on.
+        for ap_left in [2, 1] {
+            let msg = g.act(&first_move(&g)).unwrap();
+            assert!(msg.ends_with(&format!("AP left: {ap_left}.")), "{msg}");
+            assert_eq!(g.active_unit(), x);
+            assert!(!g.test_event_texts().iter().any(|t| t.starts_with(&ends)), "{:?}", g.test_event_texts());
+        }
+
+        // The third move uses the last AP: the turn ends as with a manual end_turn.
+        let hand = card_keys(&g.test_deck(g.unit(x).id).hand);
+        let next = g.order[g.active + 1];
+        let next_name = g.test_name(next).to_string();
+        let round = g.round();
+        let first = g.events().len();
+        let msg = g.act(&first_move(&g)).unwrap();
+        assert!(msg.starts_with(&format!("{name} moves to ")), "{msg}");
+        assert!(msg.ends_with("AP left: 0."), "{msg}");
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts[0], msg);
+        assert_eq!(texts[1], format!("{name} ends the turn (all AP used)."));
+        assert_eq!(texts[2], format!("{name} discards the unplayed hand: {hand}."));
+        assert_eq!(texts[3], format!("Round {round}: {next_name}'s turn (3 AP)."));
+        assert_ne!(g.active_unit(), x);
+        assert_eq!(g.active_unit(), next);
+        assert!(g.test_deck(g.unit(x).id).hand.is_empty());
+    }
+
+    #[test]
+    fn auto_end_not_after_victory() {
+        // Only Blightling c is left, with 3 HP, next to Ada; Ada has 2 AP and the attack hits.
+        let mut g = Game::new(1);
+        g.test_damage(4, 99);
+        g.test_damage(5, 99);
+        g.test_place(6, Hex::new(-1, 0));
+        g.test_set_hp(6, 3);
+        g.test_set_ap(1, 2);
+        g.test_force_rolls(&[0]);
+        let first = g.events().len();
+        let msg = g.test_act("attack 6");
+        assert!(msg.ends_with("HIT for 3 damage. Blightling c HP 0/12. AP left: 0."), "{msg}");
+        assert_eq!(g.outcome(), Some(Outcome::Victory));
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, [msg.as_str(), "Blightling c is destroyed.", "VICTORY: all enemies are destroyed."]);
+        assert_eq!(g.test_event_texts().last(), Some(&"VICTORY: all enemies are destroyed."));
+        assert!(!texts.iter().any(|t| t.contains("ends the turn")), "{texts:?}");
+    }
+
+    #[test]
+    fn act_never_leaves_zero_ap_turn() {
+        let mut auto_ends = 0;
+        for seed in [1, 2, 3, 7, 42] {
+            let mut g = Game::new(seed);
+            for _ in 0..200 {
+                if g.outcome().is_some() {
+                    break;
+                }
+                // Attack if possible, else play a card, else the first move, else end the turn.
+                let legal = g.legal_actions_raw();
+                let find = |pred: fn(&Action) -> bool| legal.iter().find(|x| pred(x)).cloned();
+                let action = find(|x| matches!(x, Action::Attack { .. }))
+                    .or_else(|| find(|x| matches!(x, Action::Play { .. })))
+                    .or_else(|| find(|x| matches!(x, Action::Move { .. })))
+                    .unwrap_or(Action::EndTurn);
+                let me = g.active_unit();
+                let name = g.test_name(me).to_string();
+                let first = g.events().len();
+                g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: '{action}' rejected: {e}"));
+
+                if g.outcome().is_none() {
+                    let now = g.active_unit();
+                    assert_eq!(g.unit(now).faction, Faction::Squad, "seed {seed}");
+                    assert!(g.vitals(now).ap > 0, "seed {seed}: {} has 0 AP after '{action}'", g.test_name(now));
+                }
+                let ended = format!("{name} ends the turn (all AP used).");
+                if action != Action::EndTurn && g.events()[first..].iter().any(|e| e.text == ended) {
+                    auto_ends += 1;
+                }
+            }
+        }
+        assert!(auto_ends > 0, "no automatic end of turn in any seed");
     }
 }
