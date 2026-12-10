@@ -31,7 +31,30 @@ pub struct AgentResult {
     pub cost_usd: f64,
 }
 
+/// Wait time and maximum total wait when the subscription usage limit is reached.
+const LIMIT_WAIT: Duration = Duration::from_secs(10 * 60);
+const LIMIT_MAX_WAIT: Duration = Duration::from_secs(8 * 60 * 60);
+
+pub fn is_usage_limit(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("hit your") && t.contains("limit")
+}
+
+/// Runs the agent. If the usage limit is reached, waits and runs it again.
 pub fn run(a: &AgentRun) -> AgentResult {
+    let mut waited = Duration::ZERO;
+    loop {
+        let r = run_once(a);
+        if r.ok || !is_usage_limit(&r.text) || waited >= LIMIT_MAX_WAIT {
+            return r;
+        }
+        eprintln!("  [{}] usage limit: {} - waiting {} min", a.label, r.text.trim(), LIMIT_WAIT.as_secs() / 60);
+        std::thread::sleep(LIMIT_WAIT);
+        waited += LIMIT_WAIT;
+    }
+}
+
+fn run_once(a: &AgentRun) -> AgentResult {
     let mut cmd = Command::new("claude");
     cmd.arg("-p")
         .args(["--model", &a.model])
@@ -112,4 +135,15 @@ pub fn run(a: &AgentRun) -> AgentResult {
         res.duration_ms / 1000
     );
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_usage_limit;
+
+    #[test]
+    fn detects_usage_limit() {
+        assert!(is_usage_limit("You've hit your 5-hour limit · resets 12:40pm (Europe/Berlin)"));
+        assert!(!is_usage_limit("## Result\nAll fine."));
+    }
 }
