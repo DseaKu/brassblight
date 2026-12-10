@@ -102,10 +102,10 @@ impl Config {
                 return Err(format!("unknown effort '{e}'. Use one of {EFFORTS:?}"));
             }
         }
-        if let Seeds::Mode(m) = &self.logic.seeds {
-            if m != "random" {
-                return Err(format!("seeds must be \"random\" or a list of numbers, not '{m}'"));
-            }
+        if let Seeds::Mode(m) = &self.logic.seeds
+            && m != "random"
+        {
+            return Err(format!("seeds must be \"random\" or a list of numbers, not '{m}'"));
         }
         if self.logic.player_agents == 0 || self.run.max_cycles == 0 || self.run.human_gate_every == 0 {
             return Err("player_agents, max_cycles and human_gate_every must be at least 1".into());
