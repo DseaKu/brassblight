@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -495,6 +495,21 @@ mod tests {
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'mine' needs two coordinates. Use 'mine <q> <r>'"), "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
+    }
+
+    #[test]
+    fn instructions_mention_discard() {
+        let mut s = session(1);
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("discard"), "{instructions}");
+        assert!(instructions.contains("unplayed cards are discarded at the end of its turn"), "{instructions}");
+
+        // The end_turn event list shows the discard; the result line stays the same.
+        let (text, is_error) = act(&mut s, "end_turn");
+        assert!(!is_error);
+        assert!(text.starts_with("RESULT: Ada ends the turn (3 AP unused, lost).\n"), "{text}");
+        assert!(text.contains("] Ada discards the unplayed hand: "), "{text}");
     }
 
     #[test]

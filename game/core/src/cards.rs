@@ -6,8 +6,9 @@
 //! - **Jab:** an attack on an adjacent enemy for `JAB_DAMAGE`, with the normal hit chance.
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
-//! draw pile is empty, the discard pile is shuffled into a new draw pile. Unplayed cards stay in
-//! the hand; a played card goes to the discard pile.
+//! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
+//! the discard pile; at the end of its turn the unit discards all unplayed cards, so every turn
+//! starts with a fresh hand.
 
 use crate::rng::Rng;
 use bevy_ecs::prelude::*;
@@ -25,7 +26,8 @@ pub const HAND_SIZE: usize = 2;
 /// AP cost of every card.
 pub const CARD_AP: u32 = 1;
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
-pub const DECK_CYCLE_TEXT: &str = "Unplayed cards stay in the hand. A played card goes to the discard pile. \
+pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards. \
+     A played card goes to the discard pile. \
      When the draw pile is empty, the discard pile is shuffled into a new draw pile.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -172,6 +174,14 @@ impl Deck {
         true
     }
 
+    /// Moves every card from the hand to the discard pile, in hand order, and returns the moved
+    /// cards. An empty hand returns an empty `Vec`.
+    pub fn discard_hand(&mut self) -> Vec<Card> {
+        let cards = std::mem::take(&mut self.hand);
+        self.discard.extend_from_slice(&cards);
+        cards
+    }
+
     /// Active statuses: `aimed`, `braced`.
     pub fn statuses(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -212,6 +222,24 @@ mod tests {
         assert!(!DECK_CYCLE_TEXT.contains('\n'));
         assert!(!DECK_CYCLE_TEXT.contains("  "), "{DECK_CYCLE_TEXT}");
         assert!(DECK_CYCLE_TEXT.ends_with("the discard pile is shuffled into a new draw pile."));
+        assert_eq!(
+            DECK_CYCLE_TEXT,
+            "At the end of its turn a unit discards all unplayed cards. A played card goes to the discard pile. \
+             When the draw pile is empty, the discard pile is shuffled into a new draw pile."
+        );
+    }
+
+    #[test]
+    fn discard_hand_moves_all() {
+        let mut deck = Deck { hand: vec![Card::Aim, Card::Brace], discard: vec![Card::Jab], ..Deck::default() };
+        assert_eq!(deck.discard_hand(), [Card::Aim, Card::Brace]);
+        assert!(deck.hand.is_empty());
+        assert_eq!(deck.discard, [Card::Jab, Card::Aim, Card::Brace]);
+
+        // An empty hand moves nothing.
+        assert_eq!(deck.discard_hand(), Vec::<Card>::new());
+        assert!(deck.hand.is_empty());
+        assert_eq!(deck.discard, [Card::Jab, Card::Aim, Card::Brace]);
     }
 
     #[test]

@@ -520,8 +520,9 @@ impl Game {
     }
 
     /// Start of a squad unit's turn: Brace ends, then the unit draws until its hand holds
-    /// `HAND_SIZE` cards (reshuffling the discard pile when the draw pile is empty). Enemies
-    /// have no deck, so nothing happens for them.
+    /// `HAND_SIZE` cards (reshuffling the discard pile when the draw pile is empty). The hand was
+    /// discarded at the end of the unit's last turn, so this is normally a fresh hand of
+    /// `HAND_SIZE` cards. Enemies have no deck, so nothing happens for them.
     fn start_turn_cards(&mut self, e: Entity) {
         let name = self.unit(e).name.clone();
         let (refill, hand) = {
@@ -541,8 +542,10 @@ impl Game {
         }
     }
 
-    /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, and the next
-    /// unit's turn begins.
+    /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
+    /// discards all unplayed cards (logged as its own event after the end-turn event), and the
+    /// next unit's turn begins. Brace stays until the unit's next turn starts. Returns the
+    /// end-turn text; the discard is only an event.
     fn end_turn(&mut self) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
@@ -561,6 +564,14 @@ impl Game {
             format!("{name} ends the turn (all AP used).")
         };
         self.log(msg.clone());
+        // Unplayed cards go to the discard pile, so the next turn starts with a fresh hand.
+        let discarded = match self.world.get_mut::<Deck>(e) {
+            Some(mut deck) if !deck.hand.is_empty() => deck.discard_hand(),
+            _ => Vec::new(),
+        };
+        if !discarded.is_empty() {
+            self.log(format!("{name} discards the unplayed hand: {}.", card_keys(&discarded)));
+        }
         self.active += 1;
         if self.active >= self.order.len() {
             self.start_round();
@@ -943,10 +954,21 @@ impl Game {
                         text
                     }
                     Action::Play { card, .. } => card.rules_text(),
-                    Action::EndTurn => match self.vitals(me).ap {
-                        0 => "End the turn of the active unit.".to_string(),
-                        ap => format!("End the turn of the active unit ({ap} AP unused, lost)."),
-                    },
+                    Action::EndTurn => {
+                        let hand = self.deck(me).map(|d| d.hand.as_slice()).unwrap_or_default();
+                        let mut notes = Vec::new();
+                        if let ap @ 1.. = self.vitals(me).ap {
+                            notes.push(format!("{ap} AP unused, lost"));
+                        }
+                        if !hand.is_empty() {
+                            notes.push(format!("unplayed cards discarded: {}", card_keys(hand)));
+                        }
+                        if notes.is_empty() {
+                            "End the turn of the active unit.".to_string()
+                        } else {
+                            format!("End the turn of the active unit ({}).", notes.join("; "))
+                        }
+                    }
                 };
                 ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance }
             })
@@ -1173,7 +1195,8 @@ impl Game {
              into scrub ({}) and gives the squad {} mineral; attack = {} AP, an enemy within the attacker's \
              range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
-             up to {HAND_SIZE} cards at the start of its turn; unused AP is lost at the end of a turn.\n",
+             up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it; \
+             unused AP is lost at the end of a turn.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
             Terrain::Ridge.glyph(),
@@ -1814,7 +1837,8 @@ mod tests {
         assert!(rules.contains("hit chance applies"), "{rules}");
         assert!(
             rules.contains(
-                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn"
+                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn \
+                 and discards all unplayed cards at the end of it;"
             ),
             "{rules}"
         );
@@ -2131,24 +2155,31 @@ mod tests {
             hand[0]
         };
         g.act(&play).unwrap();
+        let next_draws = g.test_deck(1).draw[..2].to_vec();
         g.act(&Action::EndTurn).unwrap();
-        assert_eq!(pile_sizes(&g, 1), (1, 4, 1));
-        assert_eq!(g.test_deck(1).discard, [card]);
+        // The unplayed card went to the discard pile at the end of the turn, after the played one.
+        assert_eq!(pile_sizes(&g, 1), (0, 4, 2));
+        assert_eq!(g.test_deck(1).discard, [card, kept]);
+        let discard_event = format!("Ada discards the unplayed hand: {kept}.");
+        assert!(g.test_event_texts().contains(&discard_event.as_str()), "{:?}", g.test_event_texts());
 
         // Cog and Brask end their turns; round 2 starts with Blightling a, then Ada.
         g.act(&Action::EndTurn).unwrap();
         g.act(&Action::EndTurn).unwrap();
         assert_eq!((g.round(), active_name(&g)), (2, "Ada"));
-        assert_eq!(pile_sizes(&g, 1), (2, 3, 1));
-        // The unplayed card stayed in the hand; one new card was drawn.
+        assert_eq!(pile_sizes(&g, 1), (2, 2, 2));
+        // A fresh hand of 2: the next two cards of the draw pile.
         let d = g.test_deck(1);
-        assert_eq!(d.hand[0], kept);
-        let expected = format!("Ada draws {}. Hand: {}.", d.hand[1], card_keys(&d.hand));
+        assert_eq!(d.hand, next_draws);
+        let hand = card_keys(&d.hand);
+        let expected = format!("Ada draws {hand}. Hand: {hand}.");
         assert!(g.events().iter().any(|e| e.round == 2 && e.text == expected), "{:?}", g.test_event_texts());
-        // Cog and Brask drew at the start of their first turns.
-        assert_eq!(pile_sizes(&g, 3).0, 2);
-        assert_eq!(pile_sizes(&g, 2).0, 2);
+        // Cog and Brask drew at the start of their first turns and discarded the unplayed
+        // cards at the end of them.
+        assert_eq!(pile_sizes(&g, 3), (0, 4, 2));
+        assert_eq!(pile_sizes(&g, 2), (0, 4, 2));
         assert!(g.test_event_texts().iter().any(|t| t.starts_with("Cog draws ")));
+        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Cog discards the unplayed hand: ")));
     }
 
     #[test]
@@ -2449,6 +2480,7 @@ mod tests {
         for c in Card::ALL {
             assert!(cards_line.contains(&c.rules_text()), "{cards_line}");
         }
+        assert!(cards_line.ends_with(DECK_CYCLE_TEXT), "{cards_line}");
 
         // A hand line right under each squad unit, none under enemies.
         let lines: Vec<&str> = text.lines().collect();
@@ -2777,8 +2809,8 @@ mod tests {
         assert!(cards_line.contains("discard pile is shuffled into a new draw pile"), "{cards_line}");
         assert!(
             cards_line.ends_with(
-                "Unplayed cards stay in the hand. A played card goes to the discard pile. When the draw pile is \
-                 empty, the discard pile is shuffled into a new draw pile."
+                "At the end of its turn a unit discards all unplayed cards. A played card goes to the discard pile. \
+                 When the draw pile is empty, the discard pile is shuffled into a new draw pile."
             ),
             "{cards_line}"
         );
@@ -3356,5 +3388,148 @@ mod tests {
         assert_eq!(a.snapshot(), b.snapshot());
         assert_eq!(a.events(), b.events());
         assert_eq!(a.render_text(), b.render_text());
+    }
+
+    // ----- End-of-turn discard -----
+
+    #[test]
+    fn unplayed_hand_discarded_at_end_turn() {
+        use Card::{Aim, Brace, Jab};
+        let mut g = Game::new(1);
+        g.test_set_piles(1, &[Jab, Jab, Aim, Aim], &[Brace, Brace], &[]);
+        let first = g.events().len();
+        let msg = g.act(&Action::EndTurn).unwrap();
+        assert_eq!(msg, "Ada ends the turn (3 AP unused, lost).");
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts[0], "Ada ends the turn (3 AP unused, lost).");
+        assert_eq!(texts[1], "Ada discards the unplayed hand: brace, brace.");
+        assert_eq!(pile_sizes(&g, 1), (0, 4, 2));
+        assert_eq!(g.test_deck(1).discard, [Brace, Brace]);
+        // The discard happens before the next unit's turn starts.
+        assert_eq!(texts[2], "Round 1: Cog's turn (3 AP).");
+
+        // Cog, Brask and the enemies end their turns; round 2 reaches Ada.
+        let first = g.events().len();
+        while active_name(&g) != "Ada" {
+            g.act(&Action::EndTurn).unwrap();
+            assert_eq!(g.outcome(), None);
+        }
+        assert_eq!(g.round(), 2);
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        assert!(texts.contains(&"Ada draws jab, jab. Hand: jab, jab."), "{texts:?}");
+        assert_eq!(g.test_deck(1).hand, [Jab, Jab]);
+        assert_eq!(pile_sizes(&g, 1), (2, 2, 2));
+        // No reshuffle was needed.
+        assert!(!texts.iter().any(|t| t.starts_with("Ada shuffles")), "{texts:?}");
+    }
+
+    /// The cards of a `<name> draws <cards>. Hand: <cards>.` event.
+    fn drawn_cards(text: &str, name: &str) -> Option<Vec<String>> {
+        let rest = text.strip_prefix(&format!("{name} draws "))?;
+        let (cards, _) = rest.split_once(". Hand: ")?;
+        Some(cards.split(", ").map(str::to_string).collect())
+    }
+
+    #[test]
+    fn every_turn_draws_full_hand() {
+        let starting = [(1, cards::ADA_DECK), (2, cards::BRASK_DECK), (3, cards::COG_DECK)];
+        for seed in 1..=20 {
+            let mut g = Game::new(seed);
+            let mut squad_turns = 0;
+            while g.outcome().is_none() && g.round() <= 6 {
+                // A squad unit's turn has just started.
+                let me = g.active_unit();
+                let name = g.test_name(me).to_string();
+                assert_eq!(g.unit(me).faction, Faction::Squad);
+                let start = format!("Round {}: {name}'s turn (3 AP).", g.round());
+                let at = g.events().iter().rposition(|e| e.text == start).expect("a turn start event");
+                let drawn: Vec<Vec<String>> =
+                    g.events()[at + 1..].iter().filter_map(|e| drawn_cards(&e.text, &name)).collect();
+                assert_eq!(drawn.len(), 1, "seed {seed}, {name}: {:?}", &g.test_event_texts()[at..]);
+                assert_eq!(drawn[0].len(), HAND_SIZE, "seed {seed}, {name}: {:?}", drawn[0]);
+                let hand_keys: Vec<String> = g.deck(me).unwrap().hand.iter().map(|c| c.key().to_string()).collect();
+                assert_eq!(drawn[0], hand_keys, "seed {seed}, {name}");
+
+                for (id, deck) in starting {
+                    let Some(e) = g.entity_by_id(id) else { continue };
+                    let d = g.deck(e).unwrap();
+                    // No card is lost or duplicated.
+                    assert_eq!(d.all_cards(), sorted(&deck), "seed {seed}, unit {id}");
+                    // Only the active unit holds cards: the others discarded theirs.
+                    let expected = if e == me { HAND_SIZE } else { 0 };
+                    assert_eq!(d.hand.len(), expected, "seed {seed}, unit {id}, active {name}");
+                }
+                squad_turns += 1;
+                g.act(&Action::EndTurn).unwrap();
+            }
+            assert!(squad_turns >= 6, "seed {seed}: only {squad_turns} squad turns");
+            assert!(
+                g.events().iter().any(|e| e.text.contains(" discarded cards into a new draw pile.")),
+                "seed {seed}: no reshuffle"
+            );
+        }
+    }
+
+    #[test]
+    fn brace_survives_discard() {
+        let mut g = Game::new(1);
+        // Blightling b next to Ada only, as in `play_brace`.
+        g.test_place(5, Hex::new(-1, 0));
+        g.test_set_hand(1, &[Card::Brace, Card::Jab]);
+        let (ada, b) = (g.test_entity(1), g.test_entity(5));
+        g.test_act("play brace");
+        g.test_force_rolls(&[99]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: jab."));
+        let d = g.test_deck(1);
+        assert!(d.braced);
+        assert!(d.hand.is_empty());
+        assert_eq!(d.discard, [Card::Brace, Card::Jab]);
+        assert_eq!(g.hit_chance(b, ada).brace, BRACE_MODIFIER);
+
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b attacks Ada.
+        let texts = g.test_event_texts();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Ada [1]: ")).expect("b attacks Ada");
+        assert!(attack.contains("brace -20"), "{attack}");
+        assert!(g.test_deck(1).braced);
+    }
+
+    #[test]
+    fn end_turn_description_lists_discards() {
+        let mut g = Game::new(1);
+        let end_turn = |g: &Game| info_for(g, "end_turn").description;
+
+        // AP left and cards in hand.
+        g.test_set_ap(1, 1);
+        g.test_set_hand(1, &[Card::Brace]);
+        assert_eq!(end_turn(&g), "End the turn of the active unit (1 AP unused, lost; unplayed cards discarded: brace).");
+
+        // 0 AP and cards in hand.
+        g.test_set_ap(1, 0);
+        g.test_set_hand(1, &[Card::Brace, Card::Jab]);
+        assert_eq!(end_turn(&g), "End the turn of the active unit (unplayed cards discarded: brace, jab).");
+
+        // Empty hand: as before.
+        g.test_set_hand(1, &[]);
+        assert_eq!(end_turn(&g), "End the turn of the active unit.");
+        g.test_set_ap(1, 3);
+        assert_eq!(end_turn(&g), "End the turn of the active unit (3 AP unused, lost).");
+    }
+
+    #[test]
+    fn render_shows_discard_rule() {
+        let text = Game::new(1).render_text();
+        let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
+        assert!(rules.contains("discards all unplayed cards at the end of it"), "{rules}");
+        assert!(
+            rules.contains(&format!(
+                "a unit draws up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it;"
+            )),
+            "{rules}"
+        );
+        let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
+        assert!(cards_line.contains(DECK_CYCLE_TEXT), "{cards_line}");
+        assert!(cards_line.contains("At the end of its turn a unit discards all unplayed cards."), "{cards_line}");
+        assert!(!cards_line.contains("stay in the hand"), "{cards_line}");
     }
 }
