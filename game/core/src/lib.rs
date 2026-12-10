@@ -1,11 +1,13 @@
 //! Brassblight game rules and state. No rendering here.
 
 mod ai;
+pub mod cards;
 pub mod game;
 pub mod hex;
 pub mod map;
 pub mod rng;
 
+pub use cards::{Card, Deck};
 pub use game::{Action, ActionInfo, Event, Faction, Game, HitChance, Outcome};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain};

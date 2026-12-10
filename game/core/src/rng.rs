@@ -29,6 +29,14 @@ impl Rng {
     pub fn percent(&mut self) -> u32 {
         self.below(100)
     }
+
+    /// Shuffles `v` in place (Fisher–Yates with `below`). Uses `len - 1` values for `len >= 2`.
+    pub fn shuffle<T>(&mut self, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            let j = self.below(i as u32 + 1) as usize;
+            v.swap(i, j);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -42,5 +50,24 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(a.next_u64(), b.next_u64());
         }
+    }
+
+    #[test]
+    fn shuffle_is_a_seeded_permutation() {
+        let shuffled = |seed: u64| {
+            let mut v: Vec<u32> = (0..10).collect();
+            Rng::new(seed).shuffle(&mut v);
+            v
+        };
+        assert_eq!(shuffled(3), shuffled(3));
+        let mut sorted = shuffled(3);
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..10).collect::<Vec<_>>());
+        assert!((1..5).any(|s| shuffled(s) != shuffled(0)), "the shuffle changes the order");
+        // Empty and one-element slices use no values.
+        let mut rng = Rng::new(9);
+        rng.shuffle::<u32>(&mut []);
+        rng.shuffle(&mut [1]);
+        assert_eq!(rng.next_u64(), Rng::new(9).next_u64());
     }
 }

@@ -1,131 +1,110 @@
-# Next step: Cards (Aim, Brace, Jab) with a per-unit deck, plus attack modifiers in events and legal actions in `act`
+# Next step: High ground (ridge terrain, `climb` action and height modifier), plus the missing rules text
 
 ## Why
-- **No engine bugs this cycle.** The session logs agree with the reports where the reports have evidence. Every "odd" behaviour that players reported is correct by the rules:
-  - p2 saw Blightling b hit Brask at 50% and then at 70% (log lines 14 and 22). Brask stood on scrub (cover -25). In round 3, Blightling c was also next to him (flank +20), so 75 - 25 + 20 = 70.
-  - p4 saw enemies hit Ada at 95% (lines 20 and 28). Two Blightlings were next to Ada, so the flank bonus applied.
-  - p4 said Blightling a "did not attack Ada in round 1". Log line 1 shows that a finished its opening turn at (-3, -2) before Ada moved. Ada's hex (-2, -1) is at distance 2 from there.
-  - The real problem: **enemy attack events show only the final chance** (`Blightling b attacks Brask [2]: 70% to hit, roll 11, …`). The squad's `actions` list shows the breakdown, but enemy attacks do not. p2, p3 and p4 could not explain the numbers. The design says agents must see everything a human can see.
-- **A rejection reason was misleading (small).** p2 log line 20: `attack 6` returned only `Cog has 1 AP, an attack needs 2`. Cog at (-2, 1) was also at distance 2 from c at (0, 0). `illegal_reason` stops at the first failed check, so the range problem was hidden.
-- **Unused AP is still wasted.** Of 40 squad `end_turn` actions in the four logs, 31 lost AP. Examples:
-  - p1: 10 of 11.
-  - p2: 9 of 10.
-  - p3: 7 of 9.
-  - p4: 5 of 10.
-
-  The reason: 3 AP, with an attack costing 2 and a move costing 1, leaves 1 AP after "attack" or after "move + move". All four reports name this as the most frustrating part, for example p3's "Cog's 1-AP stall" and p1's "every unit wasted AP almost every turn". The last step said that cards would solve this.
-- **Cards are the last missing MVP 1 feature.** Speed order, AP, basic actions and hit chance are in. Design §3.3 asks for cards that "are extra actions and cost AP", with "a deck for each unit". All reports say that no cards were offered.
-- **Sessions end before the game does.** 3 of 4 sessions reached the call limit in round 4. The metrics show about 53 agent calls for 24–30 actions, so roughly half of all calls are `observe` and `actions` between acts. Cards add actions, so this gets worse unless `act` already returns the next legal actions. The builder is allowed to extend tool output.
-- **Balance, as context only.** The game is still easy: p3 won in round 4, and the squad lost at most 6 HP per unit. Do not tune stats in this step. Tune them after MVP 1 has all of its features.
+- **No engine bugs this cycle.** I checked every report claim that had evidence against the four session logs. All of them follow the rules:
+  - p4 says Brask's round-2 attack showed `flank +20` with only b adjacent. In fact, p4 log line 20 reads `Brask attacks Blightling b [5]: 75% to hit (base 75)`, with no flank. The `flank +20` lines are enemy attacks on Brask, and both b and c stood next to Brask (lines 22 and 29). That is correct.
+  - p3 says Brask "could not attack" without a damage card. The basic attack needs no card, and Brask attacked in p3 line 33. In round 4 (line 41), Brask was 3 hexes from c and ended the turn without moving, so the player made a mistake.
+  - p3 says c (speed 2) acted before Brask (speed 3). In p3 line 41, Brask's turn comes before c's.
+  - p1 lost 3 AP with Brask because the agent sent two `end_turn` calls in one batch (p1 lines 26–27). The event says `3 AP unused, lost`, so this was player error.
+  - Brace expires at the start of the unit's own turn (p3 lines 29 → 37), which is what the rules text says.
+  - No session reached a reshuffle: there is no `shuffles` event in any log. Ada's draw pile reached 0 in p3 round 5.
+- **Cards fixed the wasted AP.** Last cycle, 31 of 40 `end_turn`s lost AP. This cycle, 10 of 48 did (p1 5/11, p2 0/11, p3 2/13, p4 3/13). There were 36 card plays out of 161 actions. No session hit the call limit (3 of 4 did last cycle). p1 and p2 won in round 4. p3 lost Cog, and p4 had Brask at 2/10 when the session stopped in round 5.
+- **Real gaps in rule information (design §6: agents must see everything a human can see):**
+  - The flank rule appears nowhere. The `RULES:` line says only "hit chance applies", and the legend explains only cover. p2 and p4 both say they could not plan around `flank +20`.
+  - The deck cycle is not stated. The `CARDS:` texts never say that unplayed cards stay in the hand, that played cards go to the discard pile, or that the discard pile is reshuffled. p1, p2 and p4 all asked about this.
+  - The text map draws a unit's glyph over its tile, and the UNITS lines do not show terrain. So the text view cannot show whether a unit stands on scrub, which gives cover. Height will need the same fix.
+- **MVP 1 is not complete.** Design §3.3 lists these basic actions: move, mine, climb, flank and basic attack. It lists these hit-chance factors: cover, distance, height and flanking. Still missing are **climb**, **height**, **distance**, **mine** and the **flank action**.
+  - Climb and height belong together: one terrain feature delivers both.
+  - It also answers the "checklist" complaint in the reports (p1: "monsters never forced a decision about position"; p2: "the same turn repeated") without tuning stats.
+  - Distance needs ranged attacks, which is a bigger step. Mine and the flank action come later.
+- **Balance is context only.** Flank +20 appears in most hit lines in all four logs, and aim plus flank often reaches the 95% cap. Do not tune in this step.
 
 ## Tasks
-1. **Modifier breakdown in attack events** (`game.rs` `apply`, `Action::Attack`):
-   - Use `HitChance::describe()` in the event head, for squad and enemies alike: `Blightling b attacks Brask [2]: 70% to hit (base 75, cover -25, flank +20), roll 11, HIT for 2 damage. Brask HP 6/10. AP left: 1.`
-   - The `MISS` form changes in the same way.
-2. **List every failed check in rejections** (`illegal_reason`):
-   - Collect all failed checks and join them with `; `. Example: `Cog has 1 AP, an attack needs 2; Blightling c [6] is not adjacent (distance 2)`.
-   - Checks that make the other checks meaningless still return alone: unknown id, off the map, and `on your side`.
-3. **Legal actions after `act`** (`game/headless/src/main.rs`):
-   - Move the list formatting of the `actions` tool into a helper.
-   - Append that list (header `LEGAL ACTIONS for <name> [id] …`) to the output of a successful `act`, and also to an `act` error, unless the game is over.
-   - Update the `act` tool description to say this. The `actions` tool stays as it is.
-4. **Card model** (new module `game/core/src/cards.rs`, exported in `lib.rs`):
-   - `enum Card { Aim, Brace, Jab }` with `key()` (`aim`, `brace`, `jab`), `ap_cost()` (1 for all) and a one-line `rules_text()`.
-   - Constants:
-     - `AIM_BONUS = 20`
-     - `BRACE_MODIFIER = -20`
-     - `JAB_DAMAGE = 1`
-     - `HAND_SIZE = 2`
-   - A component `Deck { draw: Vec<Card>, hand: Vec<Card>, discard: Vec<Card>, aimed: bool, braced: bool }`. Only squad units get it; enemies have no deck.
-   - Starting decks (6 cards each, as constants):
-     - Ada: aim ×3, jab ×2, brace ×1.
-     - Brask: brace ×3, jab ×2, aim ×1.
-     - Cog: aim ×2, jab ×2, brace ×2.
-   - Add `Rng::shuffle<T>(&mut self, v: &mut [T])` (Fisher–Yates with `below`).
-   - In `Game::new`, shuffle each deck with `self.rng` **after** the enemy spawns, in the order Ada, Brask, Cog. Shuffles never read the test-forced rolls.
-5. **Drawing** (`begin_turn`, squad units only):
-   - First set `braced = false`, because Brace lasts until the unit's next turn.
-   - Then draw cards until the hand holds `HAND_SIZE`. When the draw pile is empty, shuffle the discard pile into a new draw pile and log `<name> shuffles N discarded cards into a new draw pile.` Stop when both piles are empty.
-   - Log `<name> draws <keys>. Hand: <keys>.` only when at least one card was drawn.
-   - Unplayed cards stay in the hand.
-   - In `end_turn`, set `aimed = false`.
-6. **Play action** (`game.rs`):
-   - Add `Action::Play { card: Card, target: Option<u32> }`.
-   - Text form: `play aim`, `play brace`, `play jab <unit id>`. Parse errors list the valid card keys, and the `unknown action` message adds the verb `play`.
-   - `legal_actions_raw` lists play actions only when the unit has the card in hand and AP >= 1. Each card kind appears once, in enum order:
-     - `play aim` when not aimed.
-     - `play brace` when not braced.
-     - `play jab N` for each adjacent enemy, by id.
-   - A played card moves from the hand to the discard pile.
-   - Effects and event texts:
-     - **Aim:** sets `aimed`. Event: `Ada plays Aim: +20 to hit on her next attack or jab this turn. AP left: 2.` Use neutral wording instead if it is simpler, for example `…on the next attack or jab of Ada this turn`. Do not guess pronouns. The next attack or jab of that unit gets `aim +20` and then clears `aimed`.
-     - **Brace:** sets `braced`. Event: `Brask plays Brace: attacks on Brask get -20 to hit until Brask's next turn. AP left: 0.` Every attack on a braced unit gets `brace -20`.
-     - **Jab:** an attack on an adjacent enemy that does 1 damage and uses the normal hit chance and roll. Event: `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 7/8. AP left: 0.` A kill destroys the target as usual.
-   - `HitChance` gets the fields `aim` and `brace`. `describe()` lists the non-zero parts in this order: base, cover, flank, aim, brace. Clamping is unchanged.
-   - `illegal_reason` for `Play`:
-     - `Ada has no 'jab' card in hand (hand: aim, brace)`
-     - `Ada has 0 AP, a card needs 1`
-     - `jab needs a target: 'play jab <unit id>'`
-     - The same target checks as for attack (`no living unit`, `on your side`, `not adjacent`).
-     - `Ada is already aimed` and `Brask is already braced`.
-7. **Showing cards** (`render_text`, `snapshot`, `legal_actions`):
-   - Change the `RULES:` line to add `card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn`. Keep `unused AP is lost at the end of a turn.`
-   - Add a `CARDS:` line with the `rules_text()` of all three cards.
-   - Under each squad unit in UNITS, add the line `      hand: aim, jab | draw pile 4 | discard 0 | status: aimed, braced`. Show `status: none` when the unit has no status.
-   - Enemy lines are unchanged. The braced status of squad units must be visible, because it changes enemy hit chances.
-   - JSON `UnitView`:
-     - `cards`: `null` for enemies, otherwise `{hand: [keys], draw_pile: n, discard_pile: n}`. The draw order stays hidden.
-     - `statuses: [..]`.
-   - `ActionInfo` descriptions for play actions:
-     - `play jab N`: `Jab Blightling a [4] at (q, r), HP 8/8, 1 damage, 75% to hit (base 75).`, and `hit_chance` is `Some`.
-     - `aim` and `brace`: their `rules_text`.
-   - Attack descriptions show `aim +20` while the unit is aimed.
-   - Update the MCP `instructions` string and the tool descriptions in `main.rs` with the `play` examples. Do not rename any tool.
-8. **AI** (`ai.rs`):
-   - No behaviour change. Enemies have no deck, so they never get play actions.
-   - Their attacks pick up `brace` through `hit_chance`.
-   - Update the doc comment.
+1. **Ridge terrain** (`game/core/src/map.rs`):
+   - Add `Terrain::Ridge` with glyph `^`, serde `"ridge"` and `passable() == true`. Add `Terrain::is_high()`, which is true only for `Ridge`.
+   - `HexMap::generate` keeps exactly one `rng.below(100)` roll per hex. Thresholds: `< 12` rock, `< 30` scrub, `< 38` ridge, otherwise plain. The rng sequence stays the same, so ridges only replace former plain hexes.
+   - Ridges are passable, so the enemy spawns (`pick_enemy_hexes`) and the deck shuffles for a seed stay the same.
+   - Squad start hexes are still set to `Plain`.
+2. **Climb action** (`game/core/src/game.rs`):
+   - Add `Action::Climb { to: Hex }` and `Action::CLIMB_AP = 2`. The text form is `climb <q> <r>`. Add `climb` to the valid verbs in the `unknown action` message, and give `climb 1` a parse error with an example.
+   - Climb is legal when all of these hold:
+     - The active unit stands on a non-ridge hex.
+     - `to` is an adjacent, unoccupied ridge.
+     - AP >= 2.
+   - A `move` onto a ridge is legal only when the unit already stands on a ridge (walking along the ridge). Moving down from a ridge is a normal `move`.
+   - Event: `Ada climbs onto the ridge at (1, -1). AP left: 1.`
+   - `legal_actions_raw` order: moves, climbs, attacks, card plays, `end_turn`.
+   - `ActionInfo` description: `Climb onto the ridge at (q, r): high ground, +15 to hit units below, -15 for units below to hit this unit. Arguments are absolute target coordinates.`
+   - `illegal_reason` lists all failed checks, joined with `; `. Off the map still returns alone. The checks:
+     - Climb with too little AP: `Ada has 1 AP, a climb needs 2`
+     - Climb to a hex that is not adjacent: same text as for moves.
+     - Climb onto rock: `(q, r) is rock`
+     - Climb onto a non-ridge hex: `(q, r) is not a ridge (plain): use 'move q r'`
+     - Climb onto an occupied hex: `(q, r) is occupied by <name>`
+     - Climb while already on a ridge: `Ada already stands on a ridge: use 'move q r'`
+     - Move from low ground onto a ridge: `(q, r) is a ridge: climb onto it with 'climb q r' (2 AP)`
+3. **Height modifier** (`hit_chance`, `HitChance`):
+   - Add the constant `HEIGHT_BONUS = 15` and the field `height` to `HitChance`:
+     - `+15` when the attacker stands on a ridge and the target does not.
+     - `-15` when the target stands on a ridge and the attacker does not.
+     - `0` otherwise.
+   - `HitChance::new` gets `height`. `describe()` order: base, cover, flank, height, aim, brace. Clamping is unchanged.
+   - The same function serves squad attacks, jabs and enemy attacks.
+4. **Enemy AI** (`ai.rs`):
+   - The BFS path is unchanged; ridges are passable.
+   - When the next step enters a ridge from low ground:
+     - With AP >= 2, return `Action::Climb { to: step }`.
+     - Otherwise, return `EndTurn`.
+   - Targeting is unchanged. Update the doc comment.
+5. **Rules text** (`render_text`, `cards.rs`):
+   - Change the `RULES:` line to add `climb = 2 AP onto an adjacent free ridge (^); moving along or down a ridge is a normal move`.
+   - Add a `HIT CHANCE:` line: `base 75; cover -25 if the target stands on scrub; flank +20 if another unit of the attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target does not, -15 if the target stands on a ridge and the attacker does not; aim +20; brace -20; clamped to 5..95.` Build it from the constants.
+   - End the `CARDS:` line with `Unplayed cards stay in the hand. A played card goes to the discard pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile.`
+   - Map legend: add `^ ridge (high ground, enter with climb)`.
+6. **Terrain under units:**
+   - Each UNITS line shows the terrain after the position, for example `at (0, 0)   on plain`.
+   - JSON `UnitView` gets `terrain`.
+7. **Headless** (`game/headless/src/main.rs`):
+   - Add `climb 1 -1` examples to the MCP `instructions` string and the `act` and `actions` tool descriptions. Do not rename any tool.
 
 ## Acceptance criteria
 - `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- Existing tests are updated for the new attack event format, which now includes the breakdown in parentheses. They still pass, including:
-  - `SEED_7_MAP`
-  - `defeat_when_all_squad_dead`, for all listed seeds
-  - `three_enemies_spawn_deterministically`
-- New unit tests in core:
-  - `starting_decks`: each squad unit has 6 cards with the given mix across draw pile and hand. Enemies have no `Deck`.
-  - `deck_shuffle_deterministic`: two games with the same seed give the same hands and piles. At least one of seeds 1, 2, 3 gives a different hand order for Ada than another one, which shows that the shuffle is real.
-  - `draw_at_turn_start`: on Ada's first turn she holds 2 cards and her draw pile holds 4. She plays one card and ends the turn. At her next turn she holds 2 cards again, and the event `Ada draws …` exists.
-  - `reshuffle_when_draw_pile_empty`: use a test helper that sets the piles: empty draw pile, 3 discarded cards. After the next draw, the shuffle event exists, the hand holds 2 cards and the draw pile holds 1.
-  - `play_aim`:
-    - After `play aim`, `hit_chance` has `aim == 20`, the attack description contains `aim +20`, and AP has dropped by 1.
-    - After one attack (forced roll), the aim is used up.
-    - An aim that was not used is gone after `end_turn`.
-    - `play aim` while aimed is rejected with `already aimed`.
-  - `play_brace`:
-    - A braced squad unit gets `brace -20` in the enemy's `hit_chance`, and the enemy attack event contains `brace -20`.
-    - At the start of the unit's next turn, the brace is gone.
-  - `play_jab`:
-    - With a forced low roll, the target loses 1 HP and the event contains `jabs` and `HIT for 1 damage`.
-    - With roll 99, the target keeps its HP, the event contains `MISS`, and the AP still drops by 1.
-    - A jab after aim shows `aim +20`.
-    - A jab can kill a target with 1 HP.
-  - `play_rejections`, as substrings: `no 'jab' card in hand`, `needs a target`, `not adjacent`, `on your side`, `a card needs 1`, `already braced`.
-  - `rejection_lists_all_reasons`: an attack with 1 AP on an enemy that is not adjacent gives an error that contains both `an attack needs 2` and `not adjacent`.
-  - `enemy_attack_event_shows_breakdown`: an enemy attack on a squad unit on scrub with forced roll 99 gives an event that contains `(base 75, cover -25` and `MISS`.
-  - `parse_roundtrip` also covers `play aim`, `play brace` and `play jab 4`. `play fly` gives an error that lists `aim, brace, jab`.
-  - `render_shows_cards`: `render_text` contains `CARDS:`, a `hand:` line for each squad unit, and the new RULES text. The snapshot has `cards.hand` for squad units and `cards: null` for enemies.
-  - `replay_is_deterministic`: still passes, and the script now contains at least one `Action::Play`. Adjust the policy if needed, for example by preferring a play action on some steps.
-- New headless tests (`game/headless`):
-  - `act_output_lists_next_legal_actions`: after a successful `act`, the output contains `LEGAL ACTIONS for` and `end_turn`.
-  - `act_error_lists_legal_actions`: a rejected `act` output also contains the list.
-  - `first_observe_shows_opening_events` still passes.
+- **Map:**
+  - `SEED_7_MAP` is updated. A new test checks that the new seed-7 map string, with every `^` replaced by `.`, equals the old string, which is kept as `SEED_7_MAP_BEFORE_RIDGES`.
+  - `three_enemies_spawn_deterministically`, `deck_shuffle_deterministic` and `defeat_when_all_squad_dead` (all seeds) pass without changes to their expected values.
+- **New core tests:**
+  - `ridge_terrain`: the glyph is `^`, the tile is passable, `is_high()` is true, and the serialized terrain is `"ridge"`. At least one of seeds 1–5 generates a ridge.
+  - `climb_onto_ridge`:
+    - After `climb` from plain, the unit is on the ridge, AP has dropped by 2, and the event `… climbs onto the ridge at …` exists.
+    - From the ridge, `move` to an adjacent ridge costs 1 AP, and `move` down to plain costs 1 AP.
+  - `move_onto_ridge_rejected`: a `move` from plain onto a ridge is rejected with `climb onto it with 'climb`.
+  - `climb_rejections`, as substrings: `a climb needs 2`, `not a ridge`, `already stands on a ridge`, `is occupied by`, `not adjacent`, `is rock`. One climb with 1 AP onto a non-adjacent hex must list both reasons.
+  - `legal_actions_list_climb`:
+    - With 3 AP next to a free ridge, the list contains `climb q r` and no `move q r` for that hex.
+    - With 1 AP, there is no climb.
+    - On a ridge, an adjacent ridge appears as `move`.
+  - `hit_chance_height`:
+    - Attacker on a ridge, target on plain: `height == 15`, and `describe()` contains `height +15`.
+    - Reversed: `-15`.
+    - Both on ridges: `0`.
+    - The order is checked with `(base 75, cover -25, flank +20, height +15, aim +20)`.
+  - `enemy_attack_shows_height`: an enemy on plain attacks a squad unit on a ridge with forced roll 99. The event contains `height -15` and `MISS`.
+  - `enemy_ai_climbs`: on a cleared map, an enemy is surrounded only by ridge hexes on the way to the squad. On its turn it climbs, and the event `Blightling … climbs onto the ridge` exists. No `debug_assert` fires.
+  - `parse_roundtrip` covers `climb 1 -1`. `climb 1` and `fly 1 1` give errors, and the `fly 1 1` error lists `climb`.
+  - `render_shows_rules`:
+    - `render_text` contains `HIT CHANCE:` with `flank +20 if another unit` and `height +15`.
+    - The `CARDS:` line contains `discard pile is shuffled into a new draw pile`.
+    - The legend contains `^ ridge`.
+    - Every UNITS line shows `on <terrain>`.
+    - The snapshot has a `terrain` field for each unit.
+  - `replay_is_deterministic` still passes. Its script contains at least one `Action::Climb`; place a ridge next to a squad unit with a test helper if needed.
+- **Headless:** existing tests pass, and a test checks that the `act` tool description contains `climb`.
 
 ## Out of scope
-- Cards for enemies, more card kinds than these three, card rewards, deck building, upgrades or mech classes.
-- Changes to unit stats, HP, damage, AP, speed, the number of enemies, or hand size beyond `HAND_SIZE = 2`. Difficulty tuning comes in a later step.
-- Enemy AI changes: targeting by hit chance or brace, cover seeking, retreat, or showing enemy intent or threat previews.
-- Ranged attacks, distance and height modifiers, the `flank`, `mine` and `climb` actions.
-- Showing the draw pile order. Shortening the observe JSON.
+- Ranged attacks and distance modifiers. The `mine` and `flank` basic actions.
+- Line of sight, ridges that block attacks, or ridges that give cover. Fall damage or a climb-down cost.
+- Changes to unit stats, HP, damage, AP, speed, enemy count, card values, deck contents or `HAND_SIZE`. Do not tune the flank bonus.
+- Enemy AI changes beyond climbing on its path, for example seeking high ground, picking targets by hit chance, or retreating.
+- Confirmation prompts or guards for `end_turn` with unused AP.
 - Changes to the harness crate, metrics, call limits or `harness.toml`. Renaming the MCP tools `observe`, `actions`, `act` or `log`.
 - Anything from MVP 2 or later. Changes to `docs/DESIGN.md`.

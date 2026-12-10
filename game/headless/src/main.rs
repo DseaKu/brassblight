@@ -28,6 +28,19 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 /// Number of events that `observe` shows before the state.
 const RECENT_EVENTS: usize = 15;
 
+/// The legal actions of the active unit as text, for the `actions` tool and after `act`.
+/// `None` when the game is over.
+fn legal_actions_text(game: &Game) -> Option<String> {
+    let label = game.active_label()?;
+    let (ap, max_ap) = game.active_ap()?;
+    let mut text =
+        format!("LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool):\n");
+    for a in &game.legal_actions() {
+        text += &format!("  {:<14} AP {}  {}\n", a.action, a.ap_cost, a.description);
+    }
+    Some(text)
+}
+
 impl Session {
     fn write_log(&mut self, entry: Value) {
         if let Some(f) = self.log.as_mut() {
@@ -63,7 +76,7 @@ impl Session {
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(DEFAULT_PROTOCOL),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "brassblight", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'attack 4', 'end_turn'), log for recent events."
+                "instructions": "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action."
             }),
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools() }),
@@ -102,20 +115,20 @@ impl Session {
                 out += &format!("\n{}\nJSON STATE\n{}", self.game.render_text(), json);
                 (out, false)
             }
-            "actions" => {
-                if let Some(outcome) = self.game.outcome() {
-                    return (format!("No legal actions: the game is over ({outcome})."), false);
+            "actions" => match legal_actions_text(&self.game) {
+                Some(text) => (text, false),
+                None => {
+                    let outcome = self.game.outcome().map(|o| o.to_string()).unwrap_or_default();
+                    (format!("No legal actions: the game is over ({outcome})."), false)
                 }
-                let list = self.game.legal_actions();
-                let mut text = String::from("LEGAL ACTIONS for the active unit (pass the 'action' text to the act tool):\n");
-                for a in &list {
-                    text += &format!("  {:<14} AP {}  {}\n", a.action, a.ap_cost, a.description);
-                }
-                (text, false)
-            }
+            },
             "act" => {
                 let Some(raw) = args.get("action").and_then(Value::as_str) else {
-                    return ("Missing argument 'action'.".to_string(), true);
+                    let mut out = "Missing argument 'action'.".to_string();
+                    if let Some(list) = legal_actions_text(&self.game) {
+                        out += &format!("\n\n{list}");
+                    }
+                    return (out, true);
                 };
                 let round = self.game.round();
                 let first_event = self.game.events().len();
@@ -129,6 +142,9 @@ impl Session {
                 let events = self.event_texts(first_event);
                 self.write_log(json!({ "type": "act", "round": round, "action": raw, "ok": ok, "result": text, "events": events }));
                 self.log_game_over();
+                // The next legal actions follow the result, so no extra `actions` call is needed.
+                // Nothing is appended when the game is over.
+                let next = legal_actions_text(&self.game);
                 if ok {
                     let mut out = format!("RESULT: {text}\n\nEVENTS (everything that happened, including enemy turns):\n");
                     for e in &self.game.events()[first_event..] {
@@ -136,9 +152,16 @@ impl Session {
                     }
                     out += "\n";
                     out += &self.game.render_text();
+                    if let Some(list) = next {
+                        out += &format!("\n{list}");
+                    }
                     (out, false)
                 } else {
-                    (format!("ERROR: {text}"), true)
+                    let mut out = format!("ERROR: {text}");
+                    if let Some(list) = next {
+                        out += &format!("\n\n{list}");
+                    }
+                    (out, true)
                 }
             }
             "log" => {
@@ -161,20 +184,20 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, turn order, all squad units and enemies (HP, AP), and the hex map as text, plus the same state as JSON.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, card rules, turn order, all squad units and enemies (HP, AP), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), and the hex map as text, plus the same state as JSON.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, attacks on adjacent enemies (with hit chance and its modifiers), end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, attacks on adjacent enemies (with hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' with hit chance), end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'attack 4' or 'end_turn'. Enemy turns run automatically after end_turn; the result lists every event, then the new state.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'attack <unit id>' or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'attack <unit id>', 'play aim', 'play brace', 'play jab <unit id>' or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -313,6 +336,82 @@ mod tests {
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'attack 4' is not a legal action now: "), "{text}");
         assert!(text.contains("Ada has 1 AP, an attack needs 2"), "{text}");
-        assert!(text.ends_with("Call the actions tool for the list."), "{text}");
+        // Every failed check is listed: Blightling a is not next to Ada either.
+        assert!(text.contains("an attack needs 2; Blightling a [4] is not adjacent (distance "), "{text}");
+        let first_line = text.lines().next().unwrap();
+        assert!(first_line.ends_with("Call the actions tool for the list."), "{text}");
+    }
+
+    /// The `LEGAL ACTIONS` part of a tool output, from its header to the end.
+    fn legal_list(text: &str) -> &str {
+        let at = text.find("LEGAL ACTIONS for ").unwrap_or_else(|| panic!("no legal actions list: {text}"));
+        &text[at..]
+    }
+
+    #[test]
+    fn act_output_lists_next_legal_actions() {
+        let mut s = session(1);
+        let (text, is_error) = act(&mut s, "end_turn");
+        assert!(!is_error);
+        assert!(text.contains("LEGAL ACTIONS for"), "{text}");
+        // The list comes after the result and the state, and is for the next active unit, Cog.
+        assert!(text.find("RESULT: ").unwrap() < text.find("LEGAL ACTIONS for").unwrap());
+        assert!(text.find("UNITS\n").unwrap() < text.find("LEGAL ACTIONS for").unwrap());
+        let list = legal_list(&text);
+        assert!(list.starts_with("LEGAL ACTIONS for Cog [3], AP 3/3 "), "{list}");
+        assert!(list.contains("\n  end_turn "), "{list}");
+        // The same list as the actions tool gives.
+        let (actions, _) = s.call("actions", &json!({}));
+        assert_eq!(list, actions);
+        assert!(actions.starts_with("LEGAL ACTIONS for Cog [3]"), "{actions}");
+
+        // Card plays are listed and can be done.
+        let play = s
+            .game
+            .legal_actions()
+            .into_iter()
+            .find(|a| a.action == "play aim" || a.action == "play brace")
+            .expect("Cog holds aim or brace");
+        let (text, is_error) = act(&mut s, &play.action);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("Cog plays "), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Cog [3], AP 2/3 "), "{text}");
+    }
+
+    #[test]
+    fn act_error_lists_legal_actions() {
+        let mut s = session(1);
+        for bad in ["attack 99", "fly 1 2", "play fly", "play jab"] {
+            let (text, is_error) = act(&mut s, bad);
+            assert!(is_error, "{bad}");
+            assert!(text.starts_with("ERROR: "), "{text}");
+            let list = legal_list(&text);
+            assert!(list.starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{list}");
+            assert!(list.contains("\n  end_turn "), "{list}");
+        }
+        let (text, is_error) = s.call("act", &json!({}));
+        assert!(is_error);
+        assert!(text.starts_with("Missing argument 'action'."));
+        assert!(text.contains("LEGAL ACTIONS for Ada [1]"), "{text}");
+    }
+
+    #[test]
+    fn no_legal_actions_after_game_over() {
+        let mut s = session(1);
+        let mut last = String::new();
+        for _ in 0..1000 {
+            if s.game.outcome().is_some() {
+                break;
+            }
+            last = act(&mut s, "end_turn").0;
+        }
+        assert!(s.game.outcome().is_some(), "the game must end");
+        assert!(last.contains("DEFEAT"), "{last}");
+        assert!(!last.contains("LEGAL ACTIONS"), "{last}");
+        let (text, is_error) = act(&mut s, "end_turn");
+        assert!(is_error);
+        assert_eq!(text, "ERROR: The game is over: defeat.");
+        let (text, _) = s.call("actions", &json!({}));
+        assert_eq!(text, "No legal actions: the game is over (defeat).");
     }
 }

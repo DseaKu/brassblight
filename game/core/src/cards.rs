@@ -1,0 +1,256 @@
+//! Cards: extra actions that cost AP (design §3.3). Each squad unit has its own deck with a
+//! draw pile, a hand and a discard pile. Enemies have no deck.
+//!
+//! - **Aim:** the unit's next attack or jab in this turn gets `AIM_BONUS` to hit.
+//! - **Brace:** attacks on the unit get `BRACE_MODIFIER` to hit until its next turn starts.
+//! - **Jab:** an attack on an adjacent enemy for `JAB_DAMAGE`, with the normal hit chance.
+//!
+//! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
+//! draw pile is empty, the discard pile is shuffled into a new draw pile. Unplayed cards stay in
+//! the hand; a played card goes to the discard pile.
+
+use crate::rng::Rng;
+use bevy_ecs::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// To-hit bonus of Aim, in percent.
+pub const AIM_BONUS: i32 = 20;
+/// To-hit modifier of attacks on a braced unit, in percent.
+pub const BRACE_MODIFIER: i32 = -20;
+/// Damage of a Jab.
+pub const JAB_DAMAGE: u32 = 1;
+/// A unit draws up to this many cards at the start of its turn.
+pub const HAND_SIZE: usize = 2;
+/// AP cost of every card.
+pub const CARD_AP: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Card {
+    Aim,
+    Brace,
+    Jab,
+}
+
+/// Starting deck of Ada [1]: aim x3, jab x2, brace x1.
+pub const ADA_DECK: [Card; 6] = [Card::Aim, Card::Aim, Card::Aim, Card::Jab, Card::Jab, Card::Brace];
+/// Starting deck of Brask [2]: brace x3, jab x2, aim x1.
+pub const BRASK_DECK: [Card; 6] = [Card::Brace, Card::Brace, Card::Brace, Card::Jab, Card::Jab, Card::Aim];
+/// Starting deck of Cog [3]: aim x2, jab x2, brace x2.
+pub const COG_DECK: [Card; 6] = [Card::Aim, Card::Aim, Card::Jab, Card::Jab, Card::Brace, Card::Brace];
+
+impl Card {
+    /// All card kinds, in enum order.
+    pub const ALL: [Card; 3] = [Card::Aim, Card::Brace, Card::Jab];
+
+    /// The text key, as in `play aim`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Card::Aim => "aim",
+            Card::Brace => "brace",
+            Card::Jab => "jab",
+        }
+    }
+
+    /// The display name, as in `Ada plays Aim`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Card::Aim => "Aim",
+            Card::Brace => "Brace",
+            Card::Jab => "Jab",
+        }
+    }
+
+    pub fn ap_cost(self) -> u32 {
+        CARD_AP
+    }
+
+    /// Jab needs a target unit id; Aim and Brace take no target.
+    pub fn needs_target(self) -> bool {
+        matches!(self, Card::Jab)
+    }
+
+    /// One line: key, AP cost and effect.
+    pub fn rules_text(self) -> String {
+        let cost = self.ap_cost();
+        match self {
+            Card::Aim => {
+                format!("aim ({cost} AP): +{AIM_BONUS} to hit on the next attack or jab of this unit in this turn.")
+            }
+            Card::Brace => {
+                format!("brace ({cost} AP): attacks on this unit get {BRACE_MODIFIER} to hit until its next turn starts.")
+            }
+            Card::Jab => format!(
+                "jab <unit id> ({cost} AP): attack an adjacent enemy for {JAB_DAMAGE} damage with the normal hit chance."
+            ),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Card> {
+        Card::ALL.into_iter().find(|c| c.key() == key)
+    }
+
+    /// `aim, brace, jab`
+    pub fn all_keys() -> String {
+        Card::ALL.map(Card::key).join(", ")
+    }
+}
+
+impl fmt::Display for Card {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+/// `aim, jab` for a list of cards, `empty` for no cards.
+pub fn card_keys(cards: &[Card]) -> String {
+    if cards.is_empty() {
+        return "empty".to_string();
+    }
+    cards.iter().map(|c| c.key()).collect::<Vec<_>>().join(", ")
+}
+
+/// The cards and card statuses of one squad unit.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Deck {
+    /// The next card to draw is `draw[0]`. The order is hidden from players.
+    pub draw: Vec<Card>,
+    pub hand: Vec<Card>,
+    pub discard: Vec<Card>,
+    /// Aim was played: the next attack or jab of this unit gets `AIM_BONUS`. Ends with the turn.
+    pub aimed: bool,
+    /// Brace was played: attacks on this unit get `BRACE_MODIFIER`. Ends when its next turn starts.
+    pub braced: bool,
+}
+
+/// What happened while a hand was refilled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refill {
+    /// For each reshuffle: the number of discarded cards that became the new draw pile.
+    pub reshuffled: Vec<usize>,
+    /// The cards drawn, in order.
+    pub drawn: Vec<Card>,
+}
+
+impl Deck {
+    /// A deck with all `cards` in the draw pile, in the given order (not shuffled).
+    pub fn new(cards: &[Card]) -> Self {
+        Self { draw: cards.to_vec(), ..Self::default() }
+    }
+
+    /// Draws until the hand holds `HAND_SIZE` cards. When the draw pile is empty, the discard
+    /// pile is shuffled with `rng` into a new draw pile. Stops when both piles are empty.
+    pub fn refill(&mut self, rng: &mut Rng) -> Refill {
+        let mut out = Refill::default();
+        while self.hand.len() < HAND_SIZE {
+            if self.draw.is_empty() {
+                if self.discard.is_empty() {
+                    break;
+                }
+                out.reshuffled.push(self.discard.len());
+                self.draw.append(&mut self.discard);
+                rng.shuffle(&mut self.draw);
+            }
+            let card = self.draw.remove(0);
+            self.hand.push(card);
+            out.drawn.push(card);
+        }
+        out
+    }
+
+    /// Moves one `card` from the hand to the discard pile. Returns false if it is not in the hand.
+    pub fn discard_from_hand(&mut self, card: Card) -> bool {
+        let Some(i) = self.hand.iter().position(|c| *c == card) else {
+            return false;
+        };
+        self.hand.remove(i);
+        self.discard.push(card);
+        true
+    }
+
+    /// Active statuses: `aimed`, `braced`.
+    pub fn statuses(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.aimed {
+            out.push("aimed");
+        }
+        if self.braced {
+            out.push("braced");
+        }
+        out
+    }
+
+    /// All cards of the deck (draw pile, hand, discard pile), sorted.
+    pub fn all_cards(&self) -> Vec<Card> {
+        let mut all: Vec<Card> = self.draw.iter().chain(&self.hand).chain(&self.discard).copied().collect();
+        all.sort();
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_roundtrip() {
+        for c in Card::ALL {
+            assert_eq!(Card::from_key(c.key()), Some(c));
+            assert_eq!(c.ap_cost(), 1);
+            assert!(c.rules_text().starts_with(c.key()), "{}", c.rules_text());
+            assert!(!c.rules_text().contains('\n'));
+        }
+        assert_eq!(Card::from_key("fly"), None);
+        assert_eq!(Card::all_keys(), "aim, brace, jab");
+        assert!(Card::Aim.rules_text().contains("+20 to hit"));
+        assert!(Card::Brace.rules_text().contains("-20 to hit"));
+        assert!(Card::Jab.rules_text().contains("1 damage"));
+    }
+
+    #[test]
+    fn starting_deck_mix() {
+        let count = |deck: &[Card], c: Card| deck.iter().filter(|x| **x == c).count();
+        assert_eq!([Card::Aim, Card::Jab, Card::Brace].map(|c| count(&ADA_DECK, c)), [3, 2, 1]);
+        assert_eq!([Card::Brace, Card::Jab, Card::Aim].map(|c| count(&BRASK_DECK, c)), [3, 2, 1]);
+        assert_eq!([Card::Aim, Card::Jab, Card::Brace].map(|c| count(&COG_DECK, c)), [2, 2, 2]);
+    }
+
+    #[test]
+    fn refill_draws_reshuffles_and_stops() {
+        let mut rng = Rng::new(5);
+        let mut deck = Deck::new(&[Card::Aim, Card::Jab, Card::Brace]);
+        let r = deck.refill(&mut rng);
+        assert_eq!(r, Refill { reshuffled: vec![], drawn: vec![Card::Aim, Card::Jab] });
+        assert_eq!(deck.draw, [Card::Brace]);
+
+        // A full hand draws nothing.
+        assert_eq!(deck.refill(&mut rng), Refill::default());
+
+        // One card left in the draw pile, then a reshuffle of the discard pile.
+        assert!(deck.discard_from_hand(Card::Aim));
+        assert!(deck.discard_from_hand(Card::Jab));
+        assert!(!deck.discard_from_hand(Card::Jab));
+        let r = deck.refill(&mut rng);
+        assert_eq!(r.reshuffled, [2]);
+        assert_eq!(r.drawn.len(), 2);
+        assert_eq!(r.drawn[0], Card::Brace);
+        assert_eq!((deck.hand.len(), deck.draw.len(), deck.discard.len()), (2, 1, 0));
+
+        // Both piles empty: the hand stays short.
+        let mut deck = Deck { hand: vec![Card::Aim], ..Deck::default() };
+        assert_eq!(deck.refill(&mut rng), Refill::default());
+        assert_eq!(deck.hand, [Card::Aim]);
+    }
+
+    #[test]
+    fn statuses_and_keys() {
+        let mut deck = Deck::default();
+        assert!(deck.statuses().is_empty());
+        deck.aimed = true;
+        deck.braced = true;
+        assert_eq!(deck.statuses(), ["aimed", "braced"]);
+        assert_eq!(card_keys(&[]), "empty");
+        assert_eq!(card_keys(&[Card::Aim, Card::Jab]), "aim, jab");
+    }
+}

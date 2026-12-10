@@ -1,9 +1,11 @@
 //! Enemy AI. The choice of action is deterministic: no randomness, fixed tie-breaks. Enemy
-//! attacks use the same hit chance (`Game::hit_chance`) and the same seeded roll as squad attacks.
+//! attacks use the same hit chance (`Game::hit_chance`) and the same seeded roll as squad attacks,
+//! so a squad unit that played Brace gets `brace -20` against them. Enemies have no deck, so they
+//! never play cards.
 //!
 //! On its turn an enemy repeats these rules, one action at a time:
 //! 1. Next to a squad unit and AP >= 2: attack the adjacent squad unit with the lowest HP
-//!    (tie: lowest id). The hit chance does not change the choice.
+//!    (tie: lowest id). The hit chance (cover, flank, brace) does not change the choice.
 //! 2. Otherwise, AP >= 1: take one step along a BFS shortest path, through passable unoccupied
 //!    hexes, toward the nearest hex next to any squad unit.
 //! 3. Otherwise (no AP left, or no step possible): end the turn.
@@ -129,9 +131,9 @@ mod tests {
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
         assert_eq!(g.vitals(g.test_entity(2)).hp, 2);
         assert_eq!(g.vitals(g.test_entity(1)).hp, 6);
-        let chance = g.hit_chance(g.test_entity(5), g.test_entity(2)).chance;
+        let hit = g.hit_chance(g.test_entity(5), g.test_entity(2)).describe();
         let expected =
-            format!("Blightling b attacks Brask [2]: {chance}% to hit, roll 0, HIT for 2 damage. Brask HP 2/10. AP left: 1.");
+            format!("Blightling b attacks Brask [2]: {hit}, roll 0, HIT for 2 damage. Brask HP 2/10. AP left: 1.");
         assert!(g.test_event_texts().contains(&expected.as_str()), "{:?}", g.test_event_texts());
         // It stays next to the squad with the AP left (no second attack for 1 AP).
         assert_eq!(g.pos(g.test_entity(5)), spot);
@@ -165,7 +167,8 @@ mod tests {
         g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
 
         let texts = g.test_event_texts();
-        let expected = format!("Blightling b attacks Brask [2]: {}% to hit, roll 99, MISS. AP left: 1.", hit.chance);
+        let expected = format!("Blightling b attacks Brask [2]: {}, roll 99, MISS. AP left: 1.", hit.describe());
+        assert!(expected.contains("(base 75, cover -25"), "{expected}");
         assert!(texts.contains(&expected.as_str()), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("MISS")));
         // No damage; the attack still cost 2 AP, so 1 AP is left and lost.

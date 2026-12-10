@@ -1,8 +1,9 @@
 //! Game state and rules: one hex map, the squad against three enemies, speed order, AP,
-//! move, attack with a hit chance (cover and flanking), end turn, death, and the win/loss
-//! outcome. Enemy turns run automatically (see `ai`).
+//! move, attack with a hit chance (cover, flanking, aim, brace), cards (see `cards`), end turn,
+//! death, and the win/loss outcome. Enemy turns run automatically (see `ai`).
 
 use crate::ai;
+use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::rng::Rng;
@@ -40,21 +41,26 @@ pub struct HitChance {
     pub cover: i32,
     /// `FLANK_BONUS` when the target is flanked, else 0.
     pub flank: i32,
+    /// `AIM_BONUS` when the attacker is aimed, else 0.
+    pub aim: i32,
+    /// `BRACE_MODIFIER` when the target is braced, else 0.
+    pub brace: i32,
 }
 
 impl HitChance {
-    pub fn new(base: i32, cover: i32, flank: i32) -> Self {
-        Self { chance: clamp_hit(base + cover + flank), base, cover, flank }
+    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`.
+    pub fn new(base: i32, cover: i32, flank: i32, aim: i32, brace: i32) -> Self {
+        Self { chance: clamp_hit(base + cover + flank + aim + brace), base, cover, flank, aim, brace }
     }
 
-    /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero.
+    /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero, in
+    /// the order base, cover, flank, aim, brace.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("base {}", self.base)];
-        if self.cover != 0 {
-            parts.push(format!("cover {:+}", self.cover));
-        }
-        if self.flank != 0 {
-            parts.push(format!("flank {:+}", self.flank));
+        for (name, value) in [("cover", self.cover), ("flank", self.flank), ("aim", self.aim), ("brace", self.brace)] {
+            if value != 0 {
+                parts.push(format!("{name} {value:+}"));
+            }
         }
         format!("{}% to hit ({})", self.chance, parts.join(", "))
     }
@@ -116,6 +122,8 @@ pub struct Vitals {
 pub enum Action {
     Move { to: Hex },
     Attack { target: u32 },
+    /// Play a card from the hand. Only Jab takes a `target` (a unit id).
+    Play { card: Card, target: Option<u32> },
     EndTurn,
 }
 
@@ -127,14 +135,18 @@ impl Action {
         match self {
             Action::Move { .. } => Self::MOVE_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
+            Action::Play { card, .. } => card.ap_cost(),
             Action::EndTurn => 0,
         }
     }
 
-    /// Text form: `move <q> <r>`, `attack <unit id>` or `end_turn`.
+    /// Text form: `move <q> <r>`, `attack <unit id>`, `play aim`, `play brace`,
+    /// `play jab <unit id>` or `end_turn`. `play jab` without a target parses; `act` rejects it
+    /// with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
+        let play_help = "Use 'play aim', 'play brace' or 'play jab <unit id>', e.g. 'play jab 4'.";
         match parts.as_slice() {
             ["end_turn"] => Ok(Action::EndTurn),
             ["move", q, r] => {
@@ -148,9 +160,25 @@ impl Action {
                     .map_err(|_| format!("bad unit id: {id}. Use 'attack <unit id>', e.g. 'attack 4'."))?;
                 Ok(Action::Attack { target })
             }
+            ["play", key, rest @ ..] => {
+                let card = Card::from_key(key).ok_or_else(|| {
+                    format!("unknown card '{key}'. Valid cards: {}. {play_help}", Card::all_keys())
+                })?;
+                match (card.needs_target(), rest) {
+                    (_, []) => Ok(Action::Play { card, target: None }),
+                    (true, [id]) => {
+                        let target = id.parse().map_err(|_| format!("bad unit id: {id}. {play_help}"))?;
+                        Ok(Action::Play { card, target: Some(target) })
+                    }
+                    (true, _) => Err(format!("'{s}' has too many arguments. {play_help}")),
+                    (false, _) => Err(format!("{card} takes no target: use 'play {card}'.")),
+                }
+            }
+            ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, attack, end_turn. \
-                 Use the exact text from the actions tool, e.g. 'move 1 0', 'attack 4' or 'end_turn'."
+                "unknown action '{s}'. Valid verbs: move, attack, play, end_turn. \
+                 Use the exact text from the actions tool, e.g. 'move 1 0', 'attack 4', 'play aim', \
+                 'play jab 4' or 'end_turn'."
             )),
         }
     }
@@ -161,6 +189,8 @@ impl fmt::Display for Action {
         match self {
             Action::Move { to } => write!(f, "move {} {}", to.q, to.r),
             Action::Attack { target } => write!(f, "attack {target}"),
+            Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
+            Action::Play { card, target: None } => write!(f, "play {card}"),
             Action::EndTurn => write!(f, "end_turn"),
         }
     }
@@ -177,8 +207,16 @@ pub struct ActionInfo {
     pub action: String,
     pub ap_cost: u32,
     pub description: String,
-    /// Hit chance in percent for attacks. `None` for moves and `end_turn`.
+    /// Hit chance in percent for attacks and jabs. `None` for moves, aim, brace and `end_turn`.
     pub hit_chance: Option<u32>,
+}
+
+/// The cards of a squad unit as players see them. The draw order stays hidden.
+#[derive(Serialize)]
+struct CardsView {
+    hand: Vec<Card>,
+    draw_pile: usize,
+    discard_pile: usize,
 }
 
 #[derive(Serialize)]
@@ -194,6 +232,10 @@ struct UnitView {
     speed: u32,
     damage: u32,
     active: bool,
+    /// `null` for enemies (they have no deck).
+    cards: Option<CardsView>,
+    /// `aimed`, `braced`. Always empty for enemies.
+    statuses: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -227,7 +269,8 @@ pub struct Game {
     active: usize,
     round: u32,
     seed: u64,
-    /// Seeded randomness: map, enemy spawns, then attack rolls.
+    /// Seeded randomness: map, enemy spawns, deck shuffles (Ada, Brask, Cog), then attack rolls
+    /// and reshuffles of discard piles, in the order they happen.
     rng: Rng,
     map: HexMap,
     events: Vec<Event>,
@@ -251,13 +294,13 @@ impl Game {
         let mut world = World::new();
         let mut units = Vec::new();
 
-        // (name, speed, start position)
+        // (name, speed, start position, starting deck)
         let squad = [
-            ("Ada", 5, Hex::new(0, 0)),
-            ("Brask", 3, Hex::new(1, 0)),
-            ("Cog", 4, Hex::new(0, 1)),
+            ("Ada", 5, Hex::new(0, 0), cards::ADA_DECK),
+            ("Brask", 3, Hex::new(1, 0), cards::BRASK_DECK),
+            ("Cog", 4, Hex::new(0, 1), cards::COG_DECK),
         ];
-        for (i, (name, speed, pos)) in squad.into_iter().enumerate() {
+        for (i, (name, speed, pos, _)) in squad.into_iter().enumerate() {
             map.set(pos, Terrain::Plain);
             let stats = Stats { speed, max_ap: 3, max_hp: 10, damage: Self::SQUAD_DAMAGE };
             units.push(spawn(&mut world, i as u32 + 1, name, Faction::Squad, pos, stats));
@@ -265,11 +308,19 @@ impl Game {
 
         // Enemy positions are drawn after the map, so a seed still gives the same map.
         let enemies = [("Blightling a", 6), ("Blightling b", 4), ("Blightling c", 2)];
-        let occupied: Vec<Hex> = squad.iter().map(|(_, _, pos)| *pos).collect();
+        let occupied: Vec<Hex> = squad.iter().map(|(_, _, pos, _)| *pos).collect();
         let spots = pick_enemy_hexes(&map, &occupied, enemies.len(), &mut rng);
         for (i, ((name, speed), pos)) in enemies.into_iter().zip(spots).enumerate() {
             let stats = Stats { speed, max_ap: 3, max_hp: 8, damage: Self::ENEMY_DAMAGE };
             units.push(spawn(&mut world, Self::FIRST_ENEMY_ID + i as u32, name, Faction::Enemy, pos, stats));
+        }
+
+        // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
+        // Only squad units get a deck.
+        for (e, (_, _, _, cards)) in units.iter().zip(squad) {
+            let mut deck = Deck::new(&cards);
+            rng.shuffle(&mut deck.draw);
+            world.entity_mut(*e).insert(deck);
         }
 
         let mut game = Game {
@@ -325,6 +376,13 @@ impl Game {
     pub(crate) fn map(&self) -> &HexMap {
         &self.map
     }
+    /// The deck of a squad unit. `None` for enemies.
+    pub(crate) fn deck(&self, e: Entity) -> Option<&Deck> {
+        self.world.get::<Deck>(e)
+    }
+    fn deck_mut(&mut self, e: Entity) -> Mut<'_, Deck> {
+        self.world.get_mut::<Deck>(e).expect("deck")
+    }
     /// All living units, in spawn order.
     pub(crate) fn living(&self) -> &[Entity] {
         &self.units
@@ -337,6 +395,17 @@ impl Game {
     /// The unit whose turn it is. While the game is over, this is the unit that acted last.
     pub fn active_unit(&self) -> Entity {
         self.order[self.active]
+    }
+
+    /// `Name [id]` of the active unit. `None` when the game is over.
+    pub fn active_label(&self) -> Option<String> {
+        self.outcome.is_none().then(|| self.label(self.active_unit()))
+    }
+
+    /// `(ap, max_ap)` of the active unit. `None` when the game is over.
+    pub fn active_ap(&self) -> Option<(u32, u32)> {
+        let e = self.active_unit();
+        self.outcome.is_none().then(|| (self.vitals(e).ap, self.stats(e).max_ap))
     }
 
     fn entity_by_id(&self, id: u32) -> Option<Entity> {
@@ -360,9 +429,33 @@ impl Game {
         let name = self.unit(e).name.clone();
         let round = self.round;
         self.log(format!("Round {round}: {name}'s turn ({max_ap} AP)."));
+        self.start_turn_cards(e);
     }
 
-    /// Ends the active unit's turn: its unused AP is lost, and the next unit's turn begins.
+    /// Start of a squad unit's turn: Brace ends, then the unit draws until its hand holds
+    /// `HAND_SIZE` cards (reshuffling the discard pile when the draw pile is empty). Enemies
+    /// have no deck, so nothing happens for them.
+    fn start_turn_cards(&mut self, e: Entity) {
+        let name = self.unit(e).name.clone();
+        let (refill, hand) = {
+            let Some(mut deck) = self.world.get_mut::<Deck>(e) else {
+                return;
+            };
+            deck.braced = false;
+            // Reshuffles use the seeded rng directly, never the test-forced rolls.
+            let refill = deck.refill(&mut self.rng);
+            (refill, card_keys(&deck.hand))
+        };
+        for n in refill.reshuffled {
+            self.log(format!("{name} shuffles {n} discarded cards into a new draw pile."));
+        }
+        if !refill.drawn.is_empty() {
+            self.log(format!("{name} draws {}. Hand: {hand}.", card_keys(&refill.drawn)));
+        }
+    }
+
+    /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, and the next
+    /// unit's turn begins.
     fn end_turn(&mut self) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
@@ -372,6 +465,9 @@ impl Game {
             v.ap = 0;
             unused
         };
+        if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
+            deck.aimed = false;
+        }
         let msg = if unused > 0 {
             format!("{name} ends the turn ({unused} AP unused, lost).")
         } else {
@@ -442,9 +538,11 @@ impl Game {
         self.units.iter().copied().find(|e| self.pos(*e) == h)
     }
 
-    /// Hit chance of an attack by `attacker` on `target`, for squad and enemies alike.
+    /// Hit chance of an attack or jab by `attacker` on `target`, for squad and enemies alike.
     /// Cover: the target stands on scrub. Flank: at least one other living unit of the
-    /// attacker's faction is adjacent to the target. Distance and height do not apply yet.
+    /// attacker's faction is adjacent to the target. Aim: the attacker played Aim this turn.
+    /// Brace: the target played Brace and its next turn has not started yet. Distance and height
+    /// do not apply yet.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
         let side = self.unit(attacker).faction;
         let at = self.pos(target);
@@ -454,7 +552,9 @@ impl Game {
             .iter()
             .any(|e| *e != attacker && *e != target && self.unit(*e).faction == side && self.pos(*e).distance(at) == 1);
         let flank = if flanked { FLANK_BONUS } else { 0 };
-        HitChance::new(BASE_HIT, cover, flank)
+        let aim = if self.deck(attacker).is_some_and(|d| d.aimed) { AIM_BONUS } else { 0 };
+        let brace = if self.deck(target).is_some_and(|d| d.braced) { BRACE_MODIFIER } else { 0 };
+        HitChance::new(BASE_HIT, cover, flank, aim, brace)
     }
 
     /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
@@ -472,53 +572,107 @@ impl Game {
         format!("{} [{}]", u.name, u.id)
     }
 
-    /// Why `action` is not legal for the active unit now. Checked in a fixed order; the first
-    /// failed check is the reason.
+    /// Why `action` is not legal for the active unit now. All failed checks, joined with `; `.
+    /// Checks that make the other checks meaningless return alone: an unknown unit id, a hex off
+    /// the map, and a target on the acting unit's side.
     fn illegal_reason(&self, action: &Action) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
         let ap = self.vitals(e).ap;
         let here = self.pos(e);
+        let mut reasons: Vec<String> = Vec::new();
         match *action {
             Action::Move { to } => {
-                if ap < Action::MOVE_AP {
-                    return format!("{name} has {ap} AP, a move needs {}", Action::MOVE_AP);
-                }
                 let Some(terrain) = self.map.get(to) else {
                     return format!("{to} is off the map");
                 };
+                if ap < Action::MOVE_AP {
+                    reasons.push(format!("{name} has {ap} AP, a move needs {}", Action::MOVE_AP));
+                }
                 let d = here.distance(to);
                 if d != 1 {
-                    return format!("{to} is not adjacent to {name} at {here} (distance {d})");
+                    reasons.push(format!("{to} is not adjacent to {name} at {here} (distance {d})"));
                 }
                 if !terrain.passable() {
-                    return format!("{to} is rock");
+                    reasons.push(format!("{to} is rock"));
                 }
-                if let Some(other) = self.unit_at(to) {
-                    return format!("{to} is occupied by {}", self.unit(other).name);
+                if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
+                    reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
                 }
             }
             Action::Attack { target } => {
-                let Some(t) = self.entity_by_id(target) else {
-                    return format!("no living unit has id {target}");
-                };
-                if self.unit(t).faction == self.unit(e).faction {
-                    return format!("{} is on your side", self.label(t));
-                }
                 if ap < Action::ATTACK_AP {
-                    return format!("{name} has {ap} AP, an attack needs {}", Action::ATTACK_AP);
+                    reasons.push(format!("{name} has {ap} AP, an attack needs {}", Action::ATTACK_AP));
                 }
-                let d = here.distance(self.pos(t));
-                if d != 1 {
-                    return format!("{} is not adjacent (distance {d})", self.label(t));
+                match self.target_problem(target) {
+                    Err(alone) => return alone,
+                    Ok(Some(problem)) => reasons.push(problem),
+                    Ok(None) => {}
+                }
+            }
+            Action::Play { card, target } => {
+                let Some(deck) = self.deck(e) else {
+                    return format!("{name} has no cards");
+                };
+                if !deck.hand.contains(&card) {
+                    reasons.push(format!("{name} has no '{card}' card in hand (hand: {})", card_keys(&deck.hand)));
+                }
+                if ap < card.ap_cost() {
+                    reasons.push(format!("{name} has {ap} AP, a card needs {}", card.ap_cost()));
+                }
+                match (card, target) {
+                    (Card::Jab, None) => reasons.push("jab needs a target: 'play jab <unit id>'".to_string()),
+                    (Card::Jab, Some(t)) => match self.target_problem(t) {
+                        Err(alone) => return alone,
+                        Ok(Some(problem)) => reasons.push(problem),
+                        Ok(None) => {}
+                    },
+                    (_, Some(_)) => reasons.push(format!("{card} takes no target: use 'play {card}'")),
+                    (Card::Aim, None) if deck.aimed => reasons.push(format!("{name} is already aimed")),
+                    (Card::Brace, None) if deck.braced => reasons.push(format!("{name} is already braced")),
+                    _ => {}
                 }
             }
             Action::EndTurn => {}
         }
-        "it does not fit the current state".to_string()
+        if reasons.is_empty() {
+            return "it does not fit the current state".to_string();
+        }
+        reasons.join("; ")
     }
 
-    /// Legal actions of the active unit (squad or enemy). Empty when the game is over.
+    /// Checks unit id `target` as the target of an attack or jab by the active unit.
+    /// `Err` for a problem that makes other checks meaningless (unknown id, own side),
+    /// `Ok(Some)` when the target is not adjacent, `Ok(None)` when the target is fine.
+    fn target_problem(&self, target: u32) -> Result<Option<String>, String> {
+        let e = self.active_unit();
+        let Some(t) = self.entity_by_id(target) else {
+            return Err(format!("no living unit has id {target}"));
+        };
+        if self.unit(t).faction == self.unit(e).faction {
+            return Err(format!("{} is on your side", self.label(t)));
+        }
+        let d = self.pos(e).distance(self.pos(t));
+        Ok((d != 1).then(|| format!("{} is not adjacent (distance {d})", self.label(t))))
+    }
+
+    /// Ids of living units of the other faction next to `e`, sorted.
+    fn adjacent_foes(&self, e: Entity) -> Vec<u32> {
+        let faction = self.unit(e).faction;
+        let mut ids: Vec<u32> = self
+            .pos(e)
+            .neighbors()
+            .into_iter()
+            .filter_map(|n| self.unit_at(n))
+            .filter(|t| self.unit(*t).faction != faction)
+            .map(|t| self.unit(t).id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Legal actions of the active unit (squad or enemy), in this order: moves, attacks, card
+    /// plays (aim, brace, then jab by target id), `end_turn`. Empty when the game is over.
     pub(crate) fn legal_actions_raw(&self) -> Vec<Action> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -526,7 +680,6 @@ impl Game {
         let e = self.active_unit();
         let ap = self.vitals(e).ap;
         let here = self.pos(e);
-        let faction = self.unit(e).faction;
         let mut out = Vec::new();
         if ap >= Action::MOVE_AP {
             for n in here.neighbors() {
@@ -536,21 +689,47 @@ impl Game {
             }
         }
         if ap >= Action::ATTACK_AP {
-            let mut targets: Vec<u32> = here
-                .neighbors()
-                .into_iter()
-                .filter_map(|n| self.unit_at(n))
-                .filter(|t| self.unit(*t).faction != faction)
-                .map(|t| self.unit(t).id)
-                .collect();
-            targets.sort_unstable();
-            out.extend(targets.into_iter().map(|target| Action::Attack { target }));
+            out.extend(self.adjacent_foes(e).into_iter().map(|target| Action::Attack { target }));
+        }
+        // Enemies have no deck, so they never get play actions.
+        if let Some(deck) = self.deck(e) {
+            for card in Card::ALL {
+                if !deck.hand.contains(&card) || ap < card.ap_cost() {
+                    continue;
+                }
+                match card {
+                    Card::Aim if !deck.aimed => out.push(Action::Play { card, target: None }),
+                    Card::Brace if !deck.braced => out.push(Action::Play { card, target: None }),
+                    Card::Jab => out.extend(
+                        self.adjacent_foes(e).into_iter().map(|t| Action::Play { card, target: Some(t) }),
+                    ),
+                    _ => {}
+                }
+            }
         }
         out.push(Action::EndTurn);
         out
     }
 
+    /// `Attack Blightling a [4] at (-1, 0), HP 8/8, 3 damage, 75% to hit (base 75).`
+    fn strike_description(&self, verb: &str, me: Entity, t: Entity, dmg: u32) -> (String, HitChance) {
+        let hit = self.hit_chance(me, t);
+        let text = format!(
+            "{verb} {} at {}, HP {}/{}, {dmg} damage, {}.",
+            self.label(t),
+            self.pos(t),
+            self.vitals(t).hp,
+            self.stats(t).max_hp,
+            hit.describe()
+        );
+        (text, hit)
+    }
+
     pub fn legal_actions(&self) -> Vec<ActionInfo> {
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        let me = self.active_unit();
         self.legal_actions_raw()
             .into_iter()
             .map(|a| {
@@ -561,21 +740,19 @@ impl Game {
                         format!("Move to the adjacent hex {to} ({t:?}). Arguments are absolute target coordinates.")
                     }
                     Action::Attack { target } => {
-                        let me = self.active_unit();
                         let t = self.entity_by_id(*target).expect("attack target");
-                        let dmg = self.stats(me).damage;
-                        let hit = self.hit_chance(me, t);
+                        let (text, hit) = self.strike_description("Attack", me, t, self.stats(me).damage);
                         hit_chance = Some(hit.chance);
-                        format!(
-                            "Attack {} at {}, HP {}/{}, {dmg} damage, {}.",
-                            self.label(t),
-                            self.pos(t),
-                            self.vitals(t).hp,
-                            self.stats(t).max_hp,
-                            hit.describe()
-                        )
+                        text
                     }
-                    Action::EndTurn => match self.vitals(self.active_unit()).ap {
+                    Action::Play { card: Card::Jab, target: Some(target) } => {
+                        let t = self.entity_by_id(*target).expect("jab target");
+                        let (text, hit) = self.strike_description("Jab", me, t, JAB_DAMAGE);
+                        hit_chance = Some(hit.chance);
+                        text
+                    }
+                    Action::Play { card, .. } => card.rules_text(),
+                    Action::EndTurn => match self.vitals(me).ap {
                         0 => "End the turn of the active unit.".to_string(),
                         ap => format!("End the turn of the active unit ({ap} AP unused, lost)."),
                     },
@@ -615,29 +792,67 @@ impl Game {
             }
             Action::Attack { target } => {
                 let t = self.entity_by_id(target).expect("attack target");
-                let chance = self.hit_chance(e, t).chance;
-                // The attack costs its AP whether it hits or misses.
-                let ap = self.spend_ap(e, action.ap_cost());
-                let roll = self.roll_percent();
-                let target_name = self.unit(t).name.clone();
-                let head = format!("{name} attacks {target_name} [{target}]: {chance}% to hit, roll {roll}");
-                if roll >= chance {
-                    let msg = format!("{head}, MISS. AP left: {ap}.");
-                    self.log(msg.clone());
-                    return msg;
-                }
                 let dmg = self.stats(e).damage;
-                let hp = self.damage(t, dmg);
-                let max_hp = self.stats(t).max_hp;
-                let msg = format!("{head}, HIT for {dmg} damage. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
-                self.log(msg.clone());
-                if hp == 0 {
-                    self.destroy(t);
+                self.strike(e, t, "attacks", dmg, action.ap_cost())
+            }
+            Action::Play { card, target } => {
+                let discarded = self.deck_mut(e).discard_from_hand(card);
+                debug_assert!(discarded, "{name} played {card} without the card in hand");
+                match card {
+                    Card::Jab => {
+                        let t = self.entity_by_id(target.expect("jab target")).expect("jab target");
+                        self.strike(e, t, "jabs", JAB_DAMAGE, card.ap_cost())
+                    }
+                    Card::Aim => {
+                        self.deck_mut(e).aimed = true;
+                        let ap = self.spend_ap(e, card.ap_cost());
+                        let msg = format!(
+                            "{name} plays Aim: {AIM_BONUS:+} to hit on the next attack or jab of {name} this turn. AP left: {ap}."
+                        );
+                        self.log(msg.clone());
+                        msg
+                    }
+                    Card::Brace => {
+                        self.deck_mut(e).braced = true;
+                        let ap = self.spend_ap(e, card.ap_cost());
+                        let msg = format!(
+                            "{name} plays Brace: attacks on {name} get {BRACE_MODIFIER:+} to hit until {name}'s next turn. AP left: {ap}."
+                        );
+                        self.log(msg.clone());
+                        msg
+                    }
                 }
-                msg
             }
             Action::EndTurn => self.end_turn(),
         }
+    }
+
+    /// An attack or jab by `e` on `t` for `dmg` damage that costs `cost` AP, hit or miss.
+    /// Uses up an Aim of `e`. Logs and returns the event, for example
+    /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 7/8. AP left: 0.`
+    fn strike(&mut self, e: Entity, t: Entity, verb: &str, dmg: u32, cost: u32) -> String {
+        let name = self.unit(e).name.clone();
+        let hit = self.hit_chance(e, t);
+        if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
+            deck.aimed = false;
+        }
+        let ap = self.spend_ap(e, cost);
+        let roll = self.roll_percent();
+        let target_name = self.unit(t).name.clone();
+        let head = format!("{name} {verb} {}: {}, roll {roll}", self.label(t), hit.describe());
+        if roll >= hit.chance {
+            let msg = format!("{head}, MISS. AP left: {ap}.");
+            self.log(msg.clone());
+            return msg;
+        }
+        let hp = self.damage(t, dmg);
+        let max_hp = self.stats(t).max_hp;
+        let msg = format!("{head}, HIT for {dmg} damage. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
+        self.log(msg.clone());
+        if hp == 0 {
+            self.destroy(t);
+        }
+        msg
     }
 
     /// Runs enemy turns until a squad unit is active or the game is over.
@@ -681,6 +896,12 @@ impl Game {
                     speed: s.speed,
                     damage: s.damage,
                     active: Some(*e) == active,
+                    cards: self.deck(*e).map(|d| CardsView {
+                        hand: d.hand.clone(),
+                        draw_pile: d.draw.len(),
+                        discard_pile: d.discard.len(),
+                    }),
+                    statuses: self.deck(*e).map(Deck::statuses).unwrap_or_default(),
                 }
             })
             .collect();
@@ -714,8 +935,16 @@ impl Game {
             let v = self.vitals(a);
             out += &format!("ROUND {} | active unit: {} [{}] | AP {}/{}\n", self.round, u.name, u.id, v.ap, self.stats(a).max_ap);
         }
-        out += "RULES: move = 1 AP to an adjacent passable free hex; attack = 2 AP, an adjacent enemy only, \
-                hit chance applies; unused AP is lost at the end of a turn.\n";
+        out += &format!(
+            "RULES: move = {} AP to an adjacent passable free hex; attack = {} AP, an adjacent enemy only, \
+             hit chance applies; card = {} AP, play with 'play <card> [target]'; a unit draws up to {HAND_SIZE} \
+             cards at the start of its turn; unused AP is lost at the end of a turn.\n",
+            Action::MOVE_AP,
+            Action::ATTACK_AP,
+            cards::CARD_AP
+        );
+        let card_rules: Vec<String> = Card::ALL.into_iter().map(Card::rules_text).collect();
+        out += &format!("CARDS: {}\n", card_rules.join(" "));
         out += "Goal: destroy all enemies. The squad loses when all its units are destroyed.\n";
         let order: Vec<String> = self
             .order
@@ -748,6 +977,17 @@ impl Game {
                 s.damage,
                 mark
             );
+            // Squad units only: enemies have no deck. Statuses change hit chances, so they are shown.
+            if let Some(d) = self.deck(*e) {
+                let statuses = d.statuses();
+                let status = if statuses.is_empty() { "none".to_string() } else { statuses.join(", ") };
+                out += &format!(
+                    "      hand: {} | draw pile {} | discard {} | status: {status}\n",
+                    card_keys(&d.hand),
+                    d.draw.len(),
+                    d.discard.len()
+                );
+            }
         }
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q)\n";
@@ -895,6 +1135,32 @@ impl Game {
     pub(crate) fn test_rejection(&mut self, action: &str) -> String {
         let a = Action::parse(action).expect("parse");
         self.act(&a).expect_err("the action must be rejected")
+    }
+
+    /// Parses and does an action that must be accepted. Returns the result text.
+    pub(crate) fn test_act(&mut self, action: &str) -> String {
+        let a = Action::parse(action).expect("parse");
+        self.act(&a).unwrap_or_else(|e| panic!("'{action}' must be accepted: {e}"))
+    }
+
+    /// The deck of squad unit `id`.
+    pub(crate) fn test_deck(&self, id: u32) -> &Deck {
+        self.deck(self.test_entity(id)).expect("a squad unit with a deck")
+    }
+
+    /// Sets the piles of squad unit `id`. `draw[0]` is drawn first. Statuses are unchanged.
+    pub(crate) fn test_set_piles(&mut self, id: u32, draw: &[Card], hand: &[Card], discard: &[Card]) {
+        let e = self.test_entity(id);
+        let mut deck = self.deck_mut(e);
+        deck.draw = draw.to_vec();
+        deck.hand = hand.to_vec();
+        deck.discard = discard.to_vec();
+    }
+
+    /// Sets the hand of squad unit `id` and keeps its other piles.
+    pub(crate) fn test_set_hand(&mut self, id: u32, hand: &[Card]) {
+        let e = self.test_entity(id);
+        self.deck_mut(e).hand = hand.to_vec();
     }
 }
 
@@ -1073,7 +1339,7 @@ mod tests {
         let msg = g.act(&Action::Attack { target: 4 }).unwrap();
         assert_eq!(
             msg,
-            "Ada attacks Blightling a [4]: 75% to hit, roll 42, HIT for 3 damage. Blightling a HP 5/8. AP left: 1."
+            "Ada attacks Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 3 damage. Blightling a HP 5/8. AP left: 1."
         );
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
         assert_eq!(g.vitals(g.test_entity(4)).hp, 5);
@@ -1097,12 +1363,15 @@ mod tests {
     fn hit_chance_base() {
         let g = ada_next_to_blightling_a();
         let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
-        assert_eq!(hit, HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0 });
+        assert_eq!(hit, HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0, aim: 0, brace: 0 });
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
         assert_eq!(info.hit_chance, Some(75));
         assert!(info.description.contains("75% to hit (base 75)."), "{}", info.description);
-        // Moves and end_turn have no hit chance.
-        assert!(g.legal_actions().iter().filter(|a| !a.action.starts_with("attack")).all(|a| a.hit_chance.is_none()));
+        // Moves, aim, brace and end_turn have no hit chance; attacks and jabs have one.
+        for a in g.legal_actions() {
+            let strikes = a.action.starts_with("attack") || a.action.starts_with("play jab");
+            assert_eq!(a.hit_chance.is_some(), strikes, "{}", a.action);
+        }
     }
 
     #[test]
@@ -1152,9 +1421,15 @@ mod tests {
         assert_eq!(clamp_hit(95), 95);
         assert_eq!(clamp_hit(96), 95);
         assert_eq!(clamp_hit(1000), 95);
-        assert_eq!(HitChance::new(BASE_HIT, -500, 0).chance, 5);
-        assert_eq!(HitChance::new(BASE_HIT, 0, 500).chance, 95);
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS).chance, 70);
+        assert_eq!(HitChance::new(BASE_HIT, -500, 0, 0, 0).chance, 5);
+        assert_eq!(HitChance::new(BASE_HIT, 0, 500, 0, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0).chance, 70);
+        // Aim and brace add up with the rest, and the result is clamped as before.
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, AIM_BONUS, BRACE_MODIFIER);
+        assert_eq!(all.chance, 70);
+        assert_eq!(all.describe(), "70% to hit (base 75, cover -25, flank +20, aim +20, brace -20)");
+        assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, AIM_BONUS, 0).chance, 95);
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, 0, BRACE_MODIFIER).describe(), "30% to hit (base 75, cover -25, brace -20)");
     }
 
     #[test]
@@ -1171,7 +1446,7 @@ mod tests {
         let mut g = ada_next_to_blightling_a();
         g.test_force_rolls(&[99]);
         let msg = g.act(&Action::Attack { target: 4 }).unwrap();
-        assert_eq!(msg, "Ada attacks Blightling a [4]: 75% to hit, roll 99, MISS. AP left: 1.");
+        assert_eq!(msg, "Ada attacks Blightling a [4]: 75% to hit (base 75), roll 99, MISS. AP left: 1.");
         assert!(g.test_event_texts().last().unwrap().contains("MISS"));
         assert_eq!(g.vitals(g.test_entity(4)).hp, 8);
         assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
@@ -1257,6 +1532,12 @@ mod tests {
         assert!(rules.contains("an adjacent enemy only"), "{rules}");
         assert!(rules.contains("move = 1 AP to an adjacent passable free hex"), "{rules}");
         assert!(rules.contains("hit chance applies"), "{rules}");
+        assert!(
+            rules.contains(
+                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn"
+            ),
+            "{rules}"
+        );
         assert!(rules.contains("unused AP is lost at the end of a turn."), "{rules}");
         assert!(!text.contains("Rule: "));
         assert!(text.contains("Goal: destroy all enemies."));
@@ -1369,7 +1650,8 @@ mod tests {
 
     #[test]
     fn replay_is_deterministic() {
-        // A fixed policy: attack when possible, otherwise cycle through the legal actions.
+        // A fixed policy: attack when possible; on even steps play a card when possible;
+        // otherwise cycle through the legal actions.
         let mut a = Game::new(99);
         let mut script = Vec::new();
         for step in 0..300usize {
@@ -1377,15 +1659,16 @@ mod tests {
                 break;
             }
             let legal = a.legal_actions_raw();
-            let action = legal
-                .iter()
-                .find(|x| matches!(x, Action::Attack { .. }))
-                .cloned()
+            let find = |pred: fn(&Action) -> bool| legal.iter().find(|x| pred(x)).cloned();
+            let action = find(|x| matches!(x, Action::Attack { .. }))
+                .or_else(|| if step % 2 == 0 { find(|x| matches!(x, Action::Play { .. })) } else { None })
                 .unwrap_or_else(|| legal[step % legal.len()].clone());
             a.act(&action).unwrap();
             script.push(action);
         }
         assert!(script.len() > 20);
+        // Cards are part of the replay.
+        assert!(script.iter().any(|x| matches!(x, Action::Play { .. })), "{script:?}");
         // Rolls are involved: both hits and misses happened.
         assert!(a.events().iter().any(|e| e.text.contains(", HIT for ")));
         assert!(a.events().iter().any(|e| e.text.contains(", MISS.")));
@@ -1401,14 +1684,486 @@ mod tests {
 
     #[test]
     fn parse_roundtrip() {
-        for s in ["move 1 -1", "attack 4", "end_turn"] {
+        for s in ["move 1 -1", "attack 4", "end_turn", "play aim", "play brace", "play jab 4"] {
             assert_eq!(Action::parse(s).unwrap().to_string(), s);
         }
         assert_eq!(Action::parse("move (1, -1)").unwrap(), Action::Move { to: Hex::new(1, -1) });
         assert_eq!(Action::parse("attack [4]").unwrap(), Action::Attack { target: 4 });
         assert!(Action::parse("attack a").is_err());
         let err = Action::parse("fly 1 2").unwrap_err();
-        assert!(err.contains("move, attack, end_turn"), "{err}");
+        assert!(err.contains("move, attack, play, end_turn"), "{err}");
+
+        assert_eq!(Action::parse("play aim").unwrap(), Action::Play { card: Card::Aim, target: None });
+        assert_eq!(Action::parse("play brace").unwrap(), Action::Play { card: Card::Brace, target: None });
+        assert_eq!(Action::parse("play jab [4]").unwrap(), Action::Play { card: Card::Jab, target: Some(4) });
+        // Jab without a target parses; act rejects it with a reason.
+        assert_eq!(Action::parse("play jab").unwrap(), Action::Play { card: Card::Jab, target: None });
+        let err = Action::parse("play fly").unwrap_err();
+        assert!(err.contains("aim, brace, jab"), "{err}");
+        assert!(Action::parse("play").unwrap_err().contains("aim, brace, jab"));
+        assert!(Action::parse("play jab x").unwrap_err().contains("bad unit id"));
+        assert!(Action::parse("play aim 4").unwrap_err().contains("aim takes no target"));
+        assert!(Action::parse("play jab 4 5").is_err());
+
+        // The JSON form round-trips too.
+        let jab = Action::Play { card: Card::Jab, target: Some(4) };
+        let json = serde_json::to_value(&jab).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "play", "card": "jab", "target": 4 }));
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), jab);
+    }
+
+    // ----- Cards -----
+
+    const AIM: Action = Action::Play { card: Card::Aim, target: None };
+    const BRACE: Action = Action::Play { card: Card::Brace, target: None };
+
+    /// (hand, draw pile, discard pile) sizes of squad unit `id`.
+    fn pile_sizes(g: &Game, id: u32) -> (usize, usize, usize) {
+        let d = g.test_deck(id);
+        (d.hand.len(), d.draw.len(), d.discard.len())
+    }
+
+    fn sorted(cards: &[Card]) -> Vec<Card> {
+        let mut v = cards.to_vec();
+        v.sort();
+        v
+    }
+
+    fn jab_4_info(g: &Game) -> ActionInfo {
+        g.legal_actions().into_iter().find(|a| a.action == "play jab 4").expect("play jab 4 is legal")
+    }
+
+    #[test]
+    fn starting_decks() {
+        for seed in [1, 2, 3, 7, 42] {
+            let g = Game::new(seed);
+            for (id, deck) in [(1, cards::ADA_DECK), (2, cards::BRASK_DECK), (3, cards::COG_DECK)] {
+                let d = g.test_deck(id);
+                assert_eq!(d.all_cards(), sorted(&deck), "seed {seed}, unit {id}");
+                assert_eq!(d.all_cards().len(), 6);
+                assert!(d.discard.is_empty() && !d.aimed && !d.braced, "seed {seed}, unit {id}");
+            }
+            // Ada drew at the start of her first turn; Brask and Cog have not had a turn yet.
+            assert_eq!(pile_sizes(&g, 1), (HAND_SIZE, 4, 0), "seed {seed}");
+            assert_eq!(pile_sizes(&g, 2), (0, 6, 0), "seed {seed}");
+            assert_eq!(pile_sizes(&g, 3), (0, 6, 0), "seed {seed}");
+            for id in [4, 5, 6] {
+                assert!(g.deck(g.test_entity(id)).is_none(), "seed {seed}: enemy {id} has a deck");
+            }
+        }
+        // The given mix: Ada aim x3, jab x2, brace x1; Brask brace x3, jab x2, aim x1; Cog 2 of each.
+        use Card::{Aim, Brace, Jab};
+        assert_eq!(sorted(&cards::ADA_DECK), [Aim, Aim, Aim, Brace, Jab, Jab]);
+        assert_eq!(sorted(&cards::BRASK_DECK), [Aim, Brace, Brace, Brace, Jab, Jab]);
+        assert_eq!(sorted(&cards::COG_DECK), [Aim, Aim, Brace, Brace, Jab, Jab]);
+    }
+
+    #[test]
+    fn deck_shuffle_deterministic() {
+        // Decks of the living squad units.
+        let decks = |g: &Game| -> Vec<Deck> {
+            (1..=3).filter_map(|id| g.entity_by_id(id)).filter_map(|e| g.deck(e).cloned()).collect()
+        };
+        for seed in [1, 2, 3, 7, 42] {
+            assert_eq!(decks(&Game::new(seed)), decks(&Game::new(seed)), "seed {seed}");
+        }
+        // The shuffle is real: Ada's hand order differs between some of the seeds 1, 2 and 3.
+        let hands: Vec<Vec<Card>> = [1, 2, 3].into_iter().map(|s| Game::new(s).test_deck(1).hand.clone()).collect();
+        assert!(hands.iter().any(|h| *h != hands[0]), "{hands:?}");
+
+        // The same actions give the same piles later on, reshuffles included.
+        // Policy: play a card when possible, else end the turn.
+        let play = |seed: u64| {
+            let mut g = Game::new(seed);
+            for _ in 0..80 {
+                if g.outcome().is_some() {
+                    break;
+                }
+                let legal = g.legal_actions_raw();
+                let action = legal.iter().find(|a| matches!(a, Action::Play { .. })).unwrap_or(&Action::EndTurn).clone();
+                g.act(&action).unwrap();
+            }
+            (decks(&g), g.events().to_vec())
+        };
+        let first = play(3);
+        assert_eq!(first, play(3));
+        assert!(first.1.iter().any(|e| e.text.contains("discarded cards into a new draw pile")));
+    }
+
+    #[test]
+    fn draw_at_turn_start() {
+        // Blightling a next to Ada, so a jab is possible too.
+        let mut g = ada_next_to_blightling_a();
+        assert_eq!(pile_sizes(&g, 1), (2, 4, 0));
+        let hand = card_keys(&g.test_deck(1).hand);
+        assert!(g.test_event_texts().contains(&format!("Ada draws {hand}. Hand: {hand}.").as_str()));
+
+        let play = g.legal_actions_raw().into_iter().find(|a| matches!(a, Action::Play { .. })).expect("a card to play");
+        let Action::Play { card, .. } = play else { unreachable!() };
+        let kept = {
+            let mut hand = g.test_deck(1).hand.clone();
+            hand.remove(hand.iter().position(|c| *c == card).unwrap());
+            hand[0]
+        };
+        g.act(&play).unwrap();
+        g.act(&Action::EndTurn).unwrap();
+        assert_eq!(pile_sizes(&g, 1), (1, 4, 1));
+        assert_eq!(g.test_deck(1).discard, [card]);
+
+        // Cog and Brask end their turns; round 2 starts with Blightling a, then Ada.
+        g.act(&Action::EndTurn).unwrap();
+        g.act(&Action::EndTurn).unwrap();
+        assert_eq!((g.round(), active_name(&g)), (2, "Ada"));
+        assert_eq!(pile_sizes(&g, 1), (2, 3, 1));
+        // The unplayed card stayed in the hand; one new card was drawn.
+        let d = g.test_deck(1);
+        assert_eq!(d.hand[0], kept);
+        let expected = format!("Ada draws {}. Hand: {}.", d.hand[1], card_keys(&d.hand));
+        assert!(g.events().iter().any(|e| e.round == 2 && e.text == expected), "{:?}", g.test_event_texts());
+        // Cog and Brask drew at the start of their first turns.
+        assert_eq!(pile_sizes(&g, 3).0, 2);
+        assert_eq!(pile_sizes(&g, 2).0, 2);
+        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Cog draws ")));
+    }
+
+    #[test]
+    fn reshuffle_when_draw_pile_empty() {
+        let mut g = Game::new(1);
+        // Cog acts after Ada: an empty draw pile and 3 discarded cards.
+        g.test_set_piles(3, &[], &[], &[Card::Aim, Card::Jab, Card::Brace]);
+        let first = g.events().len();
+        g.act(&Action::EndTurn).unwrap();
+        assert_eq!(active_name(&g), "Cog");
+        let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
+        let shuffle = texts.iter().position(|t| *t == "Cog shuffles 3 discarded cards into a new draw pile.");
+        let shuffle = shuffle.unwrap_or_else(|| panic!("no shuffle event: {texts:?}"));
+        assert_eq!(pile_sizes(&g, 3), (2, 1, 0));
+        let d = g.test_deck(3);
+        assert_eq!(d.all_cards(), [Card::Aim, Card::Brace, Card::Jab]);
+        let hand = card_keys(&d.hand);
+        // The draw event comes right after the shuffle event.
+        assert_eq!(texts[shuffle + 1], format!("Cog draws {hand}. Hand: {hand}."));
+
+        // Both piles empty: nothing is drawn and no draw event is logged.
+        g.test_set_piles(2, &[], &[], &[]);
+        let first = g.events().len();
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b; then Brask.
+        assert_eq!(active_name(&g), "Brask");
+        assert_eq!(pile_sizes(&g, 2), (0, 0, 0));
+        assert!(
+            !g.events()[first..].iter().any(|e| e.text.starts_with("Brask draws") || e.text.starts_with("Brask shuffles"))
+        );
+    }
+
+    #[test]
+    fn play_aim() {
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Aim, Card::Aim]);
+        let (ada, a) = (g.test_entity(1), g.test_entity(4));
+        let info = g.legal_actions().into_iter().find(|i| i.action == "play aim").expect("play aim is legal");
+        assert_eq!((info.ap_cost, info.hit_chance), (1, None));
+        assert_eq!(info.description, Card::Aim.rules_text());
+
+        let msg = g.test_act("play aim");
+        assert_eq!(msg, "Ada plays Aim: +20 to hit on the next attack or jab of Ada this turn. AP left: 2.");
+        assert_eq!(g.test_event_texts().last(), Some(&msg.as_str()));
+        assert_eq!(g.vitals(ada).ap, 2);
+        let hit = g.hit_chance(ada, a);
+        assert_eq!((hit.aim, hit.chance), (AIM_BONUS, 95));
+        let desc = attack_4_description(&g);
+        assert!(desc.contains("95% to hit (base 75, aim +20)."), "{desc}");
+        assert!(g.test_deck(1).aimed);
+        assert_eq!((g.test_deck(1).hand.as_slice(), g.test_deck(1).discard.as_slice()), (&[Card::Aim][..], &[Card::Aim][..]));
+        assert!(g.render_text().contains("status: aimed\n"));
+
+        // A second aim while aimed: not listed and rejected.
+        assert!(!g.legal_actions_raw().contains(&AIM));
+        let err = g.test_rejection("play aim");
+        assert!(err.contains("Ada is already aimed"), "{err}");
+
+        // One attack uses up the aim.
+        g.test_force_rolls(&[0]);
+        let msg = g.test_act("attack 4");
+        assert!(msg.contains("95% to hit (base 75, aim +20), roll 0, HIT for 3 damage."), "{msg}");
+        assert!(!g.test_deck(1).aimed);
+        assert_eq!(g.hit_chance(ada, a).aim, 0);
+
+        // An aim that was not used is gone after end_turn.
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Aim, Card::Jab]);
+        g.test_act("play aim");
+        g.test_act("end_turn");
+        assert!(!g.test_deck(1).aimed);
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).aim, 0);
+    }
+
+    #[test]
+    fn play_brace() {
+        let mut g = Game::new(1);
+        // Blightling b next to Ada only (Brask and Cog are 2 hexes away, Blightling a is not next to Ada).
+        g.test_place(5, Hex::new(-1, 0));
+        g.test_set_hand(1, &[Card::Brace, Card::Jab]);
+        let (ada, b) = (g.test_entity(1), g.test_entity(5));
+        assert_eq!(g.hit_chance(b, ada).chance, 75);
+        assert_eq!(jab_info_description(&g, 5), "Jab Blightling b [5] at (-1, 0), HP 8/8, 1 damage, 75% to hit (base 75).");
+
+        let msg = g.test_act("play brace");
+        assert_eq!(msg, "Ada plays Brace: attacks on Ada get -20 to hit until Ada's next turn. AP left: 2.");
+        assert!(g.test_deck(1).braced);
+        assert!(!g.legal_actions_raw().contains(&BRACE));
+        let hit = g.hit_chance(b, ada);
+        assert_eq!((hit.brace, hit.chance), (BRACE_MODIFIER, 55));
+        // Brace changes only attacks on Ada: Ada's own jab is unchanged.
+        assert_eq!(g.hit_chance(ada, b).brace, 0);
+        assert!(g.render_text().contains("status: braced\n"));
+        assert_eq!(g.snapshot()["units"][0]["statuses"], serde_json::json!(["braced"]));
+
+        g.test_force_rolls(&[99]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        // Brace lasts past the end of Ada's turn.
+        assert!(g.test_deck(1).braced);
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b attacks Ada.
+        let texts = g.test_event_texts();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Ada [1]: ")).expect("b attacks Ada");
+        assert_eq!(*attack, "Blightling b attacks Ada [1]: 55% to hit (base 75, brace -20), roll 99, MISS. AP left: 1.");
+        assert!(g.test_deck(1).braced);
+
+        // Brask, Blightling c, round 2: Blightling a, then Ada's turn starts and the brace ends.
+        g.act(&Action::EndTurn).unwrap();
+        assert_eq!((g.round(), active_name(&g)), (2, "Ada"));
+        assert!(!g.test_deck(1).braced);
+        assert_eq!(g.hit_chance(b, ada).brace, 0);
+        assert!(g.legal_actions_raw().contains(&BRACE) || !g.test_deck(1).hand.contains(&Card::Brace));
+    }
+
+    fn jab_info_description(g: &Game, target: u32) -> String {
+        let action = format!("play jab {target}");
+        g.legal_actions().into_iter().find(|a| a.action == action).expect("the jab is legal").description
+    }
+
+    #[test]
+    fn play_jab() {
+        // A low roll hits for 1 damage.
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Jab, Card::Jab]);
+        let a = g.test_entity(4);
+        let info = jab_4_info(&g);
+        assert_eq!(info.ap_cost, 1);
+        assert_eq!(info.description, "Jab Blightling a [4] at (-1, 0), HP 8/8, 1 damage, 75% to hit (base 75).");
+        assert_eq!(info.hit_chance, Some(75));
+        // Two jab cards, one target: listed once.
+        assert_eq!(g.legal_actions().iter().filter(|i| i.action.starts_with("play jab")).count(), 1);
+        g.test_force_rolls(&[42]);
+        let msg = g.test_act("play jab 4");
+        assert_eq!(
+            msg,
+            "Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 7/8. AP left: 2."
+        );
+        assert!(msg.contains("jabs") && msg.contains("HIT for 1 damage"));
+        assert_eq!(g.vitals(a).hp, 7);
+
+        // Roll 99 misses: no damage, but the AP is spent.
+        g.test_force_rolls(&[99]);
+        let msg = g.test_act("play jab 4");
+        assert!(msg.contains("roll 99, MISS. AP left: 1."), "{msg}");
+        assert_eq!(g.vitals(a).hp, 7);
+        assert_eq!(g.vitals(g.test_entity(1)).ap, 1);
+        assert_eq!(pile_sizes(&g, 1), (0, 4, 2));
+        assert!(!g.legal_actions_raw().iter().any(|x| matches!(x, Action::Play { .. })));
+
+        // A jab after aim gets aim +20 and uses up the aim.
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Aim, Card::Jab]);
+        g.test_act("play aim");
+        assert!(jab_4_info(&g).description.contains("95% to hit (base 75, aim +20)."));
+        g.test_force_rolls(&[0]);
+        let msg = g.test_act("play jab 4");
+        assert!(msg.starts_with("Ada jabs Blightling a [4]: 95% to hit (base 75, aim +20), roll 0, HIT"), "{msg}");
+        assert!(!g.test_deck(1).aimed);
+
+        // A jab can kill a target with 1 HP.
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Jab]);
+        g.test_set_hp(4, 1);
+        g.test_force_rolls(&[0]);
+        let msg = g.test_act("play jab 4");
+        assert!(msg.ends_with("HIT for 1 damage. Blightling a HP 0/8. AP left: 2."), "{msg}");
+        assert!(g.test_event_texts().contains(&"Blightling a is destroyed."));
+        assert!(g.entity_by_id(4).is_none());
+        assert_eq!(active_name(&g), "Ada");
+    }
+
+    #[test]
+    fn play_actions_listed_in_card_order() {
+        let mut g = ada_next_to_blightling_a();
+        // Blightling b next to Ada too: one jab for each adjacent enemy, by id.
+        g.test_place(5, Hex::new(0, -1));
+        // Three cards in hand (more than a normal hand) to see all kinds at once.
+        g.test_set_hand(1, &[Card::Jab, Card::Brace, Card::Aim]);
+        let plays: Vec<String> = g
+            .legal_actions_raw()
+            .iter()
+            .filter(|a| matches!(a, Action::Play { .. }))
+            .map(|a| a.to_string())
+            .collect();
+        assert_eq!(plays, ["play aim", "play brace", "play jab 4", "play jab 5"]);
+        // Plays come after attacks and before end_turn.
+        let all: Vec<String> = g.legal_actions_raw().iter().map(|a| a.to_string()).collect();
+        assert_eq!(all.last().map(String::as_str), Some("end_turn"));
+        assert!(all.iter().position(|a| a == "attack 5") < all.iter().position(|a| a == "play aim"));
+        // With 0 AP no card can be played.
+        g.test_set_ap(1, 0);
+        assert_eq!(g.legal_actions_raw(), [Action::EndTurn]);
+    }
+
+    #[test]
+    fn play_rejections() {
+        let reject = |g: &mut Game, action: &str| -> String {
+            let err = g.test_rejection(action);
+            assert!(err.starts_with(&format!("'{action}' is not a legal action now: ")), "{err}");
+            err
+        };
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
+        let err = reject(&mut g, "play jab 4");
+        assert!(err.contains("Ada has no 'jab' card in hand (hand: aim, brace)"), "{err}");
+
+        g.test_set_hand(1, &[Card::Jab]);
+        assert!(reject(&mut g, "play jab").contains("jab needs a target: 'play jab <unit id>'"));
+        let err = reject(&mut g, "play jab 6");
+        assert!(err.contains("Blightling c [6] is not adjacent (distance "), "{err}");
+        assert!(reject(&mut g, "play jab 99").contains("no living unit has id 99"));
+        // On your side returns alone, even without a jab card in hand.
+        g.test_set_hand(1, &[Card::Brace, Card::Brace]);
+        assert_eq!(
+            reject(&mut g, "play jab 2"),
+            "'play jab 2' is not a legal action now: Brask [2] is on your side. Call the actions tool for the list."
+        );
+        // Aim and Brace take no target (only reachable through JSON).
+        let err = g.act(&Action::Play { card: Card::Brace, target: Some(4) }).unwrap_err();
+        assert!(err.contains("brace takes no target"), "{err}");
+
+        g.test_act("play brace");
+        assert!(reject(&mut g, "play brace").contains("Ada is already braced"));
+
+        g.test_set_ap(1, 0);
+        g.test_set_hand(1, &[Card::Aim]);
+        assert!(reject(&mut g, "play aim").contains("Ada has 0 AP, a card needs 1"));
+        // All failed checks at once.
+        g.test_set_hand(1, &[]);
+        let err = reject(&mut g, "play jab 6");
+        assert!(
+            err.contains("Ada has no 'jab' card in hand (hand: empty); Ada has 0 AP, a card needs 1; Blightling c [6] is not adjacent"),
+            "{err}"
+        );
+
+        // Nothing changed through the rejections.
+        assert_eq!(g.vitals(g.test_entity(4)).hp, 8);
+        assert_eq!(g.vitals(g.test_entity(2)).hp, 10);
+    }
+
+    #[test]
+    fn rejection_lists_all_reasons() {
+        let mut g = Game::new(1);
+        g.test_set_ap(1, 1);
+        let err = g.test_rejection("attack 6");
+        assert!(err.contains("an attack needs 2"), "{err}");
+        assert!(err.contains("not adjacent"), "{err}");
+        assert!(err.contains("Ada has 1 AP, an attack needs 2; Blightling c [6] is not adjacent (distance "), "{err}");
+
+        // Moves list every failed check too.
+        g.test_set_ap(1, 0);
+        let err = g.test_rejection("move 1 0");
+        assert!(err.contains(": Ada has 0 AP, a move needs 1; (1, 0) is occupied by Brask."), "{err}");
+
+        // Checks that make the others meaningless return alone.
+        let alone = |g: &mut Game, action: &str, reason: &str| {
+            assert_eq!(
+                g.test_rejection(action),
+                format!("'{action}' is not a legal action now: {reason}. Call the actions tool for the list.")
+            );
+        };
+        alone(&mut g, "move 9 9", "(9, 9) is off the map");
+        alone(&mut g, "attack 99", "no living unit has id 99");
+        alone(&mut g, "attack 2", "Brask [2] is on your side");
+    }
+
+    #[test]
+    fn enemy_attack_event_shows_breakdown() {
+        // Blightling b next to Ada and Brask; Brask has the lowest HP and stands on scrub.
+        let mut g = Game::new(1);
+        g.test_place(5, Hex::new(1, -1));
+        g.test_set_hp(2, 4);
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Scrub);
+        g.test_force_rolls(&[99]);
+        g.act(&Action::EndTurn).unwrap(); // Ada
+        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        let texts = g.test_event_texts();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Brask [2]: ")).expect("b attacks Brask");
+        assert!(attack.contains("(base 75, cover -25"), "{attack}");
+        assert!(attack.contains("MISS"), "{attack}");
+        let hit = g.hit_chance(g.test_entity(5), g.test_entity(2));
+        assert_eq!(*attack, format!("Blightling b attacks Brask [2]: {}, roll 99, MISS. AP left: 1.", hit.describe()));
+    }
+
+    #[test]
+    fn render_shows_cards() {
+        let g = Game::new(1);
+        let text = g.render_text();
+        let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
+        assert!(rules.contains("card = 1 AP, play with 'play <card> [target]'"), "{rules}");
+        assert!(rules.contains("a unit draws up to 2 cards at the start of its turn"), "{rules}");
+        assert!(rules.ends_with("unused AP is lost at the end of a turn."), "{rules}");
+        let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
+        for c in Card::ALL {
+            assert!(cards_line.contains(&c.rules_text()), "{cards_line}");
+        }
+
+        // A hand line right under each squad unit, none under enemies.
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.iter().filter(|l| l.starts_with("      hand: ")).count(), 3);
+        for (id, name) in [(1, "Ada"), (2, "Brask"), (3, "Cog")] {
+            let i = lines.iter().position(|l| l.starts_with(&format!("  [{id}] {name} "))).expect("unit line");
+            let d = g.test_deck(id);
+            let expected = format!(
+                "      hand: {} | draw pile {} | discard 0 | status: none",
+                card_keys(&d.hand),
+                d.draw.len()
+            );
+            assert_eq!(lines[i + 1], expected);
+        }
+        assert!(text.contains("      hand: empty | draw pile 6 | discard 0 | status: none\n"));
+        for id in [4, 5, 6] {
+            let i = lines.iter().position(|l| l.starts_with(&format!("  [{id}] Blightling"))).expect("enemy line");
+            assert!(!lines[i + 1].contains("hand:"));
+        }
+
+        // JSON: cards for squad units (without the draw order), null for enemies.
+        let snap = g.snapshot();
+        for u in snap["units"].as_array().unwrap() {
+            if u["faction"] == "squad" {
+                let cards = u["cards"].as_object().expect("cards for a squad unit");
+                let mut keys: Vec<&str> = cards.keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                assert_eq!(keys, ["discard_pile", "draw_pile", "hand"]);
+                assert!(u["cards"]["hand"].is_array());
+            } else {
+                assert!(u["cards"].is_null(), "{u}");
+            }
+            assert_eq!(u["statuses"], serde_json::json!([]));
+        }
+        let ada = &snap["units"][0];
+        let hand: Vec<&str> = g.test_deck(1).hand.iter().map(|c| c.key()).collect();
+        assert_eq!(ada["cards"]["hand"], serde_json::json!(hand));
+        assert_eq!((ada["cards"]["draw_pile"].as_u64(), ada["cards"]["discard_pile"].as_u64()), (Some(4), Some(0)));
+
+        // Both statuses at once.
+        let mut g = ada_next_to_blightling_a();
+        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
+        g.test_act("play aim");
+        g.test_act("play brace");
+        assert!(g.render_text().contains("      hand: empty | draw pile 4 | discard 2 | status: aimed, braced\n"));
+        assert_eq!(g.snapshot()["units"][0]["statuses"], serde_json::json!(["aimed", "braced"]));
     }
 
     #[test]
