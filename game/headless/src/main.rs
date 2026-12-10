@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -187,20 +187,20 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, hit chance rules, card rules, turn order, all squad units and enemies (HP, AP, the terrain each one stands on), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), and the hex map as text, plus the same state as JSON.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, hit chance rules, card rules, turn order, all squad units and enemies (HP, AP, the terrain each one stands on), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text, plus the same state as JSON.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), attacks on enemies within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), attacks on enemies within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), end_turn.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. Enemy turns run automatically after end_turn; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -450,6 +450,51 @@ mod tests {
         assert!(text.contains("  range 4"), "{text}");
         assert!(text.contains("distance -10 per hex beyond the first"), "{text}");
         assert!(text.contains("\"range\":4"), "{text}");
+    }
+
+    #[test]
+    fn tools_mention_mine() {
+        let act_desc = tool_description("act");
+        assert!(act_desc.contains("mine"), "{act_desc}");
+        assert!(act_desc.contains("'mine <q> <r>' costs 1 AP"), "{act_desc}");
+        assert!(act_desc.contains("'mine 1 -1'"), "{act_desc}");
+        let actions_desc = tool_description("actions");
+        assert!(actions_desc.contains("'mine <q> <r>', 1 AP"), "{actions_desc}");
+        let arg = tools()[2]["inputSchema"]["properties"]["action"]["description"].as_str().unwrap().to_string();
+        assert!(arg.contains("'mine <q> <r>' (absolute hex of an adjacent rock"), "{arg}");
+
+        let mut s = session(8);
+        let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("'mine <q> <r>' (1 AP"), "{instructions}");
+        assert!(instructions.contains("+1 mineral"), "{instructions}");
+
+        // observe shows the minerals as text and JSON.
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(text.contains("SQUAD MINERALS: 0 ("), "{text}");
+        assert!(text.contains("\"minerals\":0"), "{text}");
+        assert!(text.contains("mine = 1 AP"), "{text}");
+
+        // Seed 8: Ada starts next to rock at (1, -1). The mine is listed and can be done.
+        let (list, _) = s.call("actions", &json!({}));
+        assert!(list.contains("\n  mine 1 -1 "), "{list}");
+        let (text, is_error) = act(&mut s, "mine 1 -1");
+        assert!(!is_error, "{text}");
+        assert!(
+            text.starts_with(
+                "RESULT: Ada mines the rock at (1, -1): it breaks into rubble (scrub: passable, cover -25). \
+                 Squad minerals: 1. AP left: 2."
+            ),
+            "{text}"
+        );
+        assert!(text.contains("SQUAD MINERALS: 1 ("), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
+
+        // A mine without coordinates gives an example and the legal actions.
+        let (text, is_error) = act(&mut s, "mine");
+        assert!(is_error);
+        assert!(text.starts_with("ERROR: 'mine' needs two coordinates. Use 'mine <q> <r>'"), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
     }
 
     #[test]

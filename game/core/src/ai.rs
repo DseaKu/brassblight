@@ -1,7 +1,7 @@
 //! Enemy AI. The choice of action is deterministic: no randomness, fixed tie-breaks. Enemy
 //! attacks use the same hit chance (`Game::hit_chance`) and the same seeded roll as squad attacks,
 //! so a squad unit that played Brace gets `brace -20` against them. Enemies have no deck, so they
-//! never play cards.
+//! never play cards, and only squad units can mine, so they never mine.
 //!
 //! On its turn an enemy repeats these rules, one action at a time:
 //! 1. A squad unit within the enemy's range (hex distance <= range; every Blightling has range 1,

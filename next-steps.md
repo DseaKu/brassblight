@@ -1,58 +1,42 @@
-# Next step: Mine — a 1-AP basic action that breaks an adjacent rock into rubble
+# Next step: Discard unplayed cards at the end of each turn so the hand keeps cycling
 
 ## Why
-- **I found no engine bugs this cycle.** I checked every report claim against the four session logs, and the logs show the rules working as written:
-  - p1 asks where the flank came from on Blightling a's 95% attack on Cog (p1 line 10). Cog attacked Blightling b in round 2 without moving (p1 line 13), so b at (0, 2) stood next to Cog. That gives `flank +20`, which is correct.
-  - p4 says enemies ignore cover and flank. This is wrong. Enemy attacks show `cover -25, height +15` (p1 line 28), `flank +20` (p1 line 10) and `brace -20` (p1 line 36, p4 line 22).
-  - p1 says Blightling a "did nothing with 1 HP left" in round 1. It had 8/8 HP at that point and moved twice (p1 line 1). It only dropped to 1 HP during Cog's turn (p1 line 6).
-  - p4 says the reshuffle was "not visible". Nobody's draw pile ran out while their hand had room. Brask held `brace, brace` and drew nothing. The reshuffle is covered by `reshuffle_when_draw_pile_empty`.
-  - Distance works: p1 lines 3, 11 and 29 show -10 and -20, and p4 line 2 shows -20. Out-of-reach and low-AP rejections are clear (p4 line 14).
-- **The last 1 AP is wasted in almost every turn.** Attacks cost 2 AP and units have 3 AP. The only 1-AP choices are a move or a card.
-  - 12 squad turns ended with `1 AP unused, lost` (p1: 3, p2: 1, p3: 5, p4: 3).
-  - 7 more turns used the last AP on a filler card that did nothing (`AP left: 0` after `play brace` or `play aim`). Examples are p1 lines 17 and 32, p2 lines 23 and 39, p3 line 27, and p4 lines 4 and 15. In p4 line 15, Ada played Aim with 0 AP left, so it could never be used.
-  - p3: "Half the squad's AP was often lost to end-of-turn with nothing to spend it on." p2 and p4 complain about dead brace cards.
-- **MVP 1 is not complete.** Design §3.3 lists five basic actions: move, mine, climb, flank and basic attack. With distance done, all four hit-chance factors work. **Mine** and the **flank action** are still missing.
-  - Mine is the clearer of the two. It is the source of "minerals from the environment" (§3.1) and "materials collected" (§6).
-  - At 1 AP, mine gives the lost AP a real use. Turning the rock into rubble gives it a tactical point too: it opens a path and creates cover (scrub, -25).
-- **Balance is context only.** All of these are not for this step:
-  - p2 and p3 call Ada too strong and Brask weak.
-  - All four players call the Blightlings weak.
-  - p1 and p3 report wasted aims.
+- **I found no engine bugs this cycle.** I checked the report claims against the four session logs:
+  - **Rejections:** all 5 rejected actions were correct and had clear reasons. These are p1 line 3 (occupied hex), p3 line 13 and p4 lines 14 and 25 (1 AP, an attack needs 2), and p4 line 21 (no jab in hand).
+  - **p3's "inconsistent flank":** this is not a bug. In p3 line 11, Blightling a got `flank +20` on Cog at (0, 2) because Blightling c stood at (0, 3), next to Cog. In p3 line 26, a was dead and b was at (0, -2), so there was no flank. The rule worked.
+  - **Mine works:** in p2 line 13, rock became scrub and the squad got +1 mineral. Later Blightling c stood on that rubble (p2 line 21) and got `cover -25` against Ada (p2 line 31), as designed. p2's "rubble vs scrub" complaint is not a bug, because the message says `breaks into rubble (scrub: …)`.
+  - **p1's "dead units in the turn order":** p1 took this back themselves, and `destroy` removes the unit from `order` (`game.rs:589-598`).
+- **Cards clog the hand and stop cycling.** This is a real defect in the card system: the deck stops working as a deck.
+  - `HAND_SIZE` is 2. `Deck::refill` only draws up to 2, and unplayed cards stay in the hand. A unit that holds two cards it does not want to play never draws again. Brask's deck is 3 of 6 brace.
+  - **p1:** Brask drew `brace, brace` in round 1 (line 8). He then had 4 more turns (lines 16–18, 26 and 33), drew **no card at all**, and never played a card. Cog held a brace from round 2 to the end (lines 12 and 30).
+  - **p2:** Cog had `brace, brace` (line 14), so he moved and braced but could not attack. In round 4 Brask drew nothing and ended with 3 AP unused (line 37).
+  - **p3:** Brask had `brace, brace` at lines 17 and 24, and drew nothing in round 4.
+  - **p4:** Brask held `brace, brace` from line 19 to the end. His `play jab 5` was rejected for that reason (line 21).
+  - All four reports name this problem. p4 calls brace "a hoarding trap… the cards also clog the hand". p1 says Brask "held brace, brace all game long". p2 and p3 report the same.
+- **AP is still wasted.** 14 squad turns ended with `AP unused, lost` (p1: 6, p2: 3, p3: 4, p4: 1). Mine was used once.
+  - If a unit discards its hand at the end of its turn, unplayed cards are lost, so the last AP gets a natural use: play brace or aim, or lose it.
+  - A fresh hand of 2 every turn also makes reshuffles happen and be visible. The 6-card deck now reshuffles about every 3 turns.
+- **MVP order:** this fixes the card cycle, which is part of MVP 1. The `flank` basic action is still missing from MVP 1. It should be the next step, after this card-cycle fix.
+- **Balance is context only, not for this step:** Ada is too strong, Blightlings are too weak, jab is weak, and enemies waste AP.
 
 ## Tasks
-1. **Action** (`game.rs`):
-   - Add `Action::Mine { at: Hex }` with the doc comment "Break an adjacent rock into rubble (scrub)".
-   - Add `Action::MINE_AP = 1`.
-   - `parse` accepts `mine <q> <r>` and `mine (q, r)`. If the coordinates are missing, it returns an error with help text: `Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.`
-   - `Display` gives `mine q r`.
-   - Add `mine` to the list of valid verbs and to the example text of the unknown-action error.
-2. **Legality** (`legal_actions_raw`):
-   - **Only squad units can mine.** Enemies never get mine actions, so the AI and its legal list do not change.
-   - Mine is legal when the unit has AP >= 1 and the hex is a map hex next to the unit with terrain `Rock`.
-   - One action per adjacent rock, in `neighbors()` order.
-   - New order of the list: moves, climbs, mines, attacks, card plays, `end_turn`. Update the doc comment.
-3. **Rejection reasons** (`illegal_reason`):
-   - These reasons are returned alone:
-     - Off-map hex: `(q, r) is off the map`.
-     - Enemy unit: `Blightling a cannot mine`.
-   - All other failed checks are listed together:
-     - Too little AP: `X has 0 AP, mining needs 1`.
-     - Not adjacent: `(q, r) is not adjacent to X at (..) (distance d)`.
-     - Not rock: `(q, r) is not rock (plain)`, with the terrain name.
-4. **Effect** (`apply`):
-   - The hex becomes `Terrain::Scrub`, the unit spends 1 AP, and the squad's mineral count goes up by 1.
-   - Add a `minerals: u32` field on `Game`, starting at 0. It is squad-wide.
-   - Event and result text: `Brask mines the rock at (2, -1): it breaks into rubble (scrub: passable, cover -25). Squad minerals: 1. AP left: 0.`
-   - Mining uses no rng.
-5. **Action list text:** describe the mine action as `Mine the rock at (2, -1): it becomes scrub (passable, cover -25 for a unit on it), +1 squad mineral. Arguments are absolute target coordinates.` `hit_chance` is `None`.
-6. **Rules and state** (`render_text`, `snapshot`):
-   - Add this to `RULES:`, built from the constants: `mine = 1 AP, squad only, turns an adjacent rock (#) into scrub (") and gives the squad 1 mineral`.
-   - Add the text line `SQUAD MINERALS: N (collected by mining; no use in this fight yet)`.
-   - Add `minerals` as a top-level field in the JSON snapshot.
-   - Update the `hit_chance` doc and the `ActionInfo.hit_chance` doc ("None for moves, climbs, mines, …").
-7. **Headless** (`game/headless/src/main.rs`):
-   - The `actions` and `act` tool descriptions and the MCP `instructions` mention `mine <q> <r>`: 1 AP, adjacent rock, which becomes scrub, +1 mineral.
-   - Do not rename any tool.
+1. **`game/core/src/cards.rs`**
+   - Add `Deck::discard_hand(&mut self) -> Vec<Card>`. It moves every card from the hand to the discard pile, in hand order, and returns the moved cards. With an empty hand it returns an empty `Vec`.
+   - Change `DECK_CYCLE_TEXT` to: `At the end of its turn a unit discards all unplayed cards. A played card goes to the discard pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile.` Keep it one line, with no double spaces and the same ending.
+   - Update the module doc ("Unplayed cards stay in the hand" is no longer true).
+2. **`game/core/src/game.rs`, `end_turn`:**
+   - Keep the existing order: zero the AP, clear `aimed`, log `… ends the turn (…)`.
+   - Then, if the unit has a `Deck` with a non-empty hand, call `discard_hand` and log `{name} discards the unplayed hand: {card_keys}.`, for example `Brask discards the unplayed hand: brace, brace.`
+   - All of this happens before the next unit's `begin_turn` and before `start_round`.
+   - **Do not touch `braced`.** Brace still lasts until the unit's next turn starts.
+   - The return value of `end_turn` (the `act` result) stays exactly as it is now. The discard appears only as an event.
+3. **`EndTurn` action description** (`game.rs` around line 946): list the cards that will be discarded.
+   - AP left and cards in hand: `End the turn of the active unit (1 AP unused, lost; unplayed cards discarded: brace).`
+   - 0 AP and cards in hand: `End the turn of the active unit (unplayed cards discarded: brace, jab).`
+   - Empty hand: the text stays as it is now.
+4. **`RULES:` line** (`render_text`, around line 1175): replace `a unit draws up to {HAND_SIZE} cards at the start of its turn` with `a unit draws up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it`. Keep it built from the constant.
+5. **Update doc comments** for `start_turn_cards` and `end_turn`.
+6. **`game/headless/src/main.rs`:** update the MCP `instructions` text (line 32, "draws up to …") so it says that unplayed cards are discarded at the end of the turn. Do not rename any tool.
 
 ## Acceptance criteria
 - `cargo build`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
@@ -61,53 +45,44 @@
   - `three_enemies_spawn_deterministically`
   - `deck_shuffle_deterministic`
   - `defeat_when_all_squad_dead`
-  - all existing AI tests
-- Existing tests may change only where this step changes text: the RULES line, the unknown-action help, and the action order when a rock is adjacent.
-- **New core tests:**
-  - `parse_mine`:
-    - `mine 1 -1` and `mine (1, -1)` parse to `Mine { at: (1, -1) }`.
-    - The round trip through `Display` works.
-    - `ap_cost() == 1`.
-    - `mine` alone is an error that contains `mine <q> <r>`.
-  - `mine_rock`, on a cleared map with rock next to Ada:
-    - `mine q r` is in `legal_actions_raw`, after the climbs and before the attacks.
-    - After it: the hex is `Scrub`, Ada's AP went down by 1, `minerals == 1` in the snapshot, and the event text contains `breaks into rubble` and `Squad minerals: 1`.
-    - `move q r` onto that hex is then legal.
-    - An enemy attack on a unit on that hex shows `cover -25`.
-  - `mine_rejections`. Each case gives the listed text:
-
-    | Case | Rejection text |
-    |---|---|
-    | Not rock (plain) | `is not rock (plain)` |
-    | Rock at distance 2 | `is not adjacent` |
-    | 0 AP | `mining needs 1` |
-    | Off the map | `is off the map`, alone |
-
-  - `enemies_never_mine`:
-    - An active Blightling next to rock has no `Mine` in `legal_actions_raw`.
-    - The AI never returns `Mine`.
-  - `render_shows_mine`:
-    - `RULES:` contains `mine = 1 AP`.
-    - The text contains `SQUAD MINERALS: 0` at the start of a game.
-    - The snapshot has `"minerals": 0`.
-  - **Determinism:** a fixed script that contains at least one `mine` gives identical events and snapshots on two runs with the same seed. Extend `replay_is_deterministic`, or add `replay_with_mine_is_deterministic` with a seed where a squad unit starts next to rock.
-- **Headless:** existing tests pass. A test checks that the `act` tool description contains `mine`.
+  - `reshuffle_when_draw_pile_empty`
+  - all AI tests
+  - all mine tests
+- Existing tests may change only where the new rule changes the result:
+  - `draw_at_turn_start`: the kept card is now in the discard pile, and Ada draws a fresh hand of 2 in round 2.
+  - `end_turn_zeroes_ap`, only if its event checks need it. The `act` result `Ada ends the turn (3 AP unused, lost).` must stay the same.
+  - The RULES and CARDS text, and the end-turn description texts.
+- **New tests in `cards.rs`:**
+  - `discard_hand_moves_all`: a hand `[Aim, Brace]` with discard `[Jab]` returns `[Aim, Brace]`. After it, the hand is empty and the discard pile is `[Jab, Aim, Brace]`. An empty hand returns an empty `Vec`.
+- **New tests in `game.rs`:**
+  - `unplayed_hand_discarded_at_end_turn`:
+    - Setup: `Game::new(1)` and `test_set_piles(1, draw [Jab, Jab, Aim, Aim], hand [Brace, Brace], discard [])`.
+    - `EndTurn` returns `Ada ends the turn (3 AP unused, lost).`
+    - The next event is exactly `Ada discards the unplayed hand: brace, brace.`
+    - Ada's piles are hand 0, draw 4, discard 2.
+    - At Ada's next turn the events contain `Ada draws jab, jab. Hand: jab, jab.`
+  - `every_turn_draws_full_hand`:
+    - For seeds 1..=20, end every turn without playing a card for 6 rounds.
+    - Every squad turn start has a `"<name> draws "` event with exactly `HAND_SIZE` cards.
+    - At the start of each of their turns, every squad unit holds `HAND_SIZE` cards.
+    - `all_cards()` of each deck always equals its starting deck, sorted, so no card is lost or duplicated.
+    - At least one reshuffle event happens.
+  - `brace_survives_discard`: Ada plays `brace` and ends the turn. Then `test_deck(1).braced` is true and the hand is empty. A following enemy attack on Ada shows `brace -20`, or `hit_chance` on Ada has `brace == BRACE_MODIFIER`.
+  - `end_turn_description_lists_discards`: check the three cases from Task 3, which are AP and cards, 0 AP and cards, and an empty hand.
+  - `render_shows_discard_rule`: `RULES:` contains `discards all unplayed cards at the end of it`, and the `CARDS:` line contains the new `DECK_CYCLE_TEXT`.
+- **Determinism:** `replay_is_deterministic` and `replay_with_mine_is_deterministic` still give identical events and snapshots on two runs with the same seed.
+- **Headless:** existing tests pass. A new test checks that the MCP instructions contain `discard`.
 
 ## Out of scope
-- The `flank` basic action. Mining any terrain other than rock. A new terrain type or glyph (rubble is plain `Scrub`).
-- Any use for minerals: spending, cards, upgrades, carrying them to a ship. Materials other than minerals.
-- Enemy mining. AI changes, for example these:
-  - using the spare enemy AP
-  - avoiding Ada
-  - targeting by hit chance
-  - seeking cover or high ground
-- Changes to any of these:
-  - HP, damage, AP, speed, range
-  - enemy count
-  - card values, deck contents, `HAND_SIZE`
-  - the cover, flank, height, distance, aim or brace values
-  - the map generator or rock frequency
-- Warnings for wasteful plays (aim with no attack left, end turn with unused AP). Showing deck contents.
+- The `flank` basic action, which is the next step.
+- These card changes:
+  - changes to `HAND_SIZE`, deck contents, card values, card AP costs, or new cards
+  - a "keep/reserve a card" option or a separate discard/cycle action
+  - discarding at any other time
+- Changes to HP, damage, AP, speed, range, enemy count, or the cover, flank, height, distance, aim or brace values.
+- AI changes, including enemies using their spare AP. Enemies still have no deck.
+- Warnings for wasteful plays, such as aim with no attack left or unused AP.
+- Changes to the mine action or any use for minerals.
 - Line of sight.
 - Changes to the harness crate, metrics, call limits, `harness.toml` or `tools/`. Renaming the MCP tools `observe`, `actions`, `act` or `log`.
 - Anything from MVP 2 or later. Changes to `docs/DESIGN.md`.

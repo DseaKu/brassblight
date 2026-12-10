@@ -1,7 +1,8 @@
 //! Game state and rules: one hex map, the squad against three enemies, speed order, AP,
-//! move, climb onto ridges (high ground), attack within the attacker's range with a hit chance
-//! (cover, flanking, height, distance, aim, brace), cards (see `cards`), end turn, death, and the
-//! win/loss outcome. Enemy turns run automatically (see `ai`).
+//! move, climb onto ridges (high ground), mine an adjacent rock into scrub (squad only, +1 squad
+//! mineral), attack within the attacker's range with a hit chance (cover, flanking, height,
+//! distance, aim, brace), cards (see `cards`), end turn, death, and the win/loss outcome. Enemy
+//! turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
@@ -167,6 +168,8 @@ pub enum Action {
     Move { to: Hex },
     /// Step from low ground onto an adjacent free ridge.
     Climb { to: Hex },
+    /// Break an adjacent rock into rubble (scrub).
+    Mine { at: Hex },
     /// Attack an enemy at hex distance `1..=range` of the attacker.
     Attack { target: u32 },
     /// Play a card from the hand. Only Jab takes a `target` (a unit id).
@@ -177,26 +180,29 @@ pub enum Action {
 impl Action {
     pub const MOVE_AP: u32 = 1;
     pub const CLIMB_AP: u32 = 2;
+    pub const MINE_AP: u32 = 1;
     pub const ATTACK_AP: u32 = 2;
 
     pub fn ap_cost(&self) -> u32 {
         match self {
             Action::Move { .. } => Self::MOVE_AP,
             Action::Climb { .. } => Self::CLIMB_AP,
+            Action::Mine { .. } => Self::MINE_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
             Action::EndTurn => 0,
         }
     }
 
-    /// Text form: `move <q> <r>`, `climb <q> <r>`, `attack <unit id>`, `play aim`, `play brace`,
-    /// `play jab <unit id>` or `end_turn`. `play jab` without a target parses; `act` rejects it
+    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `attack <unit id>`, `play aim`,
+    /// `play brace`, `play jab <unit id>` or `end_turn`. `play jab` without a target parses; `act` rejects it
     /// with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
         let play_help = "Use 'play aim', 'play brace' or 'play jab <unit id>', e.g. 'play jab 4'.";
         let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
+        let mine_help = "Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.";
         let coords = |q: &str, r: &str| -> Result<Hex, String> {
             let q = q.parse().map_err(|_| format!("bad q value: {q}"))?;
             let r = r.parse().map_err(|_| format!("bad r value: {r}"))?;
@@ -207,6 +213,8 @@ impl Action {
             ["move", q, r] => Ok(Action::Move { to: coords(q, r)? }),
             ["climb", q, r] => Ok(Action::Climb { to: coords(q, r).map_err(|e| format!("{e}. {climb_help}"))? }),
             ["climb", ..] => Err(format!("'{s}' needs two coordinates. {climb_help}")),
+            ["mine", q, r] => Ok(Action::Mine { at: coords(q, r).map_err(|e| format!("{e}. {mine_help}"))? }),
+            ["mine", ..] => Err(format!("'{s}' needs two coordinates. {mine_help}")),
             ["attack", id] => {
                 let target = id
                     .parse()
@@ -229,9 +237,9 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, attack, play, end_turn. \
-                 Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'attack 4', \
-                 'play aim', 'play jab 4' or 'end_turn'."
+                "unknown action '{s}'. Valid verbs: move, climb, mine, attack, play, end_turn. \
+                 Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', \
+                 'attack 4', 'play aim', 'play jab 4' or 'end_turn'."
             )),
         }
     }
@@ -242,6 +250,7 @@ impl fmt::Display for Action {
         match self {
             Action::Move { to } => write!(f, "move {} {}", to.q, to.r),
             Action::Climb { to } => write!(f, "climb {} {}", to.q, to.r),
+            Action::Mine { at } => write!(f, "mine {} {}", at.q, at.r),
             Action::Attack { target } => write!(f, "attack {target}"),
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
@@ -261,7 +270,8 @@ pub struct ActionInfo {
     pub action: String,
     pub ap_cost: u32,
     pub description: String,
-    /// Hit chance in percent for attacks and jabs. `None` for moves, climbs, aim, brace and `end_turn`.
+    /// Hit chance in percent for attacks and jabs. `None` for moves, climbs, mines, aim, brace and
+    /// `end_turn`.
     pub hit_chance: Option<u32>,
 }
 
@@ -312,6 +322,8 @@ struct Snapshot {
     /// `null` when the game is over.
     active_unit: Option<u32>,
     turn_order: Vec<u32>,
+    /// Squad-wide mineral count, collected by mining.
+    minerals: u32,
     units: Vec<UnitView>,
     map_radius: i32,
     tiles: Vec<TileView>,
@@ -333,6 +345,9 @@ pub struct Game {
     map: HexMap,
     events: Vec<Event>,
     outcome: Option<Outcome>,
+    /// Minerals the whole squad has collected by mining (`MINERALS_PER_ROCK` per rock). They have
+    /// no use yet.
+    minerals: u32,
     /// Tests only: rolls that `roll_percent` returns before it uses `rng`.
     #[cfg(test)]
     forced_rolls: VecDeque<u32>,
@@ -350,6 +365,8 @@ impl Game {
     pub const MELEE_RANGE: u32 = 1;
     /// Jab (a card) reaches adjacent enemies only, whatever the range of the unit.
     pub const JAB_RANGE: u32 = 1;
+    /// Squad minerals gained by mining one rock.
+    pub const MINERALS_PER_ROCK: u32 = 1;
     const FIRST_ENEMY_ID: u32 = 4;
 
     pub fn new(seed: u64) -> Self {
@@ -398,6 +415,7 @@ impl Game {
             map,
             events: Vec::new(),
             outcome: None,
+            minerals: 0,
             #[cfg(test)]
             forced_rolls: VecDeque::new(),
         };
@@ -423,6 +441,11 @@ impl Game {
     /// `None` while play continues.
     pub fn outcome(&self) -> Option<Outcome> {
         self.outcome
+    }
+
+    /// Minerals the squad has collected by mining.
+    pub fn minerals(&self) -> u32 {
+        self.minerals
     }
 
     pub(crate) fn unit(&self, e: Entity) -> &Unit {
@@ -603,7 +626,7 @@ impl Game {
     }
 
     /// Hit chance of an attack or jab by `attacker` on `target`, for squad and enemies alike.
-    /// Cover: the target stands on scrub. Flank: at least one other living unit of the
+    /// Cover: the target stands on scrub (the rubble of a mined rock is scrub too). Flank: at least one other living unit of the
     /// attacker's faction is adjacent to the target. Height: `+HEIGHT_BONUS` when only the
     /// attacker stands on a ridge, `-HEIGHT_BONUS` when only the target does. Distance:
     /// `DISTANCE_PENALTY` for each hex beyond the first between attacker and target (0 when
@@ -646,7 +669,7 @@ impl Game {
 
     /// Why `action` is not legal for the active unit now. All failed checks, joined with `; `.
     /// Checks that make the other checks meaningless return alone: an unknown unit id, a hex off
-    /// the map, and a target on the acting unit's side.
+    /// the map, a target on the acting unit's side, and an enemy that tries to mine.
     fn illegal_reason(&self, action: &Action) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
@@ -701,6 +724,24 @@ impl Game {
                 }
                 if self.map.is_high(here) {
                     reasons.push(format!("{name} already stands on a ridge: use 'move {} {}'", to.q, to.r));
+                }
+            }
+            Action::Mine { at } => {
+                let Some(terrain) = self.map.get(at) else {
+                    return format!("{at} is off the map");
+                };
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot mine");
+                }
+                if ap < Action::MINE_AP {
+                    reasons.push(format!("{name} has {ap} AP, mining needs {}", Action::MINE_AP));
+                }
+                let d = here.distance(at);
+                if d != 1 {
+                    reasons.push(format!("{at} is not adjacent to {name} at {here} (distance {d})"));
+                }
+                if terrain != Terrain::Rock {
+                    reasons.push(format!("{at} is not rock ({})", terrain.name()));
                 }
             }
             Action::Attack { target } => {
@@ -784,13 +825,15 @@ impl Game {
         ids
     }
 
-    /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, attacks
-    /// (by target id), card plays (aim, brace, then jab by target id), `end_turn`. Empty when the
-    /// game is over.
+    /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, mines
+    /// (squad only), attacks (by target id), card plays (aim, brace, then jab by target id),
+    /// `end_turn`. Moves, climbs and mines follow `Hex::neighbors` order. Empty when the game is
+    /// over.
     ///
     /// A move goes to an adjacent passable free hex, but onto a ridge only from another ridge.
-    /// A climb goes from low ground onto an adjacent free ridge. An attack reaches enemies within
-    /// the unit's range; a jab reaches adjacent enemies only.
+    /// A climb goes from low ground onto an adjacent free ridge. A mine breaks an adjacent rock
+    /// into scrub. An attack reaches enemies within the unit's range; a jab reaches adjacent
+    /// enemies only.
     pub(crate) fn legal_actions_raw(&self) -> Vec<Action> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -812,6 +855,14 @@ impl Game {
             for n in here.neighbors() {
                 if free(n) && self.map.is_high(n) {
                     out.push(Action::Climb { to: n });
+                }
+            }
+        }
+        // Only squad units mine, so enemies (and the AI) never get mine actions.
+        if ap >= Action::MINE_AP && self.unit(e).faction == Faction::Squad {
+            for n in here.neighbors() {
+                if self.map.get(n) == Some(Terrain::Rock) {
+                    out.push(Action::Mine { at: n });
                 }
             }
         }
@@ -874,6 +925,11 @@ impl Game {
                         "Climb onto the ridge at {to}: high ground, {HEIGHT_BONUS:+} to hit units below, \
                          -{HEIGHT_BONUS} for units below to hit this unit. Arguments are absolute target coordinates."
                     ),
+                    Action::Mine { at } => format!(
+                        "Mine the rock at {at}: it becomes scrub (passable, cover {COVER_SCRUB} for a unit on it), \
+                         {:+} squad mineral. Arguments are absolute target coordinates.",
+                        Self::MINERALS_PER_ROCK
+                    ),
                     Action::Attack { target } => {
                         let t = self.entity_by_id(*target).expect("attack target");
                         let (text, hit) = self.strike_description("Attack", me, t, self.stats(me).damage);
@@ -929,6 +985,20 @@ impl Game {
                 self.world.get_mut::<Pos>(e).expect("pos").0 = to;
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} climbs onto the ridge at {to}. AP left: {ap}.");
+                self.log(msg.clone());
+                msg
+            }
+            Action::Mine { at } => {
+                // No roll: mining always works and uses no rng.
+                self.map.set(at, Terrain::Scrub);
+                self.minerals += Self::MINERALS_PER_ROCK;
+                let ap = self.spend_ap(e, action.ap_cost());
+                let msg = format!(
+                    "{name} mines the rock at {at}: it breaks into rubble ({}: passable, cover {COVER_SCRUB}). \
+                     Squad minerals: {}. AP left: {ap}.",
+                    Terrain::Scrub.name(),
+                    self.minerals
+                );
                 self.log(msg.clone());
                 msg
             }
@@ -1072,6 +1142,7 @@ impl Game {
             outcome: self.outcome,
             active_unit: active.map(|e| self.unit(e).id),
             turn_order: self.order.iter().map(|e| self.unit(*e).id).collect(),
+            minerals: self.minerals,
             units,
             map_radius: self.map.radius,
             tiles: self.map.iter().map(|(h, t)| TileView { q: h.q, r: h.r, terrain: t }).collect(),
@@ -1098,13 +1169,18 @@ impl Game {
         }
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; climb = {} AP onto an adjacent free ridge ({}); \
-             moving along or down a ridge is a normal move; attack = {} AP, an enemy within the attacker's \
+             moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
+             into scrub ({}) and gives the squad {} mineral; attack = {} AP, an enemy within the attacker's \
              range (see 'range' in UNITS; range 1 = adjacent only); terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn; unused AP is lost at the end of a turn.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
             Terrain::Ridge.glyph(),
+            Action::MINE_AP,
+            Terrain::Rock.glyph(),
+            Terrain::Scrub.glyph(),
+            Self::MINERALS_PER_ROCK,
             Action::ATTACK_AP,
             cards::CARD_AP
         );
@@ -1159,6 +1235,7 @@ impl Game {
                 );
             }
         }
+        out += &format!("SQUAD MINERALS: {} (collected by mining; no use in this fight yet)\n", self.minerals);
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q)\n";
         out += &format!(
@@ -1300,6 +1377,14 @@ impl Game {
 
     pub(crate) fn test_set_terrain(&mut self, h: Hex, t: Terrain) {
         self.map.set(h, t);
+    }
+
+    /// Makes unit `id` (squad or enemy) the active unit with full AP, without running any turn.
+    pub(crate) fn test_make_active(&mut self, id: u32) {
+        let e = self.test_entity(id);
+        self.active = self.order.iter().position(|x| *x == e).expect("a unit in the turn order");
+        let max_ap = self.stats(e).max_ap;
+        self.world.get_mut::<Vitals>(e).expect("vitals").ap = max_ap;
     }
 
     /// The error text of a rejected action. Panics if the action is accepted.
@@ -1917,8 +2002,9 @@ mod tests {
         assert!(Action::parse("attack a").is_err());
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
-            assert!(err.contains("move, climb, attack, play, end_turn"), "{err}");
+            assert!(err.contains("move, climb, mine, attack, play, end_turn"), "{err}");
             assert!(err.contains("'climb 1 -1'"), "{err}");
+            assert!(err.contains("'mine 1 -1'"), "{err}");
         }
         // A climb needs two coordinates; the error gives an example.
         for s in ["climb 1", "climb", "climb 1 2 3"] {
@@ -2578,13 +2664,14 @@ mod tests {
         let texts = action_texts(&g);
         assert!(texts.contains(&"climb 1 -1".to_string()), "{texts:?}");
         assert!(!texts.contains(&"move 1 -1".to_string()), "{texts:?}");
-        // Order: moves, climbs, attacks, card plays, end_turn.
+        // Order: moves, climbs, mines, attacks, card plays, end_turn.
         let rank = |a: &Action| match a {
             Action::Move { .. } => 0,
             Action::Climb { .. } => 1,
-            Action::Attack { .. } => 2,
-            Action::Play { .. } => 3,
-            Action::EndTurn => 4,
+            Action::Mine { .. } => 2,
+            Action::Attack { .. } => 3,
+            Action::Play { .. } => 4,
+            Action::EndTurn => 5,
         };
         let ranks: Vec<u8> = g.legal_actions_raw().iter().map(rank).collect();
         assert!(ranks.is_sorted(), "{texts:?}");
@@ -2965,5 +3052,309 @@ mod tests {
             let expected = if u["id"] == 1 { 4 } else { 1 };
             assert_eq!(u["range"].as_u64(), Some(expected), "{u}");
         }
+    }
+
+    // ----- Mine -----
+
+    /// The rock next to Ada in the mine tests.
+    const ROCK: Hex = Hex::new(1, -1);
+    /// Seed 8: Ada starts at (0, 0) next to two rocks, (1, -1) and (-1, 0).
+    const MINE_SEED: u64 = 8;
+
+    fn reject_with_frame(g: &mut Game, action: &str) -> String {
+        let err = g.test_rejection(action);
+        assert!(err.starts_with(&format!("'{action}' is not a legal action now: ")), "{err}");
+        assert!(err.ends_with(". Call the actions tool for the list."), "{err}");
+        err
+    }
+
+    #[test]
+    fn parse_mine() {
+        let mine = Action::Mine { at: Hex::new(1, -1) };
+        for s in ["mine 1 -1", "mine (1, -1)", "mine [1, -1]"] {
+            assert_eq!(Action::parse(s).unwrap(), mine, "{s}");
+        }
+        // Round trip through Display.
+        assert_eq!(mine.to_string(), "mine 1 -1");
+        assert_eq!(Action::parse(&mine.to_string()).unwrap(), mine);
+        assert_eq!(Action::Mine { at: Hex::new(-3, 2) }.to_string(), "mine -3 2");
+        assert_eq!(mine.ap_cost(), 1);
+        assert_eq!(Action::MINE_AP, 1);
+
+        // Missing coordinates: an error with the help text.
+        for s in ["mine", "mine 1", "mine 1 2 3"] {
+            let err = Action::parse(s).unwrap_err();
+            assert!(err.contains("mine <q> <r>"), "{s}: {err}");
+            assert!(err.contains("e.g. 'mine 1 -1'"), "{s}: {err}");
+        }
+        assert_eq!(
+            Action::parse("mine").unwrap_err(),
+            "'mine' needs two coordinates. Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, \
+             e.g. 'mine 1 -1'."
+        );
+        let err = Action::parse("mine x 1").unwrap_err();
+        assert!(err.starts_with("bad q value: x. Use 'mine <q> <r>'"), "{err}");
+
+        // The JSON form round-trips too.
+        let json = serde_json::to_value(&mine).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "mine", "at": { "q": 1, "r": -1 } }));
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), mine);
+    }
+
+    #[test]
+    fn mine_rock() {
+        // A plain map with rock at (1, -1) and a ridge at (0, -1) next to Ada. Blightling b at
+        // (2, -2) is next to the rock and at distance 2 from Ada (within her range).
+        let mut g = ada_with_only_b_at(Hex::new(2, -2));
+        g.test_set_terrain(ROCK, Terrain::Rock);
+        g.test_set_terrain(Hex::new(0, -1), Terrain::Ridge);
+        let ada = g.test_entity(1);
+
+        // Listed after the climbs and before the attacks; the rock is no move.
+        let texts = action_texts(&g);
+        let at = |s: &str| texts.iter().position(|t| t == s).unwrap_or_else(|| panic!("'{s}' missing: {texts:?}"));
+        assert!(at("climb 0 -1") < at("mine 1 -1"), "{texts:?}");
+        assert!(at("mine 1 -1") < at("attack 5"), "{texts:?}");
+        assert!(g.legal_actions_raw().contains(&Action::Mine { at: ROCK }));
+        assert!(!texts.contains(&"move 1 -1".to_string()), "{texts:?}");
+        // Only the one adjacent rock is listed.
+        assert_eq!(texts.iter().filter(|t| t.starts_with("mine")).count(), 1, "{texts:?}");
+        let info = info_for(&g, "mine 1 -1");
+        assert_eq!((info.ap_cost, info.hit_chance), (1, None));
+        assert_eq!(
+            info.description,
+            "Mine the rock at (1, -1): it becomes scrub (passable, cover -25 for a unit on it), +1 squad mineral. \
+             Arguments are absolute target coordinates."
+        );
+
+        // Mining uses no rng: the next value is the same before and after.
+        let mut rng_before = g.rng.clone();
+        let msg = g.test_act("mine 1 -1");
+        assert_eq!(rng_before.next_u64(), g.rng.clone().next_u64());
+        assert_eq!(
+            msg,
+            "Ada mines the rock at (1, -1): it breaks into rubble (scrub: passable, cover -25). Squad minerals: 1. \
+             AP left: 2."
+        );
+        let event = *g.test_event_texts().last().unwrap();
+        assert_eq!(event, msg);
+        assert!(event.contains("breaks into rubble") && event.contains("Squad minerals: 1"), "{event}");
+        assert_eq!(g.map.get(ROCK), Some(Terrain::Scrub));
+        assert_eq!(g.vitals(ada).ap, 2);
+        assert_eq!(g.minerals(), 1);
+        assert_eq!(g.snapshot()["minerals"], 1);
+        // Ada stays where she is, and no rock is left to mine.
+        assert_eq!(g.pos(ada), ORIGIN);
+        assert!(!g.legal_actions_raw().iter().any(|a| matches!(a, Action::Mine { .. })));
+
+        // The rubble is passable.
+        assert!(g.legal_actions_raw().contains(&Action::Move { to: ROCK }));
+        assert_eq!(g.test_act("move 1 -1"), "Ada moves to (1, -1). AP left: 1.");
+        assert_eq!(g.terrain_under(ada), Terrain::Scrub);
+
+        // An enemy attack on Ada on the rubble shows cover.
+        g.test_force_rolls(&[99]);
+        g.test_act("end_turn"); // Ada
+        g.test_act("end_turn"); // Cog; then Blightling b attacks Ada, the only squad unit next to it.
+        let texts = g.test_event_texts();
+        let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Ada [1]: ")).expect("b attacks Ada");
+        assert!(attack.contains("cover -25"), "{attack}");
+        assert_eq!(*attack, "Blightling b attacks Ada [1]: 50% to hit (base 75, cover -25), roll 99, MISS. AP left: 1.");
+        // The count stays for the whole squad.
+        assert_eq!(g.minerals(), 1);
+    }
+
+    #[test]
+    fn mine_rejections() {
+        let mut g = ada_with_only_b_at(Hex::new(-4, 0));
+        g.test_set_terrain(ROCK, Terrain::Rock);
+
+        // Not rock: the name of the terrain.
+        assert_eq!(
+            reject_with_frame(&mut g, "mine -1 0"),
+            "'mine -1 0' is not a legal action now: (-1, 0) is not rock (plain). Call the actions tool for the list."
+        );
+        for t in [Terrain::Scrub, Terrain::Ridge] {
+            g.test_set_terrain(Hex::new(-1, 0), t);
+            let err = reject_with_frame(&mut g, "mine -1 0");
+            assert!(err.contains(&format!("(-1, 0) is not rock ({})", t.name())), "{err}");
+        }
+
+        // Rock at distance 2: only the distance reason.
+        let far = Hex::new(2, -2);
+        assert_eq!(g.unit_at(far), None);
+        g.test_set_terrain(far, Terrain::Rock);
+        let err = reject_with_frame(&mut g, "mine 2 -2");
+        assert!(err.contains("is not adjacent"), "{err}");
+        assert!(err.contains(": (2, -2) is not adjacent to Ada at (0, 0) (distance 2)."), "{err}");
+        assert!(!err.contains("not rock"), "{err}");
+
+        // 0 AP.
+        g.test_set_ap(1, 0);
+        assert!(!g.legal_actions_raw().iter().any(|a| matches!(a, Action::Mine { .. })));
+        let err = reject_with_frame(&mut g, "mine 1 -1");
+        assert!(err.contains("mining needs 1"), "{err}");
+        assert_eq!(err, "'mine 1 -1' is not a legal action now: Ada has 0 AP, mining needs 1. Call the actions tool for the list.");
+
+        // All other failed checks are listed together.
+        let err = reject_with_frame(&mut g, "mine -2 1");
+        assert!(
+            err.contains(
+                ": Ada has 0 AP, mining needs 1; (-2, 1) is not adjacent to Ada at (0, 0) (distance 2); \
+                 (-2, 1) is not rock (plain)."
+            ),
+            "{err}"
+        );
+
+        // Off the map returns alone, even with other problems.
+        let err = reject_with_frame(&mut g, "mine 9 9");
+        assert!(err.contains("is off the map"), "{err}");
+        assert_eq!(err, "'mine 9 9' is not a legal action now: (9, 9) is off the map. Call the actions tool for the list.");
+
+        // Nothing changed through the rejections.
+        assert_eq!(g.map.get(ROCK), Some(Terrain::Rock));
+        assert_eq!(g.map.get(far), Some(Terrain::Rock));
+        assert_eq!(g.minerals(), 0);
+        assert_eq!(g.pos(g.test_entity(1)), ORIGIN);
+        assert_eq!(g.snapshot()["minerals"], 0);
+    }
+
+    #[test]
+    fn enemies_never_mine() {
+        // Blightling a alone on a plain map at (-4, 0), with rock on every side but one.
+        let start = Hex::new(-4, 0);
+        let open = Hex::new(-3, 0);
+        let mut g = Game::new(1);
+        g.test_damage(5, 99);
+        g.test_damage(6, 99);
+        g.test_clear_map();
+        g.test_place(4, start);
+        for n in start.neighbors() {
+            if n != open {
+                g.test_set_terrain(n, Terrain::Rock);
+            }
+        }
+        g.test_make_active(4);
+        assert_eq!(active_name(&g), "Blightling a");
+        assert_eq!(g.vitals(g.test_entity(4)).ap, 3);
+
+        let legal = g.legal_actions_raw();
+        assert!(!legal.iter().any(|a| matches!(a, Action::Mine { .. })), "{legal:?}");
+        assert_eq!(legal, [Action::Move { to: open }, Action::EndTurn]);
+        let choice = ai::choose_action(&g);
+        assert!(!matches!(choice, Action::Mine { .. }), "{choice}");
+        assert_eq!(choice, Action::Move { to: open });
+        // The reason returns alone, whatever else is wrong; off the map still comes first.
+        let rock = start.add(Hex::new(-1, 0));
+        assert_eq!(g.illegal_reason(&Action::Mine { at: rock }), "Blightling a cannot mine");
+        assert_eq!(g.illegal_reason(&Action::Mine { at: Hex::new(2, 2) }), "Blightling a cannot mine");
+        assert_eq!(g.illegal_reason(&Action::Mine { at: Hex::new(9, 9) }), "(9, 9) is off the map");
+
+        // Walled in by rock on all sides: the AI ends the turn instead of mining.
+        g.test_set_terrain(open, Terrain::Rock);
+        assert_eq!(g.legal_actions_raw(), [Action::EndTurn]);
+        assert_eq!(ai::choose_action(&g), Action::EndTurn);
+
+        // Whole games on maps with rock: the AI never picks a mine and no enemy mines.
+        for seed in [2, MINE_SEED, 34] {
+            let mut g = Game::new(seed);
+            let mut steps = 0;
+            while g.outcome().is_none() {
+                let action = if g.unit(g.active_unit()).faction == Faction::Enemy {
+                    assert!(!g.legal_actions_raw().iter().any(|a| matches!(a, Action::Mine { .. })));
+                    let a = ai::choose_action(&g);
+                    assert!(!matches!(a, Action::Mine { .. }), "seed {seed}: {a}");
+                    a
+                } else {
+                    Action::EndTurn
+                };
+                g.apply(&action);
+                steps += 1;
+                assert!(steps < 5000, "seed {seed}: no outcome");
+            }
+            assert!(!g.events().iter().any(|e| e.text.contains(" mines ")), "seed {seed}");
+            assert_eq!(g.minerals(), 0);
+        }
+    }
+
+    #[test]
+    fn render_shows_mine() {
+        let mut g = Game::new(MINE_SEED);
+        let text = g.render_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let rules = lines.iter().find(|l| l.starts_with("RULES:")).expect("a RULES line");
+        assert!(rules.contains("mine = 1 AP"), "{rules}");
+        assert!(
+            rules.contains(
+                "moving along or down a ridge is a normal move; mine = 1 AP, squad only, turns an adjacent rock (#) \
+                 into scrub (\") and gives the squad 1 mineral; attack = 2 AP"
+            ),
+            "{rules}"
+        );
+        assert!(text.contains("SQUAD MINERALS: 0"), "{text}");
+        let minerals = lines
+            .iter()
+            .position(|l| *l == "SQUAD MINERALS: 0 (collected by mining; no use in this fight yet)")
+            .expect("a SQUAD MINERALS line");
+        // After the UNITS list, before the map.
+        let units = lines.iter().position(|l| *l == "UNITS").expect("UNITS");
+        let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
+        assert!(units < minerals && minerals < map, "{text}");
+        let snap = g.snapshot();
+        assert_eq!(snap["minerals"], 0);
+        assert_eq!(snap["minerals"].as_u64(), Some(0));
+
+        // After a mine: the count, and scrub on the map.
+        let rocks = |g: &Game| g.map.iter().filter(|(_, t)| *t == Terrain::Rock).count();
+        let before = rocks(&g);
+        g.test_act("mine 1 -1");
+        let text = g.render_text();
+        assert!(text.contains("SQUAD MINERALS: 1 (collected by mining; no use in this fight yet)\n"), "{text}");
+        assert_eq!(g.snapshot()["minerals"], 1);
+        assert_eq!(rocks(&g), before - 1);
+        assert_eq!(g.map.get(ROCK), Some(Terrain::Scrub));
+        let tile = g.snapshot()["tiles"].as_array().unwrap().iter().find(|t| t["q"] == 1 && t["r"] == -1).cloned();
+        assert_eq!(tile.expect("a tile")["terrain"], "scrub");
+    }
+
+    #[test]
+    fn replay_with_mine_is_deterministic() {
+        // Ada starts next to rock.
+        let start = Game::new(MINE_SEED);
+        assert_eq!(start.pos(start.active_unit()), ORIGIN);
+        assert!(start.legal_actions_raw().contains(&Action::Mine { at: ROCK }));
+        assert!(start.legal_actions_raw().contains(&Action::Mine { at: Hex::new(-1, 0) }));
+
+        // A fixed policy: mine when possible; then attack; on even steps play a card when
+        // possible; otherwise cycle through the legal actions.
+        let mut a = Game::new(MINE_SEED);
+        let mut script = Vec::new();
+        for step in 0..300usize {
+            if a.outcome().is_some() {
+                break;
+            }
+            let legal = a.legal_actions_raw();
+            let find = |pred: fn(&Action) -> bool| legal.iter().find(|x| pred(x)).cloned();
+            let action = find(|x| matches!(x, Action::Mine { .. }))
+                .or_else(|| find(|x| matches!(x, Action::Attack { .. })))
+                .or_else(|| if step % 2 == 0 { find(|x| matches!(x, Action::Play { .. })) } else { None })
+                .unwrap_or_else(|| legal[step % legal.len()].clone());
+            a.act(&action).unwrap();
+            script.push(action);
+        }
+        assert!(script.len() > 20);
+        let mines = script.iter().filter(|x| matches!(x, Action::Mine { .. })).count();
+        assert!(mines >= 2, "{script:?}");
+        assert_eq!(a.minerals() as usize, mines);
+        assert_eq!(a.events().iter().filter(|e| e.text.contains(" breaks into rubble ")).count(), mines);
+        assert!(a.events().iter().any(|e| e.text.contains(", HIT for ") || e.text.contains(", MISS.")));
+
+        let mut b = Game::new(MINE_SEED);
+        for action in &script {
+            b.act(action).unwrap();
+        }
+        assert_eq!(a.snapshot(), b.snapshot());
+        assert_eq!(a.events(), b.events());
+        assert_eq!(a.render_text(), b.render_text());
     }
 }
