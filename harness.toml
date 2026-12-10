@@ -2,8 +2,8 @@
 # effort: low | medium | high | xhigh | max
 
 [run]
-max_cycles = 1            # cycles in one run
-human_gate_every = 1      # stop for the human after N cycles
+max_cycles = 10           # cycles in one run
+human_gate_every = 10     # stop for the human after N cycles
 push = true               # git push the commit and tag after each cycle
 
 [builder]

@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+/// The asset orchestra (artists, reviewers, screenshots) is not built yet.
+const ASSET_ORCHESTRA_READY: bool = false;
+
 /// Paths that no agent may change. The harness reverts them after the builder.
 const PROTECTED: [&str; 5] = ["harness", "harness.toml", "docs", "next-steps.md", "tools"];
 
@@ -112,10 +115,10 @@ fn run_cycle(root: &Path, cfg: &Config, cycle: u32) -> Result<CycleOutcome, Stri
     };
 
     // 2. Director
-    let (orchestra, reason) = if root.join("game/render").exists() {
+    let (orchestra, reason) = if ASSET_ORCHESTRA_READY && root.join("game/render").exists() {
         director(root, cfg, &summary, timeout)
     } else {
-        ("logic".to_string(), "The asset orchestra needs game/render (MVP 4). Only the logic orchestra is available.".to_string())
+        ("logic".to_string(), "The asset orchestra is not implemented yet. Only the logic orchestra is available.".to_string())
     };
     let _ = fs::write(dir.join("director.md"), format!("# Director\n\nOrchestra: {orchestra}\n\nReason: {reason}\n"));
     summary += &format!("## Director\nOrchestra: **{orchestra}**. {reason}\n\n");
