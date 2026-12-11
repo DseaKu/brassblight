@@ -1,14 +1,69 @@
 # Brassblight asset manifest. One [[asset]] entry for each visible entity type.
 # status: needs-sprite | draft | approved
+# The sprite of each id is game/sprites/src/sprites/<id>.rs; the palette is assets/style.toml.
 
 [[asset]]
 id = "blightling"
 description = "Blightling: a small alien enemy creature, alien biology fused with scraps of brass. Basic MVP 1 enemy (text-mode glyphs a, b, c). One sprite for all Blightlings."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
+
+[[asset]]
+id = "plain"
+description = "Plain: a hex terrain tile of open, bare ground on the alien planet (text-mode glyph .). Passable, no cover. The calm base tile that most of the map uses, so it must not be busy."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "scrub"
+description = "Scrub: a hex terrain tile of ground with low alien moss and brush (text-mode glyph \"). Passable; a unit on it has cover (-25 to hit). It must read as cover at a glance, different from plain."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "rock"
+description = "Rock: a hex terrain tile of impassable grey stone, a boulder that blocks movement (text-mode glyph #). Squad units can mine it into rubble. It must read clearly as blocked."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "rubble"
+description = "Rubble: a hex terrain tile of a mined rock broken into loose stones. Passable and gives cover like scrub (the rules treat it as scrub, text-mode glyph \"). It must look like the remains of a rock, different from untouched scrub."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "ada"
+description = "Ada: squad unit 1, a pilot in a ranged steam-powered mech (attack range 4). Brass hull, teal glass cockpit, a long rifle. Must be told apart from Brask and Cog at a glance."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "brask"
+description = "Brask: squad unit 2, a pilot in a heavy melee steam-powered mech. Copper and brass, broad body, big fists. Must be told apart from Ada and Cog at a glance."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "cog"
+description = "Cog: squad unit 3, a pilot in a small engineer steam-powered mech with gear details and one lens. Must be told apart from Ada and Brask at a glance."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "cursor"
+description = "Cursor: a thin ring marker around the hex under the mouse pointer. Drawn over terrain and units, mostly transparent so the hex stays visible."
+size = "16x16"
+status = "draft"
+
+[[asset]]
+id = "highlight"
+description = "Highlight: a ring marker around a hex, tinted by the renderer (active unit, legal moves, attack targets, enemy steps). Light in colour so the tint shows; mostly transparent so the hex stays visible."
+size = "16x16"
+status = "draft"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["game/core", "game/headless", "harness"]
+members = ["game/core", "game/headless", "game/sprites", "game/render", "harness"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,5 +9,22 @@ edition = "2024"
 [workspace.dependencies]
 # Pinned Bevy version. Change only on purpose.
 bevy_ecs = "=0.20.1"
+# The render crate uses the same Bevy version as bevy_ecs. Audio, 3D, gamepads, picking and scenes are off.
+bevy = { version = "=0.20.1", default-features = false, features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_winit",
+    "x11",
+    "wayland",
+    "default_font",
+    "2d_bevy_render",
+    "mouse",
+    "keyboard",
+    "png",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "1"

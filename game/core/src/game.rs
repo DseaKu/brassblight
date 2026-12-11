@@ -22,7 +22,7 @@ pub const BASE_HIT: i32 = 75;
 /// Modifier when the target stands on scrub.
 pub const COVER_SCRUB: i32 = -25;
 /// Modifier when at least one other living unit of the attacker's faction is adjacent to the target.
-pub const FLANK_BONUS: i32 = 20;
+pub const FLANK_BONUS: i32 = 10;
 /// `+HEIGHT_BONUS` when the attacker stands on a ridge and the target does not;
 /// `-HEIGHT_BONUS` when the target stands on a ridge and the attacker does not.
 pub const HEIGHT_BONUS: i32 = 15;
@@ -2101,10 +2101,13 @@ mod tests {
         // not flanked by itself. For b attacking from (4, 0), a does flank Brask.
         assert_eq!(g.hit_chance_from(a, Hex::new(4, 0), brask).flank, 0);
         assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).flank, FLANK_BONUS);
-        assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).chance, 95);
+        assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).chance, clamp_hit(BASE_HIT + FLANK_BONUS));
         // Cover is the target's hex only.
         g.test_set_terrain(Hex::new(3, 0), Terrain::Scrub);
-        assert_eq!(g.hit_chance_from(b, Hex::new(4, 0), brask).describe(), "70% to hit (base 75, cover -25, flank +20)");
+        assert_eq!(
+            g.hit_chance_from(b, Hex::new(4, 0), brask).describe(),
+            format!("{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+})", BASE_HIT + COVER_SCRUB + FLANK_BONUS)
+        );
     }
 
     #[test]
@@ -2113,23 +2116,27 @@ mod tests {
         // Cog [3] next to the target as well.
         g.test_place(3, Hex::new(-1, 1));
         let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
-        assert_eq!((hit.chance, hit.cover, hit.flank), (95, 0, FLANK_BONUS));
-        assert!(attack_4_description(&g).contains("95% to hit (base 75, flank +20)."));
+        let flanked = clamp_hit(BASE_HIT + FLANK_BONUS);
+        assert_eq!((hit.chance, hit.cover, hit.flank), (flanked, 0, FLANK_BONUS));
+        assert!(attack_4_description(&g).contains(&format!("{flanked}% to hit (base 75, flank {FLANK_BONUS:+}).")));
 
         g.test_set_terrain(Hex::new(-1, 0), Terrain::Scrub);
-        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, 70);
-        assert!(attack_4_description(&g).contains("70% to hit (base 75, cover -25, flank +20)."));
+        let in_cover = clamp_hit(BASE_HIT + COVER_SCRUB + FLANK_BONUS);
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, in_cover);
+        assert!(
+            attack_4_description(&g).contains(&format!("{in_cover}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}).")),
+        );
 
         // An enemy of the target's own faction next to it does not flank. Blightling b next to
         // Blightling a does not change Ada's chance.
         g.test_place(5, Hex::new(-2, 0));
-        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, 70);
+        assert_eq!(g.hit_chance(g.test_entity(1), g.test_entity(4)).chance, in_cover);
 
         // The same rule for enemies: Blightling b is next to Ada, so a's attack on Ada is flanked.
         let mut g = ada_next_to_blightling_a();
         g.test_place(5, Hex::new(0, -1));
         assert_eq!(g.hit_chance(g.test_entity(4), g.test_entity(1)).flank, FLANK_BONUS);
-        assert_eq!(g.hit_chance(g.test_entity(4), g.test_entity(1)).chance, 95);
+        assert_eq!(g.hit_chance(g.test_entity(4), g.test_entity(1)).chance, flanked);
     }
 
     #[test]
@@ -2143,11 +2150,16 @@ mod tests {
         assert_eq!(clamp_hit(1000), 95);
         assert_eq!(HitChance::new(BASE_HIT, -500, 0, 0, 0, 0, 0).chance, 5);
         assert_eq!(HitChance::new(BASE_HIT, 0, 500, 0, 0, 0, 0).chance, 95);
-        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, 0, 0).chance, 70);
+        let raw = BASE_HIT + COVER_SCRUB + FLANK_BONUS;
+        assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, 0, 0).chance, clamp_hit(raw));
         // Aim and brace add up with the rest, and the result is clamped as before.
         let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, 0, 0, AIM_BONUS, BRACE_MODIFIER);
-        assert_eq!(all.chance, 70);
-        assert_eq!(all.describe(), "70% to hit (base 75, cover -25, flank +20, aim +20, brace -20)");
+        assert_eq!(all.chance, clamp_hit(raw + AIM_BONUS + BRACE_MODIFIER));
+        assert_eq!(
+            all.describe(),
+            format!("{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}, aim +20, brace -20)", all.chance)
+        );
+        const { assert!(BASE_HIT + FLANK_BONUS + AIM_BONUS > MAX_HIT) };
         assert_eq!(HitChance::new(BASE_HIT, 0, FLANK_BONUS, 0, 0, AIM_BONUS, 0).chance, 95);
         assert_eq!(HitChance::new(BASE_HIT, COVER_SCRUB, 0, 0, 0, 0, BRACE_MODIFIER).describe(), "30% to hit (base 75, cover -25, brace -20)");
         // Height adds up and clamps like the rest.
@@ -3197,10 +3209,20 @@ mod tests {
         assert_eq!(g.hit_chance(ada, a).describe(), "75% to hit (base 75)");
 
         // Order of all parts: base, cover, flank, height, aim, brace.
+        let raw = BASE_HIT + COVER_SCRUB + FLANK_BONUS + HEIGHT_BONUS + AIM_BONUS;
         let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, 0, AIM_BONUS, 0);
-        assert_eq!(all.describe(), "95% to hit (base 75, cover -25, flank +20, height +15, aim +20)");
+        assert_eq!(
+            all.describe(),
+            format!("{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}, height +15, aim +20)", clamp_hit(raw))
+        );
         let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, 0, AIM_BONUS, BRACE_MODIFIER);
-        assert_eq!(all.describe(), "85% to hit (base 75, cover -25, flank +20, height +15, aim +20, brace -20)");
+        assert_eq!(
+            all.describe(),
+            format!(
+                "{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}, height +15, aim +20, brace -20)",
+                clamp_hit(raw + BRACE_MODIFIER)
+            )
+        );
 
         // The same order in a game: Ada aimed on a ridge; a on scrub below, flanked by Cog.
         let mut g = ada_next_to_blightling_a();
@@ -3210,7 +3232,8 @@ mod tests {
         g.test_set_hand(1, &[Card::Aim]);
         g.test_act("play aim");
         let desc = attack_4_description(&g);
-        assert!(desc.contains("95% to hit (base 75, cover -25, flank +20, height +15, aim +20)."), "{desc}");
+        let expected = format!("{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}, height +15, aim +20).", clamp_hit(raw));
+        assert!(desc.contains(&expected), "{desc}");
     }
 
     #[test]
@@ -3233,7 +3256,7 @@ mod tests {
         // HIT CHANCE right after RULES, then CARDS.
         assert_eq!(
             lines[rules + 1],
-            "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +20 if another unit of the \
+            "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +10 if another unit of the \
              attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
              does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
              the first; aim +20; brace -20; clamped to 5..95; the same rules apply to enemy attacks on the squad \
@@ -3247,7 +3270,10 @@ mod tests {
             "{}",
             lines[rules + 1]
         );
-        assert!(lines[rules + 1].contains("flank +20 if another unit") && lines[rules + 1].contains("height +15"));
+        assert!(
+            lines[rules + 1].contains(&format!("flank {FLANK_BONUS:+} if another unit"))
+                && lines[rules + 1].contains("height +15")
+        );
         let cards_line = lines[rules + 2];
         assert!(cards_line.starts_with("CARDS: "), "{cards_line}");
         assert!(cards_line.contains("discard pile is shuffled into a new draw pile"), "{cards_line}");
@@ -3321,14 +3347,25 @@ mod tests {
         }
 
         // The order of all parts: base, cover, flank, height, distance, aim, brace.
-        let all = HitChance::new(BASE_HIT, -25, 20, 15, -20, 20, 0);
+        let all = HitChance::new(BASE_HIT, -25, FLANK_BONUS, 15, -20, 20, 0);
         assert_eq!(all.distance, -20);
-        assert_eq!(all.describe(), "85% to hit (base 75, cover -25, flank +20, height +15, distance -20, aim +20)");
-        assert!(all.describe().ends_with("(base 75, cover -25, flank +20, height +15, distance -20, aim +20)"));
-        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, -30, AIM_BONUS, BRACE_MODIFIER);
+        let raw = BASE_HIT - 25 + FLANK_BONUS + 15 - 20 + 20;
         assert_eq!(
             all.describe(),
-            "55% to hit (base 75, cover -25, flank +20, height +15, distance -30, aim +20, brace -20)"
+            format!("{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}, height +15, distance -20, aim +20)", clamp_hit(raw))
+        );
+        assert!(
+            all.describe()
+                .ends_with(&format!("(base 75, cover -25, flank {FLANK_BONUS:+}, height +15, distance -20, aim +20)"))
+        );
+        let all = HitChance::new(BASE_HIT, COVER_SCRUB, FLANK_BONUS, HEIGHT_BONUS, -30, AIM_BONUS, BRACE_MODIFIER);
+        let raw = BASE_HIT + COVER_SCRUB + FLANK_BONUS + HEIGHT_BONUS - 30 + AIM_BONUS + BRACE_MODIFIER;
+        assert_eq!(
+            all.describe(),
+            format!(
+                "{}% to hit (base 75, cover -25, flank {FLANK_BONUS:+}, height +15, distance -30, aim +20, brace -20)",
+                clamp_hit(raw)
+            )
         );
 
         // Clamping still holds: a raw value below 5 gives 5.
@@ -3399,7 +3436,9 @@ mod tests {
         g.test_place(2, Hex::new(-2, 0));
         assert!(g.legal_actions_raw().contains(&Action::Attack { target: 5 }));
         // Brask now stands next to b, so it is flanked.
-        assert!(info_for(&g, "attack 5").description.contains("75% to hit (base 75, flank +20, distance -20)."));
+        let expected =
+            format!("{}% to hit (base 75, flank {FLANK_BONUS:+}, distance -20).", clamp_hit(BASE_HIT + FLANK_BONUS - 20));
+        assert!(info_for(&g, "attack 5").description.contains(&expected));
     }
 
     #[test]
@@ -3475,17 +3514,24 @@ mod tests {
         // Cog next to the target adds flank, even though Ada is not next to it.
         g.test_place(3, Hex::new(-3, 1));
         let hit = g.hit_chance(ada, b);
-        assert_eq!((hit.flank, hit.chance), (FLANK_BONUS, 90));
+        let flanked = clamp_hit(BASE_HIT + FLANK_BONUS + HEIGHT_BONUS - 20);
+        assert_eq!((hit.flank, hit.chance), (FLANK_BONUS, flanked));
         let desc = info_for(&g, "attack 5").description;
-        assert!(desc.contains("flank +20"), "{desc}");
-        assert!(desc.contains("90% to hit (base 75, flank +20, height +15, distance -20)."), "{desc}");
+        assert!(desc.contains(&format!("flank {FLANK_BONUS:+}")), "{desc}");
+        let expected = format!("{flanked}% to hit (base 75, flank {FLANK_BONUS:+}, height +15, distance -20).");
+        assert!(desc.contains(&expected), "{desc}");
 
         // Aim adds up at range too, and the attack uses it.
         g.test_set_hand(1, &[Card::Aim]);
         g.test_act("play aim");
-        g.test_force_rolls(&[94]);
+        let aimed = clamp_hit(BASE_HIT + FLANK_BONUS + HEIGHT_BONUS - 20 + AIM_BONUS);
+        g.test_force_rolls(&[aimed - 1]);
         let msg = g.test_act("attack 5");
-        assert!(msg.contains("95% to hit (base 75, flank +20, height +15, distance -20, aim +20), roll 94, HIT"), "{msg}");
+        let expected = format!(
+            "{aimed}% to hit (base 75, flank {FLANK_BONUS:+}, height +15, distance -20, aim +20), roll {}, HIT",
+            aimed - 1
+        );
+        assert!(msg.contains(&expected), "{msg}");
     }
 
     #[test]
@@ -4011,7 +4057,7 @@ mod tests {
 
     const FLANK_2_M1_DESCRIPTION: &str = "Flank: dash 2 hexes via (1, 0) to (2, -1) and end next to Blightling a [4] \
                                           (already next to it: Brask [2]). Squad attacks on a flanked enemy get flank \
-                                          +20. Arguments are absolute target coordinates.";
+                                          +10. Arguments are absolute target coordinates.";
 
     #[test]
     fn parse_flank() {
@@ -4080,8 +4126,9 @@ mod tests {
         assert_eq!(
             info_for(&g, "flank 1 1").description,
             "Flank: dash 2 hexes via (1, 0) to (1, 1) and end next to Blightling a [4] (already next to it: Brask \
-             [2]). Squad attacks on a flanked enemy get flank +20. Arguments are absolute target coordinates."
+             [2]). Squad attacks on a flanked enemy get flank +10. Arguments are absolute target coordinates."
         );
+        assert!(FLANK_2_M1_DESCRIPTION.contains(&format!("flank {FLANK_BONUS:+}.")));
         // Neither the moves nor the attack changed: Ada can still step onto (1, 0) or shoot a.
         assert!(action_texts(&g).contains(&"move 1 0".to_string()));
     }
@@ -4091,7 +4138,11 @@ mod tests {
         let mut g = flank_setup();
         let ada = g.test_entity(1);
         // From (0, 0), at distance 2: Brask already flanks a, but the distance costs 10.
-        assert!(info_for(&g, "attack 4").description.contains("85% to hit (base 75, flank +20, distance -10)."));
+        let expected = format!(
+            "{}% to hit (base 75, flank {FLANK_BONUS:+}, distance -10).",
+            clamp_hit(BASE_HIT + FLANK_BONUS + DISTANCE_PENALTY)
+        );
+        assert!(info_for(&g, "attack 4").description.contains(&expected));
 
         // A flank uses no rng: the next value is the same before and after.
         let mut rng_before = g.rng.clone();
@@ -4105,8 +4156,13 @@ mod tests {
 
         // Now next to a, with Brask on the other side.
         let info = info_for(&g, "attack 4");
-        assert!(info.description.contains("95% to hit (base 75, flank +20)."), "{}", info.description);
-        assert_eq!(info.hit_chance, Some(95));
+        let flanked = clamp_hit(BASE_HIT + FLANK_BONUS);
+        assert!(
+            info.description.contains(&format!("{flanked}% to hit (base 75, flank {FLANK_BONUS:+}).")),
+            "{}",
+            info.description
+        );
+        assert_eq!(info.hit_chance, Some(flanked));
 
         // The flank used no roll: the first forced roll goes to the attack.
         g.test_force_rolls(&[50]);
@@ -4114,8 +4170,10 @@ mod tests {
         assert!(msg.contains("roll 50"), "{msg}");
         assert_eq!(
             msg,
-            "Ada attacks Blightling a [4]: 95% to hit (base 75, flank +20), roll 50, HIT for 3 damage. Blightling a HP \
-             9/12. AP left: 0."
+            format!(
+                "Ada attacks Blightling a [4]: {flanked}% to hit (base 75, flank {FLANK_BONUS:+}), roll 50, HIT for 3 \
+                 damage. Blightling a HP 9/12. AP left: 0."
+            )
         );
         // The attack used Ada's last AP: her turn ended automatically right after it.
         let texts = g.test_event_texts();
@@ -4403,18 +4461,29 @@ mod tests {
     #[test]
     fn threats_best_chance_then_lowest_hp() {
         let mut g = flank_setup();
-        // Ada and Brask both next to a; b next to Ada (and to a), so a and b flank Ada.
+        // Ada and Brask both next to a; b next to Ada (and to a), so a and b flank Ada. Ada stands
+        // on a ridge above a and b, Brask on scrub, so that Brace (-20) exactly evens out the gap:
+        // Ada 75 + 10 - 15 = 70, Brask 75 - 25 = 50.
         g.test_place(1, Hex::new(1, 0));
         g.test_place(5, Hex::new(1, 1));
-        let a_base = "  Blightling a [4] at (2, 0): will attack Ada [1]: 95% to hit (base 75, flank +20), 3 damage; also \
-                      in range: Brask [2] 75% to hit (base 75).";
+        g.test_set_terrain(Hex::new(1, 0), Terrain::Ridge);
+        g.test_set_terrain(Hex::new(3, 0), Terrain::Scrub);
+        let on_ada = clamp_hit(BASE_HIT + FLANK_BONUS - HEIGHT_BONUS);
+        let on_brask = clamp_hit(BASE_HIT + COVER_SCRUB);
+        assert!(on_ada > on_brask);
+        assert_eq!(clamp_hit(BASE_HIT + FLANK_BONUS - HEIGHT_BONUS + BRACE_MODIFIER), on_brask);
+        let a_base = format!(
+            "  Blightling a [4] at (2, 0): will attack Ada [1]: {on_ada}% to hit (base 75, flank {FLANK_BONUS:+}, height \
+             -15), 3 damage; also in range: Brask [2] {on_brask}% to hit (base 75, cover -25)."
+        );
         let text = g.render_text();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.contains(&a_base), "{text}");
-        assert!(
-            lines.contains(&"  Blightling b [5] at (1, 1): will attack Ada [1]: 95% to hit (base 75, flank +20), 3 damage."),
-            "{text}"
+        assert!(lines.contains(&a_base.as_str()), "{text}");
+        let b_line = format!(
+            "  Blightling b [5] at (1, 1): will attack Ada [1]: {on_ada}% to hit (base 75, flank {FLANK_BONUS:+}, height \
+             -15), 3 damage."
         );
+        assert!(lines.contains(&b_line.as_str()), "{text}");
 
         // JSON: every squad unit in range, by id, with its hit chance.
         let a = threat_json(&g, 4);
@@ -4423,26 +4492,28 @@ mod tests {
         let units: Vec<u64> = in_range.iter().map(|x| x["unit"].as_u64().unwrap()).collect();
         assert_eq!(units, [1, 2]);
         let chances: Vec<u64> = in_range.iter().map(|x| x["hit_chance"]["chance"].as_u64().unwrap()).collect();
-        assert_eq!(chances, [95, 75]);
+        assert_eq!(chances, [on_ada as u64, on_brask as u64]);
         assert_eq!(in_range[0]["hit_chance"]["flank"], FLANK_BONUS);
         assert_eq!(threat_json(&g, 5)["target"], 1);
 
-        // Brask now has the lower HP, but 95% beats 75%: a still attacks Ada.
+        // Brask now has the lower HP, but 70% beats 50%: a still attacks Ada.
         g.test_set_hp(2, 4);
         assert_eq!(threat_line(&g.render_text(), "Blightling a [4]"), a_base);
         assert_eq!(threat_json(&g, 4)["target"], 1);
         assert_eq!(g.unit(ai::attack_target(&g, g.test_entity(4)).unwrap()).id, 1);
 
-        // Ada braces: 75% (flank +20, brace -20), the same as Brask. On the tie, the lower HP wins:
-        // a turns to Brask. b has only Ada in range from (1, 1), at 75% now; it moves to (2, 1),
-        // next to Brask (3, 0), which a at (2, 0) flanks: 95% on Brask (4 HP).
+        // Ada braces: 50% (flank +10, height -15, brace -20), the same as Brask. On the tie, the
+        // lower HP wins: a turns to Brask. b has only Ada in range from (1, 1), at 50% now; it
+        // moves to (2, 1), next to Brask (3, 0), which a at (2, 0) flanks: 60% on Brask (4 HP).
         g.test_set_hand(1, &[Card::Brace]);
         g.test_act("play brace");
         let text = g.render_text();
         assert_eq!(
             threat_line(&text, "Blightling a [4]"),
-            "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 3 damage; also in range: Ada \
-             [1] 75% to hit (base 75, flank +20, brace -20)."
+            format!(
+                "  Blightling a [4] at (2, 0): will attack Brask [2]: {on_brask}% to hit (base 75, cover -25), 3 damage; \
+                 also in range: Ada [1] {on_brask}% to hit (base 75, flank {FLANK_BONUS:+}, height -15, brace -20)."
+            )
         );
         assert_eq!(threat_json(&g, 4)["target"], 2);
         assert_eq!(threat_json(&g, 4)["move_to"], serde_json::Value::Null);
@@ -4450,8 +4521,11 @@ mod tests {
         assert_eq!(threat_json(&g, 4)["in_range"][0]["hit_chance"]["brace"], BRACE_MODIFIER);
         assert_eq!(
             threat_line(&text, "Blightling b [5]"),
-            "  Blightling b [5] at (1, 1): will move to (2, 1), then attack Brask [2]: 95% to hit (base 75, flank +20), \
-             3 damage."
+            format!(
+                "  Blightling b [5] at (1, 1): will move to (2, 1), then attack Brask [2]: {}% to hit (base 75, cover \
+                 -25, flank {FLANK_BONUS:+}), 3 damage.",
+                clamp_hit(BASE_HIT + COVER_SCRUB + FLANK_BONUS)
+            )
         );
         let b = threat_json(&g, 5);
         assert_eq!(b["target"], 2);

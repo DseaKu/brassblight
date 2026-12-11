@@ -1,0 +1,9 @@
+[package]
+name = "brassblight-sprites"
+version.workspace = true
+edition.workspace = true
+
+# No Bevy dependency: sprites are plain data (rows of palette characters).
+[dependencies]
+serde.workspace = true
+toml.workspace = true

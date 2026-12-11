@@ -158,8 +158,8 @@ pub(crate) fn first_step_toward(map: &HexMap, start: Hex, occupied: &BTreeSet<He
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::Card;
-    use crate::game::{FLANK_BONUS, Faction, HEIGHT_BONUS};
+    use crate::cards::{AIM_BONUS, Card};
+    use crate::game::{BASE_HIT, FLANK_BONUS, Faction, HEIGHT_BONUS, MAX_HIT};
     use crate::map::Terrain;
     use crate::rng::Rng;
 
@@ -387,20 +387,21 @@ mod tests {
         assert_eq!(g.vitals(ada).hp, 4);
         assert_eq!(g.vitals(brask).hp, 1);
 
-        // The flank tie is clamped: b stands on a ridge; a flanks Ada, c flanks Brask. Ada on a
-        // ridge too: 75 + 20 = 95. Brask on plain below b: 75 + 20 + 15 = 110, clamped to 95.
-        // Equal chances, so the lower HP, Ada, is chosen, though Brask's raw total is higher.
+        // The flank tie is clamped: b stands on a ridge; a flanks Ada, c flanks Brask. Ada and
+        // Brask on plain below b: 75 + 10 + 15 = 100 each, clamped to 95. Equal chances, so the
+        // lower HP, Ada, is chosen. (Enemy attacks cannot reach two different raw totals above 95,
+        // so the raw-total case is checked with a squad attacker at the end.)
         let mut g = b_next_to_ada_and_brask();
         let (ada, brask, b) = (g.test_entity(1), g.test_entity(2), g.test_entity(5));
         g.test_set_terrain(Hex::new(1, -1), Terrain::Ridge);
-        g.test_set_terrain(Hex::new(0, 0), Terrain::Ridge);
         g.test_place(4, Hex::new(-1, 0)); // next to Ada, not to Brask
         g.test_place(6, Hex::new(2, 0)); // next to Brask, not to Ada
         g.test_set_hp(1, 4);
         let (to_ada, to_brask) = (g.hit_chance(b, ada), g.hit_chance(b, brask));
-        assert_eq!((to_ada.flank, to_ada.height), (FLANK_BONUS, 0));
+        assert_eq!((to_ada.flank, to_ada.height), (FLANK_BONUS, HEIGHT_BONUS));
         assert_eq!((to_brask.flank, to_brask.height), (FLANK_BONUS, HEIGHT_BONUS));
-        assert_eq!((to_ada.chance, to_brask.chance), (95, 95));
+        const { assert!(BASE_HIT + FLANK_BONUS + HEIGHT_BONUS > MAX_HIT) };
+        assert_eq!((to_ada.chance, to_brask.chance), (MAX_HIT as u32, MAX_HIT as u32));
         assert_eq!(attack_target(&g, b), Some(ada));
         assert_eq!(threat_target(&g, 5), 1);
         g.test_force_rolls(&[0]);
@@ -410,20 +411,38 @@ mod tests {
         let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks ")).expect("b attacks");
         assert_eq!(
             *attack,
-            "Blightling b attacks Ada [1]: 95% to hit (base 75, flank +20), roll 0, HIT for 3 damage. Ada HP 1/10. AP \
-             left: 1."
+            "Blightling b attacks Ada [1]: 95% to hit (base 75, flank +10, height +15), roll 0, HIT for 3 damage. Ada \
+             HP 1/10. AP left: 1."
         );
         assert_eq!(g.vitals(brask).hp, 10);
 
         // With Ada's HP back above Brask's, the same clamped tie goes to Brask.
         let mut g2 = b_next_to_ada_and_brask();
         g2.test_set_terrain(Hex::new(1, -1), Terrain::Ridge);
-        g2.test_set_terrain(Hex::new(0, 0), Terrain::Ridge);
         g2.test_place(4, Hex::new(-1, 0));
         g2.test_place(6, Hex::new(2, 0));
         g2.test_set_hp(2, 4);
         assert_eq!(attack_target(&g2, g2.test_entity(5)), Some(g2.test_entity(2)));
         assert_eq!(threat_target(&g2, 5), 2);
+
+        // The key uses the clamped chance, not the raw total. Ada (aimed, on a ridge) attacks b
+        // (flanked by Brask): 75 + 20 + 15 + 10 = 120, or c (not flanked): 75 + 20 + 15 = 110. Both
+        // clamp to 95, so the lower HP wins, though b's raw total is higher.
+        let mut g3 = b_next_to_ada_and_brask();
+        let (ada, b, c) = (g3.test_entity(1), g3.test_entity(5), g3.test_entity(6));
+        g3.test_place(6, Hex::new(-1, 0)); // next to Ada only
+        g3.test_set_terrain(Hex::new(0, 0), Terrain::Ridge);
+        g3.test_set_hand(1, &[Card::Aim]);
+        g3.test_act("play aim");
+        let (to_b, to_c) = (g3.hit_chance(ada, b), g3.hit_chance(ada, c));
+        assert_eq!((to_b.flank, to_c.flank), (FLANK_BONUS, 0));
+        const { assert!(BASE_HIT + AIM_BONUS + HEIGHT_BONUS > MAX_HIT) };
+        assert_eq!((to_b.chance, to_c.chance), (MAX_HIT as u32, MAX_HIT as u32));
+        g3.test_set_hp(6, 4);
+        assert_eq!(attack_target(&g3, ada), Some(c));
+        g3.test_set_hp(6, 12);
+        g3.test_set_hp(5, 4);
+        assert_eq!(attack_target(&g3, ada), Some(b));
     }
 
     /// The setup of the step-then-attack tests: game seed 1 on a plain map, Blightling a [4] moved

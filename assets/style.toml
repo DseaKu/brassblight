@@ -1,0 +1,133 @@
+# Brassblight pixel-art style. Read at build time by game/sprites (include_str!).
+# Every sprite in game/sprites/src/sprites/<id>.rs uses only the palette keys below, plus "." for a
+# transparent pixel. A test in brassblight-sprites fails when this file is invalid.
+#
+# Palette rules: at most 24 colours; each key is one ASCII character (not "."); each colour is
+# "#rrggbb" or "#rrggbbaa". Steampunk brass, copper and teal; alien green and purple.
+
+[sprite]
+# Every sprite is this size, in pixels.
+width = 16
+height = 16
+
+[outline]
+# The 1-pixel dark outline rule: every opaque pixel that touches a transparent pixel or the sprite
+# border (up, down, left or right) uses this key. It applies to terrain tiles (the hex border) and
+# to units. Markers (cursor, highlight) are thin rings and are exempt.
+key = "k"
+width = 1
+
+[[color]]
+key = "k"
+name = "outline"
+hex = "#1a1418"
+
+[[color]]
+key = "d"
+name = "shadow brown"
+hex = "#3d2b22"
+
+[[color]]
+key = "b"
+name = "brass"
+hex = "#c49a35"
+
+[[color]]
+key = "B"
+name = "brass light"
+hex = "#f2d37a"
+
+[[color]]
+key = "c"
+name = "copper"
+hex = "#a9572c"
+
+[[color]]
+key = "C"
+name = "copper light"
+hex = "#e08a50"
+
+[[color]]
+key = "t"
+name = "teal"
+hex = "#2a7f78"
+
+[[color]]
+key = "T"
+name = "teal light"
+hex = "#6fd3c4"
+
+[[color]]
+key = "i"
+name = "iron"
+hex = "#464b55"
+
+[[color]]
+key = "s"
+name = "steel"
+hex = "#8c93a0"
+
+[[color]]
+key = "w"
+name = "steam white"
+hex = "#ece9dc"
+
+[[color]]
+key = "g"
+name = "alien green"
+hex = "#4f9e2f"
+
+[[color]]
+key = "G"
+name = "alien green light"
+hex = "#a8e05a"
+
+[[color]]
+key = "p"
+name = "alien purple"
+hex = "#5e3384"
+
+[[color]]
+key = "P"
+name = "alien purple light"
+hex = "#a66ad6"
+
+[[color]]
+key = "r"
+name = "danger red"
+hex = "#c4362c"
+
+[[color]]
+key = "e"
+name = "ground"
+hex = "#6b5d45"
+
+[[color]]
+key = "E"
+name = "ground light"
+hex = "#8c7c5a"
+
+[[color]]
+key = "m"
+name = "moss"
+hex = "#4a6531"
+
+[[color]]
+key = "n"
+name = "stone"
+hex = "#58504d"
+
+[[color]]
+key = "N"
+name = "stone light"
+hex = "#8a7f77"
+
+[[color]]
+key = "h"
+name = "ochre"
+hex = "#9c6d36"
+
+[[color]]
+key = "H"
+name = "ochre light"
+hex = "#d2a05e"
