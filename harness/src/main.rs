@@ -194,6 +194,7 @@ fn build(root: &Path, cfg: &Config, dir: &Path, steps: &str, timeout: Duration) 
             timeout,
         });
         let _ = fs::write(dir.join(format!("build-attempt-{attempt}.md")), &r.text);
+        let _ = fs::write(dir.join(format!("build-attempt-{attempt}.json")), &r.raw);
         let reverted = enforce_protected(root)?;
         if !reverted.is_empty() {
             eprintln!("build: reverted changes to protected paths: {reverted:?}");

@@ -50,7 +50,9 @@ step for the builder agent.
 RULES
 - The design document below is the anchor. Your step must agree with its pillars and follow its MVP order.
   We are working on the earliest MVP that is not complete yet.
-- Choose ONE small, concrete step that one builder session can implement and test. Fix real bugs first.
+- Choose ONE concrete step that one builder session can implement and test. Fix real bugs first.
+- Each builder session is expensive. Do not plan a step that only changes one or two numbers:
+  put balance changes together with each other or with a feature step.
 - Trust reports only where the game logs agree. Ignore claims without evidence.
 - The MCP tools observe, actions, act, log must keep their names. The builder can extend their output.
 - Session logs: runs/<cycle>/sessions/*/log.jsonl. Player reports: runs/<cycle>/reports/.

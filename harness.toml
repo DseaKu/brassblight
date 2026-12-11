@@ -8,7 +8,7 @@ push = true               # git push the commit and tag after each cycle
 
 [builder]
 model = "opus"
-effort = "xhigh"
+effort = "high"
 max_retries = 3
 
 [director]
@@ -21,7 +21,7 @@ max_turns_per_session = 200   # game actions (act calls) per session
 seeds = "random"              # or a fixed list, e.g. [1, 2, 3]
 player_model = "haiku"
 player_effort = "low"
-lead_model = "opus"
+lead_model = "sonnet"
 lead_effort = "high"
 
 [assets]
