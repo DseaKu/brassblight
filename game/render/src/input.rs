@@ -126,6 +126,8 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
         }
         Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
+        // Never in the legal list; the renderer has no click for it.
+        Action::Go { .. } => None,
     }
 }
 

@@ -120,6 +120,18 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
             };
             out.push(line(text, if t.dormant { Style::Dim } else { Style::Bad }));
         }
+        // Signs of hidden enemies: one short line, only when there are signs.
+        let signs: Vec<String> = view
+            .signs
+            .iter()
+            .map(|s| {
+                let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
+                format!("{who} {} {}", s.direction, s.band)
+            })
+            .collect();
+        if !signs.is_empty() {
+            out.push(line(format!("Signs: {}", signs.join(", ")), Style::Accent));
+        }
     }
 
     let legal = legal_actions(game);
@@ -179,6 +191,19 @@ mod tests {
         let events = t.iter().position(|l| *l == "LAST 10 EVENTS").unwrap();
         assert!(t.len() - events - 2 <= EVENTS_SHOWN);
         assert!(t.last().unwrap().starts_with("> "));
+    }
+
+    #[test]
+    fn panel_shows_signs() {
+        // The first seed with a sign at the start; a seed without signs has no Signs line.
+        let with = (1..=40).map(Session::new).find(|s| !View::from_game(&s.game).signs.is_empty()).expect("a seed with signs");
+        let lines = panel_lines(&with);
+        let signs = texts(&lines).into_iter().find(|l| l.starts_with("Signs: ")).expect("a Signs line").to_string();
+        let first = &View::from_game(&with.game).signs[0];
+        assert!(signs.contains(&format!(" {} {}", first.direction, first.band)), "{signs}");
+        assert!(!signs.contains('('), "no positions: {signs}");
+        let without = (1..=40).map(Session::new).find(|s| View::from_game(&s.game).signs.is_empty()).expect("a seed without");
+        assert!(!texts(&panel_lines(&without)).iter().any(|l| l.starts_with("Signs: ")));
     }
 
     #[test]

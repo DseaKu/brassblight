@@ -11,7 +11,7 @@ use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck,
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::rng::Rng;
-use crate::vision::{Fog, Sight, VISION_RANGE};
+use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -197,6 +197,9 @@ pub enum Action {
     /// Squad only, on a landing-zone hex: the unit leaves the map for good (0 AP).
     Extract,
     EndTurn,
+    /// Squad only: repeated `move` along the shortest known free path toward a known hex, up to
+    /// the unit's AP (`MOVE_AP` per step). Never listed in the legal actions; see `Game::act`.
+    Go { to: Hex },
 }
 
 impl Action {
@@ -217,10 +220,12 @@ impl Action {
             Action::Play { card, .. } => card.ap_cost(),
             Action::Extract => Self::EXTRACT_AP,
             Action::EndTurn => 0,
+            // Per step; a go takes as many steps as the AP allow.
+            Action::Go { .. } => Self::MOVE_AP,
         }
     }
 
-    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`,
+    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `extract` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
@@ -247,6 +252,8 @@ impl Action {
             ["mine", ..] => Err(format!("'{s}' needs two coordinates. {mine_help}")),
             ["flank", q, r] => Ok(Action::Flank { to: coords(q, r).map_err(|e| format!("{e}. {flank_help}"))? }),
             ["flank", ..] => Err(format!("'{s}' needs two coordinates. {flank_help}")),
+            ["go", q, r] => Ok(Action::Go { to: coords(q, r).map_err(|e| format!("{e}. {GO_HELP}"))? }),
+            ["go", ..] => Err(format!("'{s}' needs two coordinates. {GO_HELP}")),
             ["attack", id] => {
                 let target = id
                     .parse()
@@ -269,9 +276,10 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, attack, play, extract, end_turn. \
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, extract, end_turn. \
                  Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', \
-                 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'extract' or 'end_turn'."
+                 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'extract' or 'end_turn', or 'go 3 -2' \
+                 to walk toward a known hex."
             )),
         }
     }
@@ -289,8 +297,26 @@ impl fmt::Display for Action {
             Action::Play { card, target: None } => write!(f, "play {card}"),
             Action::Extract => write!(f, "extract"),
             Action::EndTurn => write!(f, "end_turn"),
+            Action::Go { to } => write!(f, "go {} {}", to.q, to.r),
         }
     }
+}
+
+/// How `go` works, for the rules text, the parse errors and the MCP instructions.
+pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
+const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex, \
+                       e.g. 'go 3 -2'.";
+
+/// One sign of a hidden enemy (the SIGNS line): the nearest squad unit senses movement in a
+/// direction and a distance band. It never holds the position, the id or the state of the enemy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Sign {
+    /// Id of the squad unit that senses the movement.
+    pub unit: u32,
+    /// `E`, `NE`, `NW`, `W`, `SW` or `SE` (see `vision::direction`).
+    pub direction: &'static str,
+    /// `1-3`, `4-6` or `7-9` hexes.
+    pub band: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -419,6 +445,8 @@ struct Snapshot {
     /// For each enemy in sight, by id: its attack on its next turn if no unit moves first. Empty
     /// when the game is over.
     threats: Vec<ThreatView>,
+    /// Signs of hidden enemies (direction and distance band only), in the order of the SIGNS line.
+    signs: Vec<Sign>,
     map_radius: i32,
     vision_range: i32,
     alert_range: i32,
@@ -769,20 +797,25 @@ impl Game {
     }
 
     /// Start of a squad unit's turn: Brace ends, then the unit draws until its hand holds
-    /// `HAND_SIZE` cards (reshuffling the discard pile when the draw pile is empty). The hand was
-    /// discarded at the end of the unit's last turn, so this is normally a fresh hand of
+    /// `HAND_SIZE` cards (reshuffling the discard pile when the draw pile is empty). A hand kept
+    /// from the last turn (no enemy was in sight) is only topped up; a hand above `HAND_SIZE`
+    /// first loses its last cards to the discard pile, so the hand never holds more than
     /// `HAND_SIZE` cards. Enemies have no deck, so nothing happens for them.
     fn start_turn_cards(&mut self, e: Entity) {
         let name = self.unit(e).name.clone();
-        let (refill, hand) = {
+        let (extra, refill, hand) = {
             let Some(mut deck) = self.world.get_mut::<Deck>(e) else {
                 return;
             };
             deck.braced = false;
+            let extra = deck.discard_over_limit();
             // Reshuffles use the seeded rng directly, never the test-forced rolls.
             let refill = deck.refill(&mut self.rng);
-            (refill, card_keys(&deck.hand))
+            (extra, refill, card_keys(&deck.hand))
         };
+        if !extra.is_empty() {
+            self.log(format!("{name} discards {} (hand limit {HAND_SIZE}).", card_keys(&extra)));
+        }
         for n in refill.reshuffled {
             self.log(format!("{name} shuffles {n} discarded cards into a new draw pile."));
         }
@@ -792,9 +825,10 @@ impl Game {
     }
 
     /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
-    /// discards all unplayed cards (logged as its own event after the end-turn event), and the
-    /// next unit's turn begins. Brace stays until the unit's next turn starts. Returns the
-    /// end-turn text; the discard is only an event.
+    /// discards all unplayed cards when an enemy is in sight (logged as its own event after the
+    /// end-turn event; with no enemy in sight it keeps them), and the next unit's turn begins.
+    /// Brace stays until the unit's next turn starts. Returns the end-turn text; the discard is
+    /// only an event.
     fn end_turn(&mut self) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
@@ -816,16 +850,27 @@ impl Game {
         if self.in_sight(e) {
             self.log(msg.clone());
         }
-        // Unplayed cards go to the discard pile, so the next turn starts with a fresh hand.
+        // With an enemy in sight, unplayed cards go to the discard pile, so the next turn starts
+        // with a fresh hand. With none in sight (walking), the hand is kept.
+        let enemy_in_sight = self.enemy_in_sight();
         let discarded = match self.world.get_mut::<Deck>(e) {
-            Some(mut deck) if !deck.hand.is_empty() => deck.discard_hand(),
+            Some(mut deck) if enemy_in_sight && !deck.hand.is_empty() => deck.discard_hand(),
             _ => Vec::new(),
         };
         if !discarded.is_empty() {
             self.log(format!("{name} discards the unplayed hand: {}.", card_keys(&discarded)));
+        } else if let Some(kept) = self.deck(e).filter(|_| !enemy_in_sight).map(|d| d.hand.clone())
+            && !kept.is_empty()
+        {
+            self.log(format!("{name} keeps the unplayed hand (no enemy in sight): {}.", card_keys(&kept)));
         }
         self.advance();
         msg
+    }
+
+    /// True when at least one living enemy stands on a visible hex.
+    fn enemy_in_sight(&self) -> bool {
+        self.units.iter().any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
     }
 
     /// Lowers AP of `e` by `cost`. Returns the AP left.
@@ -1009,19 +1054,24 @@ impl Game {
                 if d != 1 {
                     reasons.push(format!("{to} is not adjacent to {name} at {here} (distance {d})"));
                 }
-                if !terrain.passable() {
-                    reasons.push(format!("{to} is rock"));
-                }
-                if terrain.is_high() && !self.map.is_high(here) {
-                    reasons.push(format!(
-                        "{to} is a ridge: climb onto it with 'climb {} {}' ({} AP)",
-                        to.q,
-                        to.r,
-                        Action::CLIMB_AP
-                    ));
-                }
-                if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
-                    reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                if let Some(hidden) = self.hidden_hex_reason(to) {
+                    // Nothing about the terrain of a hex out of sight or a unit on it.
+                    reasons.push(hidden);
+                } else {
+                    if !terrain.passable() {
+                        reasons.push(format!("{to} is rock"));
+                    }
+                    if terrain.is_high() && !self.map.is_high(here) {
+                        reasons.push(format!(
+                            "{to} is a ridge: climb onto it with 'climb {} {}' ({} AP)",
+                            to.q,
+                            to.r,
+                            Action::CLIMB_AP
+                        ));
+                    }
+                    if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
+                        reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                    }
                 }
             }
             Action::Climb { to } => {
@@ -1035,13 +1085,17 @@ impl Game {
                 if d != 1 {
                     reasons.push(format!("{to} is not adjacent to {name} at {here} (distance {d})"));
                 }
-                if !terrain.passable() {
-                    reasons.push(format!("{to} is rock"));
-                } else if !terrain.is_high() {
-                    reasons.push(format!("{to} is not a ridge ({}): use 'move {} {}'", terrain.name(), to.q, to.r));
-                }
-                if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
-                    reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                if let Some(hidden) = self.hidden_hex_reason(to) {
+                    reasons.push(hidden);
+                } else {
+                    if !terrain.passable() {
+                        reasons.push(format!("{to} is rock"));
+                    } else if !terrain.is_high() {
+                        reasons.push(format!("{to} is not a ridge ({}): use 'move {} {}'", terrain.name(), to.q, to.r));
+                    }
+                    if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
+                        reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                    }
                 }
                 if self.map.is_high(here) {
                     reasons.push(format!("{name} already stands on a ridge: use 'move {} {}'", to.q, to.r));
@@ -1061,7 +1115,9 @@ impl Game {
                 if d != 1 {
                     reasons.push(format!("{at} is not adjacent to {name} at {here} (distance {d})"));
                 }
-                if terrain != Terrain::Rock {
+                if let Some(hidden) = self.hidden_hex_reason(at) {
+                    reasons.push(hidden);
+                } else if terrain != Terrain::Rock {
                     reasons.push(format!("{at} is not rock ({})", terrain.name()));
                 }
             }
@@ -1079,20 +1135,26 @@ impl Game {
                 if d != FLANK_DISTANCE {
                     reasons.push(format!("{to} is not {FLANK_DISTANCE} hexes from {name} at {here} (distance {d})"));
                 }
-                if !terrain.passable() {
-                    reasons.push(format!("{to} is rock"));
-                }
-                if terrain.is_high() {
-                    reasons.push(format!("{to} is a ridge: a flank cannot end on a ridge"));
-                }
-                if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
-                    reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
-                }
-                if self.flanked_targets(e, to).is_empty() {
-                    reasons.push(format!("no enemy next to {to} has another squad unit next to it"));
-                }
-                if d == FLANK_DISTANCE && self.flank_via(e, to).is_none() {
-                    reasons.push(format!("no free hex without rock or ridge between {here} and {to}"));
+                if let Some(hidden) = self.hidden_hex_reason(to) {
+                    // A flank needs an enemy in sight next to the target hex, so a hex out of
+                    // sight gets this reason alone (besides AP and distance).
+                    reasons.push(hidden);
+                } else {
+                    if !terrain.passable() {
+                        reasons.push(format!("{to} is rock"));
+                    }
+                    if terrain.is_high() {
+                        reasons.push(format!("{to} is a ridge: a flank cannot end on a ridge"));
+                    }
+                    if let Some(other) = self.unit_at(to).filter(|o| *o != e) {
+                        reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                    }
+                    if self.flanked_targets(e, to).is_empty() {
+                        reasons.push(format!("no enemy next to {to} has another squad unit next to it"));
+                    }
+                    if d == FLANK_DISTANCE && self.flank_via(e, to).is_none() {
+                        reasons.push(format!("no free hex without rock or ridge between {here} and {to}"));
+                    }
                 }
             }
             Action::Attack { target } => {
@@ -1140,6 +1202,11 @@ impl Game {
                 }
             }
             Action::EndTurn => {}
+            Action::Go { to } => {
+                if let Err(why) = self.go_path(to) {
+                    return why;
+                }
+            }
         }
         if reasons.is_empty() {
             return "it does not fit the current state".to_string();
@@ -1173,6 +1240,195 @@ impl Game {
         } else {
             format!("{label} is out of range (distance {d}, {}'s range {max})", self.unit(e).name)
         }))
+    }
+
+    /// `None` when hex `h` is in sight. Otherwise the only thing a rejection may say about it:
+    /// `(q, r) has not been seen yet` (unseen) or `(q, r) is not in sight now` (remembered). Never
+    /// its terrain or a unit on it.
+    fn hidden_hex_reason(&self, h: Hex) -> Option<String> {
+        match self.fog.sight(h) {
+            Sight::Visible => None,
+            Sight::Remembered => Some(format!("{h} is not in sight now")),
+            Sight::Unseen => Some(format!("{h} has not been seen yet")),
+        }
+    }
+
+    /// The hexes a `go` of the active squad unit to `to` steps on, in order (`to` last), or why
+    /// there is no such walk. The path is the shortest one found by a breadth-first search in
+    /// `Hex::neighbors` order (ties are deterministic) over known hexes (visible or remembered)
+    /// that are passable, not a ridge, and not taken by a unit in sight. Only known things are
+    /// named in the reason.
+    fn go_path(&self, to: Hex) -> Result<Vec<Hex>, String> {
+        let e = self.active_unit();
+        let name = &self.unit(e).name;
+        let here = self.pos(e);
+        let ap = self.vitals(e).ap;
+        let Some(terrain) = self.map.get(to) else {
+            return Err(format!("{to} is off the map"));
+        };
+        if self.unit(e).faction != Faction::Squad {
+            return Err(format!("{name} cannot go"));
+        }
+        if self.fog.sight(to) == Sight::Unseen {
+            return Err(format!("{to} has not been seen yet: go walks only toward a known (visible or remembered) hex"));
+        }
+        if to == here {
+            return Err(format!("{name} already stands on {to}"));
+        }
+        if ap < Action::MOVE_AP {
+            return Err(format!("{name} has {ap} AP, each step of a go needs {}", Action::MOVE_AP));
+        }
+        // The terrain of a known hex is known (remembered hexes keep the terrain last seen).
+        if !terrain.passable() {
+            return Err(format!("{to} is rock"));
+        }
+        if terrain.is_high() {
+            return Err(format!("{to} is a ridge: go does not climb; walk next to it, then 'climb {} {}'", to.q, to.r));
+        }
+        if let Some(other) = self.unit_at(to).filter(|u| *u != e && self.in_sight(*u)) {
+            return Err(format!("{to} is occupied by {}", self.label(other)));
+        }
+        let reached = self.go_reachable();
+        if !reached.contains_key(&to) {
+            return Err(format!(
+                "no known free path to {to} (go walks only over seen hexes without rock or ridge, around units in sight)"
+            ));
+        }
+        let mut path = vec![to];
+        let mut at = to;
+        while reached[&at].1 != here {
+            at = reached[&at].1;
+            path.push(at);
+        }
+        path.reverse();
+        let first = Action::Move { to: path[0] };
+        if !self.legal_actions_raw().contains(&first) {
+            return Err(format!("the first step, '{first}', is not possible: {}", self.illegal_reason(&first)));
+        }
+        Ok(path)
+    }
+
+    /// The breadth-first search of `go` from the active unit (`HexMap::bfs`): it steps only onto
+    /// known hexes (visible or remembered) that are passable, not a ridge, and not taken by a unit
+    /// in sight. For each reached hex: the number of steps and the hex it was reached from.
+    fn go_reachable(&self) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
+        let e = self.active_unit();
+        let open = |h: Hex| {
+            self.fog.sight(h) != Sight::Unseen
+                && self.map.is_passable(h)
+                && !self.map.is_high(h)
+                && self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none()
+        };
+        self.map.bfs(self.pos(e), open)
+    }
+
+    /// Living enemies in sight, sorted by id.
+    fn enemies_in_sight(&self) -> Vec<Entity> {
+        self.by_id(
+            self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e)).collect(),
+        )
+    }
+
+    /// Does a `go` of the active squad unit to `to` (checked by `act`): one normal `move` per
+    /// path step, each with its own event, fog update and wake-ups. Stops when the unit reaches
+    /// `to`, has no AP left, a hostile that was not in sight before the step is in sight, an
+    /// enemy in sight woke, or the next step is not possible. Logs and returns a summary that
+    /// names every reason for the stop.
+    fn go(&mut self, to: Hex) -> String {
+        let e = self.active_unit();
+        let name = self.unit(e).name.clone();
+        let path = self.go_path(to).expect("act checks the go path");
+        let mut steps = 0;
+        let mut stops: Vec<String> = Vec::new();
+        for step in path {
+            let mv = Action::Move { to: step };
+            if !self.legal_actions_raw().contains(&mv) {
+                stops.push(format!("the next step to {step} is not possible ({})", self.illegal_reason(&mv)));
+                break;
+            }
+            let in_sight_before = self.enemies_in_sight();
+            let dormant_before: Vec<Entity> = self.units.iter().copied().filter(|x| self.is_dormant(*x)).collect();
+            self.apply(&mv);
+            steps += 1;
+            let labels = |list: Vec<Entity>| list.into_iter().map(|x| self.label(x)).collect::<Vec<_>>().join(", ");
+            let new_in_sight: Vec<Entity> =
+                self.enemies_in_sight().into_iter().filter(|x| !in_sight_before.contains(x)).collect();
+            // Only a wake the squad can see stops the walk, so a stop never tells about a hidden enemy.
+            let woke: Vec<Entity> = self
+                .enemies_in_sight()
+                .into_iter()
+                .filter(|x| dormant_before.contains(x) && !self.is_dormant(*x))
+                .collect();
+            if self.pos(e) == to {
+                stops.push(format!("reached {to}"));
+            }
+            if !new_in_sight.is_empty() {
+                stops.push(format!("enemy now in sight: {}", labels(new_in_sight)));
+            }
+            if !woke.is_empty() {
+                stops.push(format!("enemy woke: {}", labels(woke)));
+            }
+            if self.vitals(e).ap == 0 {
+                stops.push("out of AP".to_string());
+            }
+            if !stops.is_empty() {
+                break;
+            }
+        }
+        let s = if steps == 1 { "" } else { "s" };
+        let msg = format!(
+            "{name} goes toward {to}: {steps} step{s}, now at {}, AP left: {}. Stopped: {}.",
+            self.pos(e),
+            self.vitals(e).ap,
+            stops.join("; ")
+        );
+        self.log(msg.clone());
+        msg
+    }
+
+    /// The signs of hidden enemies: for each living enemy out of sight, the nearest living squad
+    /// unit (tie: lowest id) senses it when it is at most `SENSE_RANGE` hexes away. A sign holds
+    /// only that unit, the direction (`vision::direction`) and the distance band. Sorted by unit
+    /// id, then band, then direction (`vision::DIRECTION_NAMES` order). Recomputed from the
+    /// current state; no randomness. Empty when the game is over.
+    pub(crate) fn signs(&self) -> Vec<Sign> {
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
+        let mut out: Vec<Sign> = self
+            .units
+            .iter()
+            .filter(|e| self.unit(**e).faction == Faction::Enemy && !self.in_sight(**e))
+            .filter_map(|enemy| {
+                let at = self.pos(*enemy);
+                let unit = squad.iter().copied().min_by_key(|s| self.pos(*s).distance(at))?;
+                let from = self.pos(unit);
+                let band = vision::distance_band(from.distance(at))?;
+                let direction = vision::direction(from, at)?;
+                Some(Sign { unit: self.unit(unit).id, direction, band })
+            })
+            .collect();
+        let dir_index = |d: &str| vision::DIRECTION_NAMES.iter().position(|n| *n == d);
+        out.sort_by_key(|s| (s.unit, s.band, dir_index(s.direction)));
+        out
+    }
+
+    /// `SIGNS: Ada [1] senses movement to the SE, 7-9 hexes away; ...` with a newline, or an
+    /// empty string when there are no signs.
+    fn signs_text(&self) -> String {
+        let signs = self.signs();
+        if signs.is_empty() {
+            return String::new();
+        }
+        let parts: Vec<String> = signs
+            .iter()
+            .map(|s| {
+                let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
+                format!("{who} senses movement to the {}, {} hexes away", s.direction, s.band)
+            })
+            .collect();
+        format!("SIGNS: {}\n", parts.join("; "))
     }
 
     /// Ids of living units of the other faction at hex distance `1..=range` of `e`, sorted. For a
@@ -1425,8 +1681,10 @@ impl Game {
                         if let ap @ 1.. = self.vitals(me).ap {
                             notes.push(format!("{ap} AP unused, lost"));
                         }
-                        if !hand.is_empty() {
+                        if !hand.is_empty() && self.enemy_in_sight() {
                             notes.push(format!("unplayed cards discarded: {}", card_keys(hand)));
+                        } else if !hand.is_empty() {
+                            notes.push(format!("no enemy in sight, unplayed cards kept: {}", card_keys(hand)));
                         }
                         if notes.is_empty() {
                             "End the turn of the active unit.".to_string()
@@ -1434,6 +1692,8 @@ impl Game {
                             format!("End the turn of the active unit ({}).", notes.join("; "))
                         }
                     }
+                    // Never in the legal list (see `act`).
+                    Action::Go { .. } => GO_RULE.to_string(),
                 };
                 ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance }
             })
@@ -1450,7 +1710,12 @@ impl Game {
         if let Some(outcome) = self.outcome {
             return Err(format!("The game is over: {outcome}."));
         }
-        if !self.legal_actions_raw().contains(action) {
+        // `go` is never listed (it would make the list too long): it is legal when it has a path.
+        let legal = match action {
+            Action::Go { to } => self.go_path(*to).is_ok(),
+            _ => self.legal_actions_raw().contains(action),
+        };
+        if !legal {
             let reason = self.illegal_reason(action);
             return Err(format!("'{action}' is not a legal action now: {reason}. Call the actions tool for the list."));
         }
@@ -1563,6 +1828,7 @@ impl Game {
             }
             Action::Extract => self.extract(),
             Action::EndTurn => self.end_turn(),
+            Action::Go { to } => self.go(to),
         }
     }
 
@@ -1752,7 +2018,11 @@ impl Game {
              unit can attack or jab only an enemy in sight.\n\
              DORMANT: every Blightling starts dormant: on its turn it does nothing. It wakes when a squad unit \
              comes within {} hexes of it (sight does not matter) or when it is damaged, and then hunts the squad \
-             for the rest of the game.\n",
+             for the rest of the game.\n\
+             SENSING: each hidden enemy within {SENSE_RANGE} hexes of the squad leaves a sign for the nearest squad \
+             unit: the SIGNS line gives the direction as on the text map (E, NE, NW, W, SW, SE) and the distance \
+             band (1-3, 4-6 or 7-9 hexes), never the exact hex; no SIGNS line means no hidden enemy within \
+             {SENSE_RANGE} hexes.\n",
             Self::ALERT_RANGE
         )
     }
@@ -1835,6 +2105,7 @@ impl Game {
                         .collect(),
                 })
                 .collect(),
+            signs: self.signs(),
             map_radius: self.map.radius,
             vision_range: VISION_RANGE,
             alert_range: Self::ALERT_RANGE,
@@ -1901,14 +2172,17 @@ impl Game {
         }
         out += &self.enemies_line();
         out += &format!(
-            "RULES: move = {} AP to an adjacent passable free hex; climb = {} AP onto an adjacent free ridge ({}); \
+            "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
+             path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
+             into sight or wakes; not in the actions list); climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
              hexes (through a free hex; no rock or ridge on the way or at the end) onto a free hex next to an enemy \
              that another squad unit already stands next to; attack = {} AP, an enemy within the attacker's \
              range (see 'range' in UNITS; range 1 = adjacent only) and in sight; terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
-             up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it; \
+             up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all unplayed cards \
+             if an enemy is in sight, otherwise it keeps them; \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0.\n",
             Action::MOVE_AP,
@@ -1934,18 +2208,8 @@ impl Game {
              RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed.\n",
             k = Self::KILLS_REQUIRED
         );
-        let order: Vec<String> = self
-            .order
-            .iter()
-            .map(|e| {
-                if self.in_sight(*e) {
-                    format!("{} [{}] (spd {})", self.unit(*e).name, self.unit(*e).id, self.stats(*e).speed)
-                } else {
-                    "unknown enemy".to_string()
-                }
-            })
-            .collect();
-        out += &format!("Turn order this round: {}\n\n", order.join(" > "));
+        out += &self.turn_order_text();
+        out += "\n";
 
         out += "UNITS\n";
         for e in self.units.iter().filter(|e| self.in_sight(**e)) {
@@ -1997,8 +2261,11 @@ impl Game {
         out += &format!("SQUAD MINERALS: {} (collected by mining; no use in this fight yet)\n", self.minerals);
         // What each enemy in sight will attack next; nothing when the game is over.
         out += &self.threats_text();
+        // Signs of hidden enemies nearby; no line when there are none.
+        out += &self.signs_text();
 
-        out += "\nMAP (axial coordinates; each row is one r value, columns are q)\n";
+        out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
+                the first glyph of a row is the first q listed)\n";
         out += &format!(
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
@@ -2020,14 +2287,49 @@ impl Game {
             let mut row = vec![' '; width];
             let q_min = (-rad).max(-r - rad);
             let q_max = rad.min(-r + rad);
+            let mut drawn: Option<(i32, i32)> = None;
             for q in q_min..=q_max {
                 let x = (2 * q + r + 2 * rad) as usize;
                 row[x] = self.map_glyph(Hex::new(q, r));
+                if row[x] != ' ' {
+                    drawn = Some(drawn.map_or((q, q), |(first, _)| (first, q)));
+                }
             }
             let line: String = row.into_iter().collect();
-            out += &format!("  r={:>3} | {}  (q {}..{})\n", r, line.trim_end(), q_min, q_max);
+            // The q range of the drawn (not blank) hexes, so counting 2 characters per q from the
+            // first glyph gives the q of every hex in the row.
+            let suffix = match drawn {
+                Some((first, last)) => format!("(q {first}..{last} drawn)"),
+                None => "(nothing seen)".to_string(),
+            };
+            out += &format!("  r={r:>3} | {}  {suffix}\n", line.trim_end());
         }
         out
+    }
+
+    /// `Turn order (next to act first): * Ada [1] > unknown enemy > ... (done: ...) | note`: the
+    /// rest of the round from the active unit on, then the units that already acted. Hidden enemies
+    /// are `unknown enemy`. Ends with a blank line. Empty when the game is over.
+    fn turn_order_text(&self) -> String {
+        if self.outcome.is_some() {
+            return String::new();
+        }
+        let name = |e: &Entity| {
+            if self.in_sight(*e) { self.label(*e) } else { "unknown enemy".to_string() }
+        };
+        let (done, next) = self.order.split_at(self.active);
+        let next: Vec<String> =
+            next.iter().enumerate().map(|(i, e)| if i == 0 { format!("* {}", name(e)) } else { name(e) }).collect();
+        let mut line = format!("Turn order (next to act first): {}", next.join(" > "));
+        if !done.is_empty() {
+            let done: Vec<String> = done.iter().map(name).collect();
+            line += &format!(" (done: {})", done.join(" > "));
+        }
+        if self.order.iter().any(|e| !self.in_sight(*e)) {
+            // Worded so that it never contains the name of a Blightling ("Blightling a" ...).
+            line += " | unknown enemy = a hidden Blightling; it acts at this place";
+        }
+        line + "\n"
     }
 }
 
@@ -2283,6 +2585,20 @@ mod tests {
         g.test_place(id, to);
     }
 
+    /// Makes the map plain and puts Blightling f [9] at (-5, 0): in sight of Ada at (0, 0), but
+    /// outside `ALERT_RANGE` of the squad on its start hexes, so it stays dormant. With an enemy in
+    /// sight, unplayed cards are discarded at the end of a turn.
+    fn enemy_in_sight_far(g: &mut Game) {
+        g.test_clear_map();
+        g.test_place(9, Hex::new(-5, 0));
+        assert!(g.enemy_in_sight() && g.is_dormant(g.test_entity(9)));
+    }
+
+    /// The turn-order line of a text view.
+    fn turn_order_line(text: &str) -> &str {
+        text.lines().find(|l| l.starts_with("Turn order (next to act first): ")).expect("a turn order line")
+    }
+
     fn names_in_order(g: &Game) -> Vec<&str> {
         g.order.iter().map(|e| g.test_name(*e)).collect()
     }
@@ -2400,17 +2716,32 @@ mod tests {
         let speeds: Vec<u32> = g.order.iter().map(|e| g.stats(*e).speed).collect();
         assert_eq!(speeds, [6, 5, 5, 4, 4, 3, 3, 3, 2]);
         // The text shows hidden enemies as `unknown enemy`; the order keeps its size.
+        // It starts at the active unit (`*`); the units that already acted come last, as `done`.
         let text = g.render_text();
-        let line = text.lines().find(|l| l.starts_with("Turn order this round: ")).unwrap();
         assert_eq!(
-            line,
-            "Turn order this round: unknown enemy > Ada [1] (spd 5) > unknown enemy > Cog [3] (spd 4) > unknown \
-             enemy > Brask [2] (spd 3) > unknown enemy > unknown enemy > unknown enemy"
+            turn_order_line(&text),
+            "Turn order (next to act first): * Ada [1] > unknown enemy > Cog [3] > unknown enemy > Brask [2] > \
+             unknown enemy > unknown enemy > unknown enemy (done: unknown enemy) | unknown enemy = a hidden \
+             Blightling; it acts at this place"
         );
+        // The JSON keeps the order of the whole round.
         assert_eq!(
             g.snapshot()["turn_order"],
             serde_json::json!([null, 1, null, 3, null, 2, null, null, null])
         );
+        // Later in the round: Cog is next, Ada is done.
+        let mut g = g;
+        g.test_act("end_turn");
+        let text = g.render_text();
+        let line = turn_order_line(&text);
+        assert!(
+            line.starts_with(
+                "Turn order (next to act first): * Cog [3] > unknown enemy > Brask [2] > unknown enemy > unknown \
+                 enemy > unknown enemy (done: unknown enemy > Ada [1] > unknown enemy) | "
+            ),
+            "{line}"
+        );
+        assert_eq!(text.matches("Turn order").count(), 1);
     }
 
     #[test]
@@ -2844,8 +3175,9 @@ mod tests {
         assert!(rules.contains("hit chance applies"), "{rules}");
         assert!(
             rules.contains(
-                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn \
-                 and discards all unplayed cards at the end of it;"
+                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn; \
+                 at the end of it the unit discards all unplayed cards if an enemy is in sight, otherwise it keeps \
+                 them;"
             ),
             "{rules}"
         );
@@ -3303,8 +3635,9 @@ mod tests {
         let text = g.render_text();
         assert!(!map_cells(&text).contains('a'), "{text}");
         assert!(!text.contains("Blightling a"), "{text}");
-        let order = text.lines().find(|l| l.starts_with("Turn order this round: ")).unwrap();
-        assert_eq!(order.matches("unknown enemy").count(), 6, "{order}");
+        // Six hidden enemies in the order, then the note.
+        let order = turn_order_line(&text);
+        assert_eq!(order.split(" | ").next().unwrap().matches("unknown enemy").count(), 6, "{order}");
         assert!(text.contains("\nENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none\n"), "{text}");
         assert!(text.contains("  No enemy in sight.\n"), "{text}");
         assert!(text.contains("  ? 6 more enemies out of sight ('unknown enemy' in the turn order)\n"), "{text}");
@@ -3327,9 +3660,11 @@ mod tests {
         assert_eq!(map_cells(&text).matches('a').count(), 1, "{text}");
         assert!(text.contains("  [4] Blightling a Enemy"), "{text}");
         assert!(threat_line(&text, "Blightling a [4]").contains(": dormant, does nothing on its turn;"), "{text}");
-        let order = text.lines().find(|l| l.starts_with("Turn order this round: ")).unwrap();
-        assert!(order.starts_with("Turn order this round: Blightling a [4] (spd 6) > Ada [1]"), "{order}");
-        assert_eq!(order.matches("unknown enemy").count(), 5, "{order}");
+        // Blightling a acted before Ada this round: it is listed as done.
+        let order = turn_order_line(&text);
+        assert!(order.starts_with("Turn order (next to act first): * Ada [1] > "), "{order}");
+        assert!(order.contains("(done: Blightling a [4]) | "), "{order}");
+        assert_eq!(order.split(" | ").next().unwrap().matches("unknown enemy").count(), 5, "{order}");
         assert!(text.contains("\nENEMIES: 6 remain (3 more kills needed) | in sight: 1 | extracted: none\n"), "{text}");
         let snap = g.snapshot();
         let unit = snap["units"].as_array().unwrap().iter().find(|u| u["id"] == 4).cloned().expect("a in units");
@@ -3454,7 +3789,7 @@ mod tests {
         assert!(Action::parse("attack a").is_err());
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
-            assert!(err.contains("move, climb, mine, flank, attack, play, extract, end_turn"), "{err}");
+            assert!(err.contains("move, climb, mine, flank, go, attack, play, extract, end_turn"), "{err}");
             assert!(err.contains("'climb 1 -1'"), "{err}");
             assert!(err.contains("'mine 1 -1'"), "{err}");
         }
@@ -3550,8 +3885,10 @@ mod tests {
 
         // The same actions give the same piles later on, reshuffles included.
         // Policy: play a card when possible, else end the turn.
+        // A dormant enemy in sight, so unplayed cards are discarded and the piles cycle.
         let play = |seed: u64| {
             let mut g = Game::new(seed);
+            enemy_in_sight_far(&mut g);
             for _ in 0..80 {
                 if g.outcome().is_some() {
                     break;
@@ -4005,9 +4342,9 @@ mod tests {
         assert!(text.contains("[9] Blightling f Enemy"));
         assert!(text.contains("HP 12/12"));
         // The turn order names them all.
-        let order = text.lines().find(|l| l.starts_with("Turn order this round: ")).expect("a turn order line");
+        let order = turn_order_line(&text);
         assert!(!order.contains("unknown enemy"), "{order}");
-        assert!(order.contains("Blightling f [9] (spd 2)"), "{order}");
+        assert!(order.contains("Blightling f [9]"), "{order}");
     }
 
     /// The hex cells of the text map, row by row, without the "r=" and "(q ..)" labels.
@@ -4015,7 +4352,7 @@ mod tests {
         text.lines()
             .filter(|l| l.starts_with("  r="))
             .filter_map(|l| l.split(" | ").nth(1))
-            .map(|l| l.split("  (q").next().unwrap_or(""))
+            .map(|l| l.split("  (").next().unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -4114,10 +4451,15 @@ mod tests {
         assert_eq!(g.unit_at(far), None);
         g.test_set_terrain(far, Terrain::Ridge);
         let err = reject(&mut g, "climb 3 -3");
+        // The hex is out of sight: nothing about its terrain.
+        let hidden = g.hidden_hex_reason(far).expect("(3, -3) is out of sight");
         assert!(
-            err.contains(": Ada has 1 AP, a climb needs 2; (3, -3) is not adjacent to Ada at (0, 0) (distance 3)."),
+            err.contains(&format!(
+                ": Ada has 1 AP, a climb needs 2; (3, -3) is not adjacent to Ada at (0, 0) (distance 3); {hidden}."
+            )),
             "{err}"
         );
+        assert!(!err.contains("ridge"), "{err}");
         assert!(err.contains("not adjacent"), "{err}");
         g.test_set_ap(1, 3);
 
@@ -4177,6 +4519,7 @@ mod tests {
             Action::Play { .. } => 5,
             Action::Extract => 6,
             Action::EndTurn => 7,
+            Action::Go { .. } => unreachable!("go is never listed"),
         };
         let ranks: Vec<u8> = g.legal_actions_raw().iter().map(rank).collect();
         assert!(ranks.is_sorted(), "{texts:?}");
@@ -4305,8 +4648,9 @@ mod tests {
         assert!(cards_line.contains("discard pile is shuffled into a new draw pile"), "{cards_line}");
         assert!(
             cards_line.ends_with(
-                "At the end of its turn a unit discards all unplayed cards. A played card goes to the discard pile. \
-                 When the draw pile is empty, the discard pile is shuffled into a new draw pile."
+                "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; with no enemy in \
+                 sight it keeps them and next turn only draws up to the hand size. A played card goes to the discard \
+                 pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile."
             ),
             "{cards_line}"
         );
@@ -4950,6 +5294,7 @@ mod tests {
     fn unplayed_hand_discarded_at_end_turn() {
         use Card::{Aim, Brace, Jab};
         let mut g = Game::new(1);
+        enemy_in_sight_far(&mut g);
         g.test_set_piles(1, &[Jab, Jab, Aim, Aim], &[Brace, Brace], &[]);
         let first = g.events().len();
         let msg = g.act(&Action::EndTurn).unwrap();
@@ -4988,7 +5333,9 @@ mod tests {
     fn every_turn_draws_full_hand() {
         let starting = [(1, cards::ADA_DECK), (2, cards::BRASK_DECK), (3, cards::COG_DECK)];
         for seed in 1..=20 {
+            // With an enemy in sight every turn ends with a discard, so every turn draws a full hand.
             let mut g = Game::new(seed);
+            enemy_in_sight_far(&mut g);
             let mut squad_turns = 0;
             while g.outcome().is_none() && g.round() <= 6 {
                 // A squad unit's turn has just started.
@@ -5053,7 +5400,16 @@ mod tests {
         let mut g = Game::new(1);
         let end_turn = |g: &Game| info_for(g, "end_turn").description;
 
-        // AP left and cards in hand.
+        // No enemy in sight: the hand is kept.
+        g.test_set_ap(1, 1);
+        g.test_set_hand(1, &[Card::Brace]);
+        assert_eq!(
+            end_turn(&g),
+            "End the turn of the active unit (1 AP unused, lost; no enemy in sight, unplayed cards kept: brace)."
+        );
+
+        // An enemy in sight: AP left and cards in hand.
+        enemy_in_sight_far(&mut g);
         g.test_set_ap(1, 1);
         g.test_set_hand(1, &[Card::Brace]);
         assert_eq!(end_turn(&g), "End the turn of the active unit (1 AP unused, lost; unplayed cards discarded: brace).");
@@ -5074,16 +5430,19 @@ mod tests {
     fn render_shows_discard_rule() {
         let text = Game::new(1).render_text();
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
-        assert!(rules.contains("discards all unplayed cards at the end of it"), "{rules}");
         assert!(
             rules.contains(&format!(
-                "a unit draws up to {HAND_SIZE} cards at the start of its turn and discards all unplayed cards at the end of it;"
+                "a unit draws up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all \
+                 unplayed cards if an enemy is in sight, otherwise it keeps them;"
             )),
             "{rules}"
         );
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         assert!(cards_line.contains(DECK_CYCLE_TEXT), "{cards_line}");
-        assert!(cards_line.contains("At the end of its turn a unit discards all unplayed cards."), "{cards_line}");
+        assert!(
+            cards_line.contains("At the end of its turn a unit discards all unplayed cards if an enemy is in sight;"),
+            "{cards_line}"
+        );
         assert!(!cards_line.contains("stay in the hand"), "{cards_line}");
     }
 
@@ -5152,7 +5511,7 @@ mod tests {
 
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
-        assert!(err.contains("Valid verbs: move, climb, mine, flank, attack, play, extract, end_turn."), "{err}");
+        assert!(err.contains("Valid verbs: move, climb, mine, flank, go, attack, play, extract, end_turn."), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
 
@@ -5495,12 +5854,16 @@ mod tests {
         assert_eq!(lines[header], THREATS_HEADER);
         assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
 
-        // Right after SQUAD MINERALS: the header, one line per enemy by id, a blank line, MAP.
+        // Right after SQUAD MINERALS: the header, one line per enemy by id, the SIGNS line of the
+        // hidden enemies (if any), a blank line, MAP.
         let minerals = lines.iter().position(|l| l.starts_with("SQUAD MINERALS:")).expect("SQUAD MINERALS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(minerals < header && header < map, "{text}");
         assert_eq!(header, minerals + 1, "{text}");
-        assert_eq!(lines[header + 1..map], [a_line, b_line, c_line, ""], "{text}");
+        assert_eq!(lines[header + 1..header + 4], [a_line, b_line, c_line], "{text}");
+        let signs = if g.signs().is_empty() { 0 } else { 1 };
+        assert!(lines[header + 4..header + 4 + signs].iter().all(|l| l.starts_with("SIGNS: ")), "{text}");
+        assert_eq!(lines[header + 4 + signs..map], [""], "{text}");
 
         // JSON: one entry per living enemy, by id.
         let snap = g.snapshot();
@@ -5722,11 +6085,13 @@ mod tests {
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
         assert_eq!(texts[0], msg);
         assert_eq!(texts[1], format!("{name} ends the turn (all AP used)."));
-        assert_eq!(texts[2], format!("{name} discards the unplayed hand: {hand}."));
+        // No enemy is in sight: the hand is kept, and no discard is logged.
+        assert_eq!(texts[2], format!("{name} keeps the unplayed hand (no enemy in sight): {hand}."));
+        assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
         assert_eq!(texts[3], format!("Round {round}: {next_name}'s turn (3 AP)."));
         assert_ne!(g.active_unit(), x);
         assert_eq!(g.active_unit(), next);
-        assert!(g.test_deck(g.unit(x).id).hand.is_empty());
+        assert_eq!(card_keys(&g.test_deck(g.unit(x).id).hand), hand);
     }
 
     #[test]
@@ -5794,5 +6159,485 @@ mod tests {
             }
         }
         assert!(auto_ends > 0, "no automatic end of turn in any seed");
+    }
+
+    // ----- Expedition slice 2: fog-safe rejections, go, signs, map text, kept hands -----
+
+    /// Seed 1 on an all-plain map: Ada [1] active at (0, 0) with 3 AP, Brask at (1, 0), Cog at
+    /// (0, 1). The six Blightlings stand dormant in the far east, at least 11 hexes from the squad
+    /// (out of sight, beyond `SENSE_RANGE`).
+    fn open_game() -> Game {
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        let far_east = [(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)];
+        for (id, (q, r)) in (4..=9).zip(far_east) {
+            g.test_place(id, Hex::new(q, r));
+        }
+        assert_eq!(active_name(&g), "Ada");
+        assert!(g.signs().is_empty() && !g.enemy_in_sight());
+        g
+    }
+
+    fn assert_no_terrain_words(err: &str) {
+        for word in ["rock", "ridge", "scrub", "plain", "occupied"] {
+            assert!(!err.contains(word), "'{word}' in: {err}");
+        }
+    }
+
+    #[test]
+    fn rejections_never_leak_hidden_hexes() {
+        // Unseen: (-7, 0) on a plain map, with a hidden Blightling b on it and each terrain in turn.
+        let far = Hex::new(-7, 0);
+        for t in [Terrain::Plain, Terrain::Scrub, Terrain::Rock, Terrain::Ridge] {
+            let mut g = Game::new(1);
+            g.test_clear_map();
+            g.test_place(5, far);
+            g.map.set(far, t);
+            assert_eq!(g.sight(far), Sight::Unseen);
+            for verb in ["move", "climb", "mine", "flank", "go"] {
+                let err = g.test_rejection(&format!("{verb} -7 0"));
+                assert!(err.contains("(-7, 0) has not been seen yet"), "{t:?}: {err}");
+                assert_no_terrain_words(&err);
+                assert!(!err.contains("Blightling"), "{err}");
+            }
+            assert_eq!((g.vitals(g.test_entity(1)).ap, g.pos(g.test_entity(1))), (3, ORIGIN));
+        }
+
+        // Remembered: (-2, 0) behind rocks at (-1, 0) and (-1, 1), a ridge with a hidden
+        // Blightling a on it.
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        let behind = Hex::new(-2, 0);
+        assert_eq!(g.sight(behind), Sight::Visible);
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
+        g.test_set_terrain(Hex::new(-1, 1), Terrain::Rock);
+        g.test_place(4, behind);
+        g.map.set(behind, Terrain::Ridge);
+        assert_eq!(g.sight(behind), Sight::Remembered);
+        assert!(!g.in_sight(g.test_entity(4)));
+        g.test_set_hand(1, &[Card::Jab, Card::Aim]);
+        for verb in ["move", "climb", "mine", "flank"] {
+            let err = g.test_rejection(&format!("{verb} -2 0"));
+            assert!(err.contains("(-2, 0) is not in sight now"), "{err}");
+            assert_no_terrain_words(&err);
+        }
+        // No rejection names the hidden enemy, whatever the action.
+        for action in ["move -2 0", "climb -2 0", "mine -2 0", "flank -2 0", "attack 4", "play jab 4", "go -2 0"] {
+            let err = g.test_rejection(action);
+            assert!(!err.contains("Blightling"), "{err}");
+        }
+        assert_eq!(
+            g.test_rejection("attack 4"),
+            "'attack 4' is not a legal action now: no living unit in sight has id 4. Call the actions tool for the list."
+        );
+        // A hex in sight still gets the full reasons.
+        assert!(g.test_rejection("move -1 0").contains("(-1, 0) is rock"));
+        assert_eq!((g.vitals(g.test_entity(1)).ap, g.pos(g.test_entity(1))), (3, ORIGIN));
+    }
+
+    #[test]
+    fn go_walks_up_to_the_ap_and_stops_out_of_ap() {
+        let mut g = open_game();
+        let first = g.events().len();
+        let msg = g.test_act("go -5 0");
+        assert_eq!(msg, "Ada goes toward (-5, 0): 3 steps, now at (-3, 0), AP left: 0. Stopped: out of AP.");
+        // One move event per step (the same code as 'move'), the summary, then the automatic end.
+        let texts = &g.test_event_texts()[first..];
+        assert_eq!(
+            texts[..5],
+            [
+                "Ada moves to (-1, 0). AP left: 2.",
+                "Ada moves to (-2, 0). AP left: 1.",
+                "Ada moves to (-3, 0). AP left: 0.",
+                msg.as_str(),
+                "Ada ends the turn (all AP used)."
+            ]
+        );
+        assert_eq!(active_name(&g), "Cog");
+        // go is never in the legal list, but it is in the rules.
+        assert!(!action_texts(&g).iter().any(|a| a.starts_with("go")));
+        let rules = g.render_text().lines().find(|l| l.starts_with("RULES: ")).unwrap().to_string();
+        assert!(rules.contains("go q r = repeated move toward a known hex, up to your AP"), "{rules}");
+    }
+
+    #[test]
+    fn go_to_an_adjacent_hex_equals_move() {
+        let mut a = open_game();
+        let mut b = open_game();
+        let moved = a.test_act("move -1 0");
+        let went = b.test_act("go -1 0");
+        assert_eq!(went, "Ada goes toward (-1, 0): 1 step, now at (-1, 0), AP left: 2. Stopped: reached (-1, 0).");
+        assert!(b.test_event_texts().contains(&moved.as_str()));
+        assert_eq!(a.snapshot(), b.snapshot());
+        assert_eq!(a.render_text(), b.render_text());
+        assert_eq!(a.rng.clone().next_u64(), b.rng.clone().next_u64());
+    }
+
+    #[test]
+    fn go_stops_when_an_enemy_comes_into_sight() {
+        // Blightling a 7 hexes west: hidden; after 2 steps it is 5 away (in sight, still dormant).
+        let mut g = open_game();
+        g.test_place(4, Hex::new(-7, 0));
+        assert!(!g.enemy_in_sight());
+        let msg = g.test_act("go -5 0");
+        assert_eq!(
+            msg,
+            "Ada goes toward (-5, 0): 2 steps, now at (-2, 0), AP left: 1. Stopped: enemy now in sight: Blightling a [4]."
+        );
+        assert_eq!(active_name(&g), "Ada");
+        assert!(g.is_dormant(g.test_entity(4)));
+    }
+
+    #[test]
+    fn go_stops_when_an_enemy_wakes() {
+        // Blightling a 5 hexes west: in sight and dormant; one step brings Ada within ALERT_RANGE.
+        let mut g = open_game();
+        g.test_place(4, Hex::new(-5, 0));
+        let a = g.test_entity(4);
+        assert!(g.in_sight(a) && g.is_dormant(a));
+        let first = g.events().len();
+        let msg = g.test_act("go -3 0");
+        assert_eq!(
+            msg,
+            "Ada goes toward (-3, 0): 1 step, now at (-1, 0), AP left: 2. Stopped: enemy woke: Blightling a [4]."
+        );
+        assert!(!g.is_dormant(a));
+        let texts = &g.test_event_texts()[first..];
+        assert_eq!(texts[1], "Blightling a [4] at (-5, 0) notices the squad and starts hunting.");
+        assert_eq!(texts[2], msg);
+    }
+
+    #[test]
+    fn go_avoids_blocked_and_unknown_hexes() {
+        // (-2, 0) is 2 steps west of Ada; the only 2-step way passes (-1, 0). Each blocker forces
+        // a 3-step detour.
+        let mid = Hex::new(-1, 0);
+        type Block = fn(&mut Game);
+        let blockers: [(&str, Block); 4] = [
+            ("rock", |g| g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock)),
+            ("ridge", |g| g.test_set_terrain(Hex::new(-1, 0), Terrain::Ridge)),
+            ("unit", |g| g.test_place(3, Hex::new(-1, 0))),
+            ("unseen", |g| g.fog.test_forget(Hex::new(-1, 0))),
+        ];
+        for (what, block) in blockers {
+            let mut g = open_game();
+            block(&mut g);
+            let first = g.events().len();
+            let msg = g.test_act("go -2 0");
+            assert!(msg.contains(": 3 steps, now at (-2, 0), AP left: 0. Stopped: reached (-2, 0); out of AP."), "{what}: {msg}");
+            let stepped_on_mid = g.events()[first..].iter().any(|e| e.text.starts_with(&format!("Ada moves to {mid}.")));
+            assert!(!stepped_on_mid, "{what}: {:?}", &g.test_event_texts()[first..]);
+        }
+    }
+
+    #[test]
+    fn go_rejections_spend_nothing() {
+        let mut g = open_game();
+        let reject = |g: &mut Game, action: &str| -> String {
+            let err = g.test_rejection(action);
+            assert!(err.starts_with(&format!("'{action}' is not a legal action now: ")), "{err}");
+            err
+        };
+        // An unseen target: far away, or forgotten.
+        assert!(reject(&mut g, "go -9 0").contains("(-9, 0) has not been seen yet"));
+        g.fog.test_forget(Hex::new(-3, 0));
+        assert!(reject(&mut g, "go -3 0").contains("(-3, 0) has not been seen yet"));
+        // A known hex walled in by rock: no known free path.
+        g.test_place(1, ORIGIN);
+        let walled = Hex::new(-3, 0);
+        for n in walled.neighbors() {
+            g.test_set_terrain(n, Terrain::Rock);
+        }
+        assert_eq!(g.sight(walled), Sight::Remembered);
+        let err = reject(&mut g, "go -3 0");
+        assert!(err.contains("no known free path to (-3, 0)"), "{err}");
+        // Known targets that go cannot end on, the own hex, off the map, 0 AP.
+        assert!(reject(&mut g, "go -2 0").contains("(-2, 0) is rock"));
+        g.test_set_terrain(Hex::new(0, -1), Terrain::Ridge);
+        assert!(reject(&mut g, "go 0 -1").contains("(0, -1) is a ridge: go does not climb"));
+        assert!(reject(&mut g, "go 1 0").contains("(1, 0) is occupied by Brask [2]"));
+        assert!(reject(&mut g, "go 0 0").contains("Ada already stands on (0, 0)"));
+        assert!(reject(&mut g, "go 13 0").contains("(13, 0) is off the map"));
+        assert_eq!((g.vitals(g.test_entity(1)).ap, g.pos(g.test_entity(1))), (3, ORIGIN));
+        g.test_set_ap(1, 0);
+        assert!(reject(&mut g, "go 0 -2").contains("Ada has 0 AP"));
+        assert_eq!(g.pos(g.test_entity(1)), ORIGIN);
+        assert_eq!(active_name(&g), "Ada");
+    }
+
+    #[test]
+    fn parse_go() {
+        let go = Action::Go { to: Hex::new(3, -2) };
+        assert_eq!(Action::parse("go 3 -2").unwrap(), go);
+        assert_eq!(Action::parse("go (3, -2)").unwrap(), go);
+        assert_eq!(go.to_string(), "go 3 -2");
+        assert_eq!(Action::parse(&go.to_string()).unwrap(), go);
+        let json = serde_json::to_value(&go).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "go", "to": { "q": 3, "r": -2 } }));
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), go);
+        for s in ["go", "go 1", "go 1 2 3"] {
+            let err = Action::parse(s).unwrap_err();
+            assert!(err.contains("Use 'go <q> <r>'") && err.contains("e.g. 'go 3 -2'"), "{s}: {err}");
+        }
+        assert!(Action::parse("go x 1").unwrap_err().starts_with("bad q value: x. Use 'go <q> <r>'"));
+    }
+
+    /// The script that follows the signs with `go` (slice 2 measurements and replay). The active
+    /// squad unit attacks when it can. Otherwise it takes a sign: its own first, else the first one
+    /// in the list (lowest unit id, nearest band). It goes to the hex it can reach this turn (known,
+    /// on a free path of at most its AP in steps) in the sign's direction from itself that needs the
+    /// most steps (tie: lowest `Hex`). With no sign, or no such hex, it goes to the reachable hex
+    /// farthest from (0, 0) (tie: lowest `Hex`). It reads only what players see (signs, known
+    /// tiles, units in sight). With nothing to reach it ends the turn.
+    fn sign_policy(g: &Game) -> Action {
+        let legal = g.legal_actions_raw();
+        if let Some(a) = legal.iter().find(|a| matches!(a, Action::Attack { .. })) {
+            return a.clone();
+        }
+        let me = g.active_unit();
+        let (id, here, ap) = (g.unit(me).id, g.pos(me), g.vitals(me).ap);
+        let signs = g.signs();
+        let sign = signs.iter().find(|s| s.unit == id).or(signs.first());
+        let reach: Vec<(Hex, u32)> =
+            g.go_reachable().into_iter().filter(|(h, (steps, _))| *h != here && *steps <= ap).map(|(h, (s, _))| (h, s)).collect();
+        let toward = sign.and_then(|s| {
+            reach
+                .iter()
+                .filter(|(h, _)| vision::direction(here, *h) == Some(s.direction))
+                .min_by_key(|(h, steps)| (Reverse(*steps), *h))
+                .map(|(h, _)| *h)
+        });
+        let outward = || reach.iter().min_by_key(|(h, _)| (Reverse(h.distance(ORIGIN)), *h)).map(|(h, _)| *h);
+        toward.or_else(outward).map_or(Action::EndTurn, |to| Action::Go { to })
+    }
+
+    /// Plays `sign_policy` on `seed` until the first enemy wakes or round `max_round` ends.
+    /// Returns the round of the first wake (or `None`) and the actions played.
+    fn sign_walk(seed: u64, max_round: u32) -> (Option<u32>, Vec<Action>) {
+        let mut g = Game::new(seed);
+        let mut script = Vec::new();
+        for _ in 0..500 {
+            if g.test_dormant_ids().len() < Game::ENEMIES.len() {
+                return (Some(g.round()), script);
+            }
+            if g.outcome().is_some() || g.round() > max_round {
+                break;
+            }
+            let action = sign_policy(&g);
+            g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: {action}: {e}"));
+            script.push(action);
+        }
+        (None, script)
+    }
+
+    #[test]
+    fn replay_with_go_is_deterministic() {
+        let seed = 3;
+        let (_, script) = sign_walk(seed, 8);
+        assert!(script.iter().filter(|a| matches!(a, Action::Go { .. })).count() >= 3, "{script:?}");
+        let run = || {
+            let mut g = Game::new(seed);
+            for action in &script {
+                g.act(action).unwrap();
+            }
+            g
+        };
+        let (a, b) = (run(), run());
+        assert_eq!(a.snapshot(), b.snapshot());
+        assert_eq!(a.events(), b.events());
+        assert_eq!(a.render_text(), b.render_text());
+        assert_eq!(a.rng.clone().next_u64(), b.rng.clone().next_u64());
+        assert!(a.events().iter().any(|e| e.text.contains(" goes toward ")));
+    }
+
+    #[test]
+    fn signs_point_to_hidden_enemies() {
+        /// Ada alone at (0, 0) on a plain map with Blightling a at `at`.
+        fn ada_alone_with_a(at: Hex) -> Game {
+            let mut g = open_game();
+            for id in [2, 3, 5, 6, 7, 8, 9] {
+                g.test_remove(id);
+            }
+            g.test_place(4, at);
+            g
+        }
+        let signs_line = |g: &Game| g.render_text().lines().find(|l| l.starts_with("SIGNS: ")).map(str::to_string);
+
+        // Beyond SENSE_RANGE: no sign, no SIGNS line.
+        let g = ada_alone_with_a(Hex::new(-SENSE_RANGE - 1, 0));
+        assert!(g.signs().is_empty());
+        assert_eq!(signs_line(&g), None);
+        assert_eq!(g.snapshot()["signs"], serde_json::json!([]));
+
+        // One sign in each of the six sectors, 7 hexes away.
+        for (d, name) in crate::hex::DIRECTIONS.iter().zip(vision::DIRECTION_NAMES) {
+            let at = Hex::new(7 * d.q, 7 * d.r);
+            let g = ada_alone_with_a(at);
+            assert!(!g.in_sight(g.test_entity(4)));
+            assert_eq!(g.signs(), [Sign { unit: 1, direction: name, band: "7-9" }]);
+            let line = signs_line(&g).expect("a SIGNS line");
+            assert_eq!(line, format!("SIGNS: Ada [1] senses movement to the {name}, 7-9 hexes away"));
+            assert_eq!(g.snapshot()["signs"], serde_json::json!([{ "unit": 1, "direction": name, "band": "7-9" }]));
+            // Never the position, the id or the state of the enemy.
+            let json = g.snapshot()["signs"].to_string();
+            for leak in [at.to_string(), format!("{} {}", at.q, at.r), "[4]".into(), "Blightling".into(), "dormant".into()] {
+                assert!(!line.contains(&leak) && !json.contains(&leak), "{leak}: {line} {json}");
+            }
+            assert!(!json.contains("\"q\"") && !json.contains("pos") && !json.contains('4'), "{json}");
+        }
+
+        // An enemy in sight leaves no sign.
+        let g = ada_alone_with_a(Hex::new(-5, 0));
+        assert!(g.in_sight(g.test_entity(4)) && g.signs().is_empty());
+        // Hidden behind a rock 2 hexes away: band 1-3. Hidden 6 hexes away: band 4-6.
+        let mut g = ada_alone_with_a(Hex::new(-2, 0));
+        g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
+        assert_eq!(g.signs(), [Sign { unit: 1, direction: "W", band: "1-3" }]);
+        let g = ada_alone_with_a(Hex::new(0, 6));
+        assert_eq!(g.signs(), [Sign { unit: 1, direction: "SE", band: "4-6" }]);
+
+        // The nearest squad unit senses; signs are sorted by unit id.
+        let mut g = open_game();
+        g.test_place(4, Hex::new(7, 0)); // Brask 6 away, Ada 7.
+        g.test_place(5, Hex::new(-8, 0)); // Ada 8 away, Cog 9.
+        assert_eq!(
+            signs_line(&g).unwrap(),
+            "SIGNS: Ada [1] senses movement to the W, 7-9 hexes away; Brask [2] senses movement to the E, 4-6 hexes away"
+        );
+        // The rule is in the text.
+        let text = g.render_text();
+        assert!(text.contains("\nSENSING: each hidden enemy within 9 hexes of the squad leaves a sign"), "{text}");
+    }
+
+    #[test]
+    fn map_rows_name_the_first_drawn_q() {
+        // Ada walks out and back, so the map has visible, remembered and unseen hexes.
+        let mut g = Game::new(1);
+        g.test_place(1, Hex::new(-3, 0));
+        g.test_place(1, ORIGIN);
+        let text = g.render_text();
+        assert!(text.contains("each hex is 2 characters wide; the first glyph of a row is the first q listed"), "{text}");
+        assert!(text.contains("p plain   s scrub   r ridge   k rock   (blank) never seen"), "{text}");
+        let mut remembered = 0;
+        for r in -Game::MAP_RADIUS..=Game::MAP_RADIUS {
+            let prefix = format!("  r={r:>3} | ");
+            let line = text.lines().find(|l| l.starts_with(&prefix)).expect("a map row");
+            let (cells, suffix) = line[prefix.len()..].rsplit_once("  (").expect("a suffix");
+            if suffix == "nothing seen)" {
+                assert!(cells.trim().is_empty(), "{line}");
+                continue;
+            }
+            let range = suffix.strip_prefix("q ").and_then(|s| s.strip_suffix(" drawn)")).expect("(q a..b drawn)");
+            let (first, last) = range.split_once("..").expect("a..b");
+            let (first, last): (i32, i32) = (first.parse().unwrap(), last.parse().unwrap());
+            // The first glyph of the row is the hex at the first q; then 2 characters per q.
+            let start = cells.find(|c| c != ' ').expect("a glyph");
+            let cells: Vec<char> = cells.chars().collect();
+            for q in first..=last {
+                let glyph = cells.get(start + 2 * (q - first) as usize).copied().unwrap_or(' ');
+                assert_eq!(glyph, g.map_glyph(Hex::new(q, r)), "q={q}: {line}");
+                remembered += usize::from(g.sight(Hex::new(q, r)) == Sight::Remembered);
+            }
+            assert_ne!(g.map_glyph(Hex::new(first, r)), ' ', "{line}");
+            assert_ne!(g.map_glyph(Hex::new(last, r)), ' ', "{line}");
+        }
+        assert!(remembered > 0);
+        // Ada's '1' at (0, 0) by counting from the suffix of row 0.
+        let row0 = text.lines().find(|l| l.starts_with("  r=  0 | ")).unwrap();
+        let (cells, suffix) = row0["  r=  0 | ".len()..].rsplit_once("  (q ").unwrap();
+        let first: i32 = suffix.split("..").next().unwrap().parse().unwrap();
+        let start = cells.find(|c| c != ' ').unwrap();
+        assert_eq!(cells.chars().nth(start + 2 * (0 - first) as usize), Some('1'), "{row0}");
+    }
+
+    #[test]
+    fn hand_is_kept_while_no_enemy_is_in_sight() {
+        use Card::{Aim, Brace, Jab};
+        let mut g = open_game();
+        g.test_set_piles(1, &[Jab, Brace, Aim, Aim], &[Aim, Jab], &[]);
+        g.test_act("play aim");
+        let first = g.events().len();
+        g.test_act("end_turn");
+        let texts = &g.test_event_texts()[first..];
+        assert_eq!(texts[..2], ["Ada ends the turn (2 AP unused, lost).", "Ada keeps the unplayed hand (no enemy in sight): jab."]);
+        assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
+        let d = g.test_deck(1);
+        assert_eq!((d.hand.as_slice(), d.aimed), ([Jab].as_slice(), false), "aim still ends with the turn");
+        // Next turn: the kept card stays, one card tops the hand up to HAND_SIZE.
+        while active_name(&g) != "Ada" {
+            g.test_act("end_turn");
+        }
+        assert_eq!(g.test_deck(1).hand, [Jab, Jab]);
+        assert_eq!(pile_sizes(&g, 1), (HAND_SIZE, 3, 1));
+        assert!(g.test_event_texts().contains(&"Ada draws jab. Hand: jab, jab."));
+        // A full kept hand draws nothing.
+        g.test_act("end_turn");
+        while active_name(&g) != "Ada" {
+            g.test_act("end_turn");
+        }
+        assert_eq!((g.test_deck(1).hand.as_slice(), pile_sizes(&g, 1)), ([Jab, Jab].as_slice(), (2, 3, 1)));
+
+        // With an enemy in sight the old rule applies: the unplayed hand is discarded.
+        let mut g = Game::new(1);
+        enemy_in_sight_far(&mut g);
+        g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
+        g.test_act("play aim");
+        g.test_act("end_turn");
+        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: jab."));
+        assert!(!g.test_event_texts().iter().any(|t| t.starts_with("Ada keeps")));
+        assert_eq!(pile_sizes(&g, 1), (0, 2, 2));
+    }
+
+    #[test]
+    fn a_hand_never_exceeds_the_hand_size() {
+        use Card::{Aim, Brace, Jab};
+        let mut g = open_game();
+        g.test_set_piles(1, &[Jab], &[Aim, Jab, Brace], &[]);
+        g.test_act("end_turn");
+        assert_eq!(g.test_deck(1).hand.len(), 3);
+        while active_name(&g) != "Ada" {
+            g.test_act("end_turn");
+        }
+        let d = g.test_deck(1);
+        assert!(d.hand.len() <= HAND_SIZE);
+        assert_eq!((d.hand.as_slice(), d.discard.as_slice(), d.draw.as_slice()), ([Aim, Jab].as_slice(), [Brace].as_slice(), [Jab].as_slice()));
+        assert!(g.test_event_texts().contains(&"Ada discards brace (hand limit 2)."));
+    }
+
+    /// Slice 2 numbers for seeds 1-20 (run with `--nocapture` to see them): the distance from
+    /// (0, 0) to the nearest enemy, the seeds with a sign at round 1, and the seeds in which
+    /// `sign_policy` wakes the first enemy within 6 rounds.
+    #[test]
+    fn slice2_measurements() {
+        let mut nearest = Vec::new();
+        let mut with_sign = Vec::new();
+        let mut woke = Vec::new();
+        for seed in 1..=20 {
+            let g = Game::new(seed);
+            let d = g
+                .units
+                .iter()
+                .filter(|e| g.unit(**e).faction == Faction::Enemy)
+                .map(|e| g.pos(*e).distance(ORIGIN))
+                .min()
+                .unwrap();
+            nearest.push(d);
+            if !g.signs().is_empty() {
+                with_sign.push(seed);
+            }
+            woke.push((seed, sign_walk(seed, 6).0));
+        }
+        let mut sorted_d = nearest.clone();
+        sorted_d.sort_unstable();
+        let median = (sorted_d[9] + sorted_d[10]) as f64 / 2.0;
+        let woken = woke.iter().filter(|(_, r)| r.is_some()).count();
+        println!(
+            "nearest enemy distance: min {}, median {median}, max {} ({nearest:?})",
+            sorted_d[0], sorted_d[19]
+        );
+        println!("sign at round 1 in {} of 20 seeds: {with_sign:?}", with_sign.len());
+        println!("sign_policy woke the first enemy within 6 rounds in {woken} of 20 seeds: {woke:?}");
+        assert!(sorted_d[0] >= Game::ENEMY_MIN_DISTANCE);
+        assert!(woken >= 15, "{woke:?}");
     }
 }

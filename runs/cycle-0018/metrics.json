@@ -1,0 +1,90 @@
+{
+  "cycle": 18,
+  "sessions": [
+    {
+      "action_kinds": {
+        "attack": 6,
+        "end_turn": 6,
+        "go": 9,
+        "mine": 2,
+        "play": 7
+      },
+      "actions": 30,
+      "agent_ok": true,
+      "agent_seconds": 62,
+      "agent_turns": 32,
+      "limit_reached": false,
+      "max_round": 7,
+      "player": 1,
+      "rejected": 2,
+      "seed": 715105400
+    },
+    {
+      "action_kinds": {
+        "attack": 6,
+        "end_turn": 7,
+        "go": 9,
+        "mine": 1,
+        "move": 3,
+        "play": 4
+      },
+      "actions": 30,
+      "agent_ok": true,
+      "agent_seconds": 53,
+      "agent_turns": 33,
+      "limit_reached": false,
+      "max_round": 6,
+      "player": 2,
+      "rejected": 2,
+      "seed": 369541148
+    },
+    {
+      "action_kinds": {
+        "attack": 6,
+        "end_turn": 5,
+        "extract": 1,
+        "go": 8,
+        "move": 2,
+        "play": 10
+      },
+      "actions": 32,
+      "agent_ok": true,
+      "agent_seconds": 56,
+      "agent_turns": 35,
+      "limit_reached": false,
+      "max_round": 6,
+      "player": 3,
+      "rejected": 3,
+      "seed": 23976896
+    },
+    {
+      "action_kinds": {
+        "attack": 11,
+        "climb": 1,
+        "end_turn": 4,
+        "flank": 1,
+        "go": 7,
+        "mine": 2,
+        "move": 5,
+        "play": 8
+      },
+      "actions": 39,
+      "agent_ok": true,
+      "agent_seconds": 86,
+      "agent_turns": 42,
+      "limit_reached": false,
+      "max_round": 8,
+      "player": 4,
+      "rejected": 1,
+      "seed": 678412651
+    }
+  ],
+  "totals": {
+    "actions": 131,
+    "agents_ok": 4,
+    "limit_reached": 0,
+    "max_round": 8,
+    "rejected_actions": 8,
+    "sessions": 4
+  }
+}

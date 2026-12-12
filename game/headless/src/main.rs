@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only (, ; ~ %), unseen hexes are blank. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 9 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3, 4-6 or 7-9 hexes), never the exact hex. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes. go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; with no enemy in sight the unit keeps them and only tops up to 2; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -37,8 +37,10 @@ fn legal_actions_text(game: &Game) -> Option<String> {
     let label = game.active_label()?;
     let (ap, max_ap) = game.active_ap()?;
     let piles = game.active_piles().map(|(d, x)| format!(" | cards: draw {d}, discard {x}")).unwrap_or_default();
-    let mut text =
-        format!("LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool){piles}\n");
+    let mut text = format!(
+        "LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool){piles} | not listed: {}\n",
+        brassblight_core::game::GO_RULE
+    );
     for a in &game.legal_actions() {
         text += &format!("  {:<14} AP {}  {}\n", a.action, a.ap_cost, a.description);
     }
@@ -188,7 +190,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, kills still needed, enemies in sight, extracted units), rules, hit chance, card, vision and dormant rules, turn order (enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, kills still needed, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 9 hexes.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -198,10 +200,10 @@ fn tools() -> Value {
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract' or 'end_turn'. 'go <q> <r>' (not listed) repeats moves toward a known hex along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an enemy is in sight), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy), 'extract' (on a landing-zone hex) or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'go <q> <r>' (absolute known hex; repeated moves up to the unit's AP),'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy), 'extract' (on a landing-zone hex) or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -563,12 +565,14 @@ mod tests {
         let instructions = init["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains("discard"), "{instructions}");
         assert!(instructions.contains("unplayed cards are discarded at the end of its turn"), "{instructions}");
+        assert!(instructions.contains("with no enemy in sight the unit keeps them and only tops up to 2"), "{instructions}");
 
-        // The end_turn event list shows the discard; the result line stays the same.
+        // No enemy in sight: the end_turn event list shows the kept hand; the result line stays the same.
         let (text, is_error) = act(&mut s, "end_turn");
         assert!(!is_error);
         assert!(text.starts_with("RESULT: Ada ends the turn (3 AP unused, lost).\n"), "{text}");
-        assert!(text.contains("] Ada discards the unplayed hand: "), "{text}");
+        assert!(text.contains("] Ada keeps the unplayed hand (no enemy in sight): "), "{text}");
+        assert!(!text.contains("discards the unplayed hand"), "{text}");
     }
 
     #[test]
@@ -657,7 +661,8 @@ mod tests {
         let (list, _) = s.call("actions", &json!({}));
         assert!(
             list.starts_with(
-                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool) | cards: draw 4, discard 0\n"
+                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool) | cards: draw 4, discard 0 \
+                 | not listed: go q r = repeated move toward a known hex, up to your AP\n"
             ),
             "{list}"
         );
@@ -741,6 +746,82 @@ mod tests {
         assert!(text.contains("\"extracted\":[1,3,2]"), "{text}");
     }
 
+    /// The `(q, r)` of a JSON tile.
+    fn tile_hex(t: &Value) -> Hex {
+        Hex::new(t["q"].as_i64().unwrap() as i32, t["r"].as_i64().unwrap() as i32)
+    }
+
+    #[test]
+    fn scripted_session_goes_out_and_back_then_extracts() {
+        let mut s = session(1);
+        let origin = Hex::new(0, 0);
+        let instructions = INSTRUCTIONS;
+        assert!(instructions.contains("'go <q> <r>' walks the active unit toward a known"), "{instructions}");
+        let (list, _) = s.call("actions", &json!({}));
+        assert!(list.contains("not listed: go q r = repeated move toward a known hex, up to your AP"), "{list}");
+        assert!(!list.contains("\n  go "), "{list}");
+
+        // Ada goes to a visible plain or scrub hex 3 steps from (0, 0): the first one the walk reaches.
+        let snap = s.game.snapshot();
+        let targets: Vec<Hex> = snap["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["visibility"] == "visible" && (t["terrain"] == "plain" || t["terrain"] == "scrub"))
+            .map(tile_hex)
+            .filter(|h| h.distance(origin) == 3)
+            .collect();
+        let (text, to) = targets
+            .iter()
+            .find_map(|to| {
+                let (text, is_error) = act(&mut s, &format!("go {} {}", to.q, to.r));
+                (!is_error && text.contains(&format!("Stopped: reached {to}"))).then_some((text, *to))
+            })
+            .expect("a known hex 3 steps away that go reaches");
+        assert!(text.starts_with(&format!("RESULT: Ada goes toward {to}: 3 steps, now at {to}, AP left: 0.")), "{text}");
+        // The events of all steps, in order, then the automatic end of the turn.
+        let events = text.split("\n\n").nth(1).expect("an EVENTS section");
+        assert_eq!(events.matches("] Ada moves to ").count(), 3, "{events}");
+        assert!(events.find("] Ada goes toward ").unwrap() < events.find("] Ada ends the turn").unwrap(), "{events}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Cog [3]"), "{text}");
+
+        // Cog and Brask wait; next round Ada goes back to (0, 0), then the whole squad extracts.
+        for _ in 0..2 {
+            assert!(!act(&mut s, "end_turn").1);
+        }
+        assert_eq!((s.game.active_label().as_deref(), s.game.round()), (Some("Ada [1]"), 2));
+        let (text, is_error) = act(&mut s, "go 0 0");
+        assert!(!is_error, "{text}");
+        assert!(text.starts_with("RESULT: Ada goes toward (0, 0): 3 steps, now at (0, 0), AP left: 0."), "{text}");
+        // Her turn ended with the last AP: Cog and Brask extract first, then Ada.
+        for name in ["Cog", "Brask"] {
+            let (text, is_error) = act(&mut s, "extract");
+            assert!(!is_error && text.starts_with(&format!("RESULT: {name} extracts at ")), "{text}");
+        }
+        let (text, is_error) = act(&mut s, "extract");
+        assert!(!is_error && text.starts_with("RESULT: Ada extracts at (0, 0)"), "{text}");
+        assert!(text.contains("GAME OVER: RETREAT"), "{text}");
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(text.contains("\"extracted\":[3,2,1]"), "{text}");
+    }
+
+    #[test]
+    fn observe_shows_signs() {
+        let mut s = session(1);
+        let signs = s.game.snapshot()["signs"].clone();
+        assert!(!signs.as_array().unwrap().is_empty(), "seed 1 has a sign at the start: {signs}");
+        let (text, _) = s.call("observe", &json!({}));
+        let line = text.lines().find(|l| l.starts_with("SIGNS: ")).expect("a SIGNS line");
+        assert!(line.contains(" senses movement to the "), "{line}");
+        assert!(line.ends_with(" hexes away"), "{line}");
+        assert!(!line.contains("Blightling") && !line.contains('('), "{line}");
+        assert!(text.contains("\"signs\":[{"), "{text}");
+        // The rule is explained in observe and in the instructions.
+        assert!(text.contains("\nSENSING: "), "{text}");
+        assert!(INSTRUCTIONS.contains("The SIGNS line shows signs of hidden enemies within 9 hexes"));
+        assert!(tool_description("observe").contains("SIGNS"));
+    }
+
     #[test]
     fn act_auto_ends_turn_at_zero_ap() {
         let mut s = session(1);
@@ -763,7 +844,7 @@ mod tests {
         let events = text.split("\n\n").nth(1).expect("an EVENTS section");
         assert!(events.starts_with("EVENTS "), "{events}");
         assert!(events.contains("] Ada ends the turn (all AP used)."), "{events}");
-        assert!(events.contains("] Ada discards the unplayed hand: "), "{events}");
+        assert!(events.contains("] Ada keeps the unplayed hand (no enemy in sight): "), "{events}");
         let list = legal_list(&text);
         assert!(list.starts_with("LEGAL ACTIONS for "), "{list}");
         assert!(!list.starts_with("LEGAL ACTIONS for Ada [1]"), "{list}");

@@ -17,6 +17,50 @@ use std::collections::BTreeSet;
 /// How far a squad unit sees, in hexes.
 pub const VISION_RANGE: i32 = 5;
 
+/// How far a squad unit senses hidden enemies (signs), in hexes.
+pub const SENSE_RANGE: i32 = 9;
+
+/// The six sectors of `direction`, counter-clockwise from east, as on the text map.
+pub const DIRECTION_NAMES: [&str; 6] = ["E", "NE", "NW", "W", "SW", "SE"];
+
+/// The compass sector of `to` seen from `from`, as on the text map (x = 2q + r, y = √3·r, so
+/// north is up): one of six 60° sectors centred on the six neighbour directions, `E` (1, 0),
+/// `NE` (1, -1), `NW` (0, -1), `W` (-1, 0), `SW` (-1, 1), `SE` (0, 1). The sector is the order of
+/// the cube coordinates of `to - from` (`E` is q > r > s); a hex on a boundary between two
+/// sectors belongs to the next sector counter-clockwise. Integer only, so it is deterministic.
+/// `None` when `from == to`.
+pub fn direction(from: Hex, to: Hex) -> Option<&'static str> {
+    let (q, r) = (to.q - from.q, to.r - from.r);
+    let s = -q - r;
+    let i = if q >= r && r > s {
+        0
+    } else if q > s && s >= r {
+        1
+    } else if s >= q && q > r {
+        2
+    } else if s > r && r >= q {
+        3
+    } else if r >= s && s > q {
+        4
+    } else if r > q && q >= s {
+        5
+    } else {
+        return None;
+    };
+    Some(DIRECTION_NAMES[i])
+}
+
+/// The distance band of a sign: `1-3`, `4-6` or `7-9` (bands of 3 hexes). `None` for 0 or beyond
+/// `SENSE_RANGE`.
+pub fn distance_band(d: i32) -> Option<&'static str> {
+    match d {
+        1..=3 => Some("1-3"),
+        4..=6 => Some("4-6"),
+        7..=SENSE_RANGE => Some("7-9"),
+        _ => None,
+    }
+}
+
 /// The fog state of one hex, as the squad knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,6 +157,13 @@ impl Fog {
         self.seen.extend(self.visible.iter().copied());
     }
 
+    /// Tests only: makes `h` unseen again (until the next `update` sees it).
+    #[cfg(test)]
+    pub(crate) fn test_forget(&mut self, h: Hex) {
+        self.visible.remove(&h);
+        self.seen.remove(&h);
+    }
+
     pub fn is_visible(&self, h: Hex) -> bool {
         self.visible.contains(&h)
     }
@@ -194,6 +245,41 @@ mod tests {
         let mut map = open_map(8);
         map.set(Hex::new(1, 0), Terrain::Scrub);
         assert!(line_of_sight(&map, O, Hex::new(3, 0)));
+    }
+
+    #[test]
+    fn directions_follow_the_text_map() {
+        // The six neighbours are the sector centres.
+        let names: Vec<_> = crate::hex::DIRECTIONS.iter().map(|d| direction(O, *d).unwrap()).collect();
+        assert_eq!(names, DIRECTION_NAMES);
+        assert_eq!(direction(O, O), None);
+        // Far hexes: east along the row, straight up the text map (a boundary, NW), and others.
+        assert_eq!(direction(O, Hex::new(7, 0)), Some("E"));
+        assert_eq!(direction(O, Hex::new(1, -2)), Some("NW"));
+        assert_eq!(direction(O, Hex::new(-1, 2)), Some("SE"));
+        assert_eq!(direction(O, Hex::new(2, -1)), Some("NE"));
+        assert_eq!(direction(O, Hex::new(1, 1)), Some("E"));
+        assert_eq!(direction(O, Hex::new(-2, 1)), Some("SW"));
+        assert_eq!(direction(O, Hex::new(-1, -1)), Some("W"));
+        // Each hex gets the sector whose centre angle is nearest (boundaries counter-clockwise).
+        for q in -9..=9 {
+            for r in -9..=9 {
+                let h = Hex::new(q, r);
+                let Some(name) = direction(O, h) else { continue };
+                let (x, y) = (2.0 * q as f64 + r as f64, -(3f64.sqrt()) * r as f64);
+                let deg = y.atan2(x).to_degrees().rem_euclid(360.0);
+                let i = DIRECTION_NAMES.iter().position(|n| *n == name).unwrap() as f64;
+                let off = (deg - 60.0 * i + 540.0).rem_euclid(360.0) - 180.0;
+                assert!((-30.0 - 1e-9..=30.0 + 1e-9).contains(&off), "{h}: {name} at {deg}");
+            }
+        }
+        // Bands.
+        let bands: Vec<_> = (0..=10).map(distance_band).collect();
+        assert_eq!(bands[0], None);
+        assert_eq!(bands[1..4], [Some("1-3"); 3]);
+        assert_eq!(bands[4..7], [Some("4-6"); 3]);
+        assert_eq!(bands[7..10], [Some("7-9"); 3]);
+        assert_eq!(bands[10], None);
     }
 
     #[test]

@@ -31,14 +31,15 @@ impl Terrain {
         matches!(self, Terrain::Rock | Terrain::Ridge)
     }
 
-    /// The glyph of a remembered hex (seen before, not in sight now) in the text map:
-    /// `,` plain, `;` scrub, `%` rock, `~` ridge.
+    /// The glyph of a remembered hex (seen before, not in sight now) in the text map: lowercase
+    /// letters that look like no punctuation and differ from the unit glyphs (`a`-`f`, `L`,
+    /// `1`-`3`): `p` plain, `s` scrub, `k` rock, `r` ridge.
     pub fn remembered_glyph(self) -> char {
         match self {
-            Terrain::Plain => ',',
-            Terrain::Scrub => ';',
-            Terrain::Rock => '%',
-            Terrain::Ridge => '~',
+            Terrain::Plain => 'p',
+            Terrain::Scrub => 's',
+            Terrain::Rock => 'k',
+            Terrain::Ridge => 'r',
         }
     }
 
@@ -207,11 +208,16 @@ mod tests {
         assert!(Terrain::Rock.blocks_sight() && Terrain::Ridge.blocks_sight());
         assert!(!Terrain::Plain.blocks_sight() && !Terrain::Scrub.blocks_sight());
         let all = [Terrain::Plain, Terrain::Scrub, Terrain::Rock, Terrain::Ridge];
-        // Remembered glyphs differ from each other and from every full glyph.
+        // Remembered glyphs differ from each other, from every full glyph and from the unit and
+        // landing-zone glyphs, and are not punctuation.
         for a in all {
-            assert!(all.iter().all(|b| b.glyph() != a.remembered_glyph()), "{a:?}");
-            assert_eq!(all.iter().filter(|b| b.remembered_glyph() == a.remembered_glyph()).count(), 1);
+            let g = a.remembered_glyph();
+            assert!(all.iter().all(|b| b.glyph() != g), "{a:?}");
+            assert_eq!(all.iter().filter(|b| b.remembered_glyph() == g).count(), 1);
+            assert!(!('a'..='f').contains(&g) && g != 'L' && !('1'..='3').contains(&g), "{a:?}: {g}");
+            assert!(g.is_ascii_lowercase(), "{a:?}: {g}");
         }
+        assert_eq!(all.map(Terrain::remembered_glyph), ['p', 's', 'k', 'r']);
     }
 
     #[test]

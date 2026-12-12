@@ -127,6 +127,14 @@ pub struct TileView {
     pub landing: bool,
 }
 
+/// A sign of a hidden enemy: the squad unit that senses it, a direction and a distance band.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SignView {
+    pub unit: u32,
+    pub direction: String,
+    pub band: String,
+}
+
 impl TileView {
     pub fn hex(&self) -> Hex {
         Hex::new(self.q, self.r)
@@ -161,6 +169,8 @@ pub struct View {
     /// Squad units and the enemies in sight.
     pub units: Vec<UnitView>,
     pub threats: Vec<ThreatView>,
+    /// Signs of hidden enemies nearby (no positions).
+    pub signs: Vec<SignView>,
     pub map_radius: i32,
     pub tiles: Vec<TileView>,
 }

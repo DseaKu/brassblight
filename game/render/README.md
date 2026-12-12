@@ -48,8 +48,10 @@ Options:
   Dormant enemies have no line.
 - **Panel (right):** round, the enemy count (remaining, kills still needed, out of sight) and the
   number of extracted units, turn order (the active unit between `>` and `<`, enemies out of sight
-  as `?`), the active unit with AP, hand and pile sizes, the units in sight, threats, the legal
-  actions with the click or key that does each one, the last 10 events, and the result of your
+  as `?`), the active unit with AP, hand and pile sizes, the units in sight, threats, a `Signs:`
+  line when hidden enemies are within 9 hexes (squad unit, direction, distance band; never a hex),
+  the legal actions with the click or key that does each one (`go q r` has no click: it is a
+  text-mode action), the last 10 events, and the result of your
   last input. When the game is over, the panel shows VICTORY, RETREAT (extracted with fewer than 3
   kills; not a win) or DEFEAT.
 

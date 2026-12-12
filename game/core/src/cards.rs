@@ -7,8 +7,9 @@
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
-//! the discard pile; at the end of its turn the unit discards all unplayed cards, so every turn
-//! starts with a fresh hand.
+//! the discard pile. At the end of its turn the unit discards all unplayed cards when an enemy is
+//! in sight; with no enemy in sight it keeps them, and the next draw only tops the hand up to
+//! `HAND_SIZE` (walking turns do not burn the deck).
 
 use crate::rng::Rng;
 use bevy_ecs::prelude::*;
@@ -26,7 +27,8 @@ pub const HAND_SIZE: usize = 2;
 /// AP cost of every card.
 pub const CARD_AP: u32 = 1;
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
-pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards. \
+pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; \
+     with no enemy in sight it keeps them and next turn only draws up to the hand size. \
      A played card goes to the discard pile. \
      When the draw pile is empty, the discard pile is shuffled into a new draw pile.";
 
@@ -174,6 +176,14 @@ impl Deck {
         true
     }
 
+    /// Moves the cards beyond `HAND_SIZE` (the last ones) from the hand to the discard pile and
+    /// returns them, so the hand never holds more than `HAND_SIZE` cards.
+    pub fn discard_over_limit(&mut self) -> Vec<Card> {
+        let extra = self.hand.split_off(self.hand.len().min(HAND_SIZE));
+        self.discard.extend_from_slice(&extra);
+        extra
+    }
+
     /// Moves every card from the hand to the discard pile, in hand order, and returns the moved
     /// cards. An empty hand returns an empty `Vec`.
     pub fn discard_hand(&mut self) -> Vec<Card> {
@@ -224,8 +234,9 @@ mod tests {
         assert!(DECK_CYCLE_TEXT.ends_with("the discard pile is shuffled into a new draw pile."));
         assert_eq!(
             DECK_CYCLE_TEXT,
-            "At the end of its turn a unit discards all unplayed cards. A played card goes to the discard pile. \
-             When the draw pile is empty, the discard pile is shuffled into a new draw pile."
+            "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; with no enemy in \
+             sight it keeps them and next turn only draws up to the hand size. A played card goes to the discard \
+             pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile."
         );
     }
 
@@ -275,6 +286,21 @@ mod tests {
         let mut deck = Deck { hand: vec![Card::Aim], ..Deck::default() };
         assert_eq!(deck.refill(&mut rng), Refill::default());
         assert_eq!(deck.hand, [Card::Aim]);
+    }
+
+    #[test]
+    fn kept_hand_is_topped_up_never_over_the_limit() {
+        let mut rng = Rng::new(5);
+        // A kept hand of one card draws one more.
+        let mut deck = Deck { hand: vec![Card::Brace], draw: vec![Card::Jab, Card::Aim], ..Deck::default() };
+        assert_eq!(deck.refill(&mut rng).drawn, [Card::Jab]);
+        assert_eq!(deck.hand, [Card::Brace, Card::Jab]);
+        // A hand of 3 loses its last card to the discard pile and draws nothing.
+        let mut deck = Deck { hand: vec![Card::Aim, Card::Jab, Card::Brace], ..Deck::default() };
+        assert_eq!(deck.discard_over_limit(), [Card::Brace]);
+        assert_eq!(deck.refill(&mut rng), Refill::default());
+        assert_eq!((deck.hand.len(), deck.discard.as_slice()), (HAND_SIZE, [Card::Brace].as_slice()));
+        assert!(deck.discard_over_limit().is_empty());
     }
 
     #[test]
