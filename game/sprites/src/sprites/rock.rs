@@ -1,5 +1,5 @@
 //! Rock: an impassable boulder of grey stone with dark cracks (text-mode glyph `#`). Squad units
-//! can mine it into rubble. Placeholder.
+//! can mine it into scrub (drawn with the mined-rock sprite). Placeholder.
 
 use crate::{Kind, Sprite};
 

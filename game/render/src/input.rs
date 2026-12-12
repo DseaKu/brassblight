@@ -10,6 +10,8 @@ pub enum Key {
     Slot(usize),
     /// `E`: end the turn.
     EndTurn,
+    /// `X`: extract the active unit (on the landing zone).
+    Extract,
     /// `R`: restart with the same seed.
     Restart,
     /// `Esc`: drop a card that waits for a target.
@@ -73,10 +75,12 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
 /// What a key press does, given the active unit's hand and the legal actions. Card keys use the
 /// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
-/// legal.
+/// legal. `X` extracts only when `extract` is legal.
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
+        Key::Extract if legal.contains(&Action::Extract) => KeyCommand::Act(Action::Extract),
+        Key::Extract => KeyCommand::Nothing("Extract works only on a landing-zone hex (L), for a squad unit.".to_string()),
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,
         Key::Slot(n) => {
@@ -120,6 +124,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
             let (_, hex) = units.iter().find(|(id, _)| id == t)?;
             clicked(*hex, Some(*card)).then(|| format!("key {n}, click {hex}"))
         }
+        Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
     }
 }
@@ -223,15 +228,48 @@ mod tests {
         assert_eq!(input_hint(&two[0], &two, &UNITS, &hand), None);
     }
 
-    /// The same mapping on real game states: every legal move, attack and end_turn of the
-    /// active unit can be done with a click or a key.
+    #[test]
+    fn key_x_extracts_only_when_legal() {
+        let hand = [Card::Aim];
+        let on_landing = vec![Action::Move { to: h(0, -1) }, Action::Extract, Action::EndTurn];
+        assert_eq!(key_command(Key::Extract, &hand, &on_landing), KeyCommand::Act(Action::Extract));
+        let elsewhere = vec![Action::Move { to: h(0, -1) }, Action::EndTurn];
+        assert_eq!(
+            key_command(Key::Extract, &hand, &elsewhere),
+            KeyCommand::Nothing("Extract works only on a landing-zone hex (L), for a squad unit.".into())
+        );
+        assert_eq!(input_hint(&Action::Extract, &on_landing, &UNITS, &hand).as_deref(), Some("key X"));
+        // A click never extracts.
+        assert_eq!(click_action(&on_landing, &UNITS, h(0, 0), None), None);
+
+        // On a real game: Ada starts on the landing zone, so X extracts her.
+        let game = Game::new(1);
+        let legal = legal_actions(&game);
+        assert!(legal.contains(&Action::Extract));
+        assert_eq!(key_command(Key::Extract, &[], &legal), KeyCommand::Act(Action::Extract));
+    }
+
+    /// The same mapping on real game states: every legal move, attack, extract and end_turn of
+    /// the active unit can be done with a click or a key.
     #[test]
     fn real_game_click_and_key() {
-        // A seed where Ada can attack at the start (an enemy within range 4).
-        let seed = (1..=200)
-            .find(|s| legal_actions(&Game::new(*s)).iter().any(|a| matches!(a, Action::Attack { .. })))
-            .expect("some seed starts with an enemy in Ada's range");
-        let game = Game::new(seed);
+        // Seed 1 after Ada walked out until an enemy is in her range (moves only, ends of turn
+        // between), so an attack is among the legal actions.
+        let mut game = Game::new(1);
+        for _ in 0..300 {
+            let legal = legal_actions(&game);
+            if legal.iter().any(|a| matches!(a, Action::Attack { .. })) {
+                break;
+            }
+            let view = View::from_game(&game);
+            let here = view.active().unwrap().pos;
+            let action = legal
+                .into_iter()
+                .find(|a| matches!(a, Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0))))
+                .unwrap_or(Action::EndTurn);
+            game.act(&action).unwrap();
+        }
+        assert!(legal_actions(&game).iter().any(|a| matches!(a, Action::Attack { .. })), "an enemy in range");
         let view = View::from_game(&game);
         let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
         let legal = legal_actions(&game);
@@ -249,5 +287,8 @@ mod tests {
         }
         assert_eq!(key_command(Key::EndTurn, &hand, &legal), KeyCommand::Act(Action::EndTurn));
         assert!(legal.contains(&Action::EndTurn));
+        // Away from the landing zone, X does nothing.
+        assert!(!legal.contains(&Action::Extract));
+        assert!(matches!(key_command(Key::Extract, &hand, &legal), KeyCommand::Nothing(_)));
     }
 }

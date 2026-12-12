@@ -1,90 +1,94 @@
-# Next step: Expedition slice 1 — large map, fog of war, dormant enemies, extraction
+# Next step: Expedition slice 2: multi-hex `go`, scouting signs, fog fixes, keep cards when no enemy is in sight
 
 ## Why
-- MVP 1 (tactical core) is complete. All 4 sessions in cycle 16 won in round 5–6, with 0 or 1 squad deaths and only 3 rejected actions in 138. The hit-chance breakdown, THREATS preview, flank, aim and auto end-turn all worked, and every report confirms they match the logs. Only small wording issues remain.
-- The same boredom comes up in all four reports:
-  - Players: "long stretches of standing still and attacking adjacent enemies" (p1), "the map was flat… ridges and rocks only relevant at the start" (p2), "mid-game wait for enemies to walk into range" (p3), "the enemies never did anything except walk up and hit" (p4).
-  - Cause: the fight runs on a 127-hex map (radius 6), where enemies start in sight and walk straight in. Terrain, scouting and positioning rarely matter.
-  - Minerals are a dead resource, and mining was used 0–2 times per session.
-- Design §5 puts MVP 2 (Expedition) next. It needs a large map with fog of war, resources, threats, one roaming apex monster, mutation and extraction. That is too much for one session, so this step is slice 1:
-  - A large map.
-  - Fog of war.
-  - Enemies that stay dormant until the squad is seen.
-  - A landing zone and extraction.
-- This addresses pillar 4 ("exploration and battle are the same mode"). It also makes terrain, rocks and ridges matter, because they will block vision.
-- Do not tune balance now. Aim, flank and enemy hit chances are all reported as strong. Dormant enemies and a bigger map change the pacing, so balance should be retuned after the next playtest.
-- Small fixes from the reports:
-  - Three players (p3, p4, and p1 indirectly) found the mine message confusing: "breaks into rubble (scrub: …)" while the map says `scrub`.
-  - The draw pile size is only in the full text view. Three players asked when a reshuffle happens.
-- Checked and not a bug, so do not touch it:
-  - `Ada discards the unplayed hand: X` is only logged when the hand is non-empty (`game.rs:620-626`).
-  - The "retreat did not work" claim (p3) was a 1-hex move, which is inside the enemy's reach by the stated rules.
+- Cycle 17 played slice 1. No session ended: 0 Victory, 0 Defeat, and 1 Retreat-by-choice (p1's Brask left at round 2).
+  - The sessions stopped at round 4–7 because they hit the 50-tool-call budget.
+  - Only 0–5 attacks per session (2, 1, 5 and 1 in the metrics) were played, out of 28–41 actions. Moves were 21–26 per session, about 60–75% of all actions.
+  - Players say the same thing:
+    - p1: "one-hex-per-action movement means a unit's turn is many tool calls. This ate most of my budget."
+    - p3: "a 'move up to N hexes' option would help."
+    - p2 and p4: the first three rounds are "pure walking".
+- The map and the dormancy work as intended. All four players saw the "notices the squad and starts hunting" line. The THREATS line matched the logs (p1: f hit Cog at 75% in rounds 5, 6 and 7; p2: 75%, then 55% after brace). So do not touch combat or balance.
+- Scouting is blind. Three reports (p1, p3, p4) say 3–4 rounds of walking found nothing, and the only contact was a unit walking into an enemy by accident (p3: Brask in the south while Ada and Cog scouted north).
+  - Design §3.2 says that knowledge of where the threats are is valuable ("tracks, signs, sensors").
+  - Slice 2 therefore adds a cheap, deterministic sign of nearby hidden enemies. It reveals a direction and a distance band, not a position.
+- **Real bug (p4, confirmed in the log):** `move 5 5` on an unseen hex answered "(5, 5) is rock".
+  - `illegal_reason` (`game/core/src/game.rs:994-1100`) checks `terrain.passable()`, `is_high()`, `unit_at(to)` and others on any hex.
+  - It leaks terrain of unseen hexes and the occupant of hidden hexes. This breaks the fog rule that agents see only what a human sees.
+- Readability problems reported by p1, p2, p3 and p4:
+  - The text map rows are hard to match to coordinates. The `(q a..b)` suffix gives the range of the whole row, not of the first hex that is drawn, so counting two characters per hex from the first glyph gives wrong q values.
+  - The remembered glyphs `, ; ~ %` look like punctuation next to `. " ^ #`.
+  - The turn-order line is long and repeated, with "unknown enemy" slots that nobody can interpret.
+- Four reports (p1, p2, p3, p4) say cards are wasted every turn when no enemy is in sight. "Exploration and battle are the same mode" (pillar 4), so walking turns should not burn the deck.
+- Checked and not changed:
+  - "Extract has no confirmation" (p1): the action text already states the kill count and the RETREAT warning, and it was the player's choice.
+  - "Ridge advantage too strong" and "range 4 too weak": one report each, with no finished game. Retune after games reach their end.
+  - Minerals have no use. They stay a counter until the Ship layer.
 
 ## Tasks
-1. **Larger map** (`game/core/src/map.rs`, `game.rs`):
-   - Change `Game::MAP_RADIUS` from 6 to 12 (469 hexes). Keep generation as one `rng.below(100)` per hex, so a seed still gives a deterministic map.
-   - Add a post-generation pass that guarantees a connected passable area. It must contain the landing zone and every enemy spawn. Do this by turning unreachable passable islands into rock or by re-rolling blocked hexes with the same rng.
-   - The squad still lands at (0,0), (1,0), (0,1), as before. The landing hex set is the three start hexes plus their neighbours, and all of them are forced to `Plain`.
-2. **Fog of war** (`game.rs`, new `game/core/src/vision.rs` if it keeps `game.rs` smaller):
-   - Add constant `VISION_RANGE = 5` (hex distance). Rock and ridge hexes block line of sight. Define line of sight with a simple deterministic rule, for example: a hex is visible if a straight hex line from the viewer passes through no `Rock` hex strictly between the two, and the target is within range. Document the rule in the rules text.
-   - Each hex has one of three states: `unseen`, `remembered` (seen before, not visible now) or `visible`.
-   - Visibility is the union over living squad units. Update it at the start of the game, after every squad move, climb and flank, after a mine (the rock becomes scrub and stops blocking), and when a unit dies.
-   - Enemies on non-visible hexes are hidden from all outputs for the squad. Hide them in the map, the unit list, the turn order (show `?` for the position, or an entry such as `unknown enemy`) and the THREATS text. Hide the following too:
-     - Their positions in the JSON snapshot (omit or set `null`).
-     - The enemy's hit chances.
-     - Events about hidden enemies' moves. Attacks on squad units are still reported, because the attacker is then adjacent or in range and visible.
-   - Hidden does not mean the enemies stop existing. The turn order keeps a stable size, so the player still knows how many enemies remain.
-3. **Dormant enemies** (`game/core/src/ai.rs`, `game.rs`):
-   - Enemies start `dormant`. A dormant enemy does nothing on its turn: it logs nothing the player can see and spends no AP.
-   - A dormant enemy wakes (becomes `hunting`) when it is within `ALERT_RANGE = 4` of any squad unit, or when it is damaged. A woken enemy keeps hunting for the rest of the game, using the existing `ai::choose_action`.
-   - Make this deterministic and independent of the rng, so replay tests still pass.
-   - Re-do enemy spawns in `pick_enemy_hexes`: spawn them far from the landing zone, at least `ENEMY_MIN_DISTANCE = 8` from (0,0) and at least 3 hexes from each other. Keep "draw positions after the map, before the decks" so the order of rng draws is documented and tested.
-   - Add one more enemy group for the bigger map: 6 Blightlings in total (a–f) with speeds 6, 5, 4, 3, 3, 2, still `ENEMY_MAX_HP = 12`. Check that the turn-order text, glyph code (`a`..`f`) and the render crate's unit list handle 6 enemies. The squad does not have to kill all of them (see task 4).
-4. **Extraction and the end condition** (`game.rs`):
-   - New basic action `extract` (cost 0 AP, text `extract`, parseable). It is legal when the active squad unit stands on a landing-zone hex. It removes that unit from the map and marks it `extracted`.
-   - The game ends in `Victory` when all squad units are extracted or dead, with at least 1 extracted, and at least `KILLS_REQUIRED = 3` enemies are destroyed. If the squad is extracted before the third kill, the outcome is a new variant `Outcome::Retreat` (not a win). `Defeat` stays "all squad units destroyed".
-   - Extraction is still turn-based. An extracted unit leaves the turn order.
-   - Update `check_outcome`, the outcome text, the snapshot, the rules text and the legal-actions list, the parse round trip, and `harness/` metrics only if it reads `outcome` strings from the snapshot. If the metrics code needs a change, report it and do not edit `harness/`.
-   - The start text becomes: "The squad lands… Destroy at least 3 Blightlings and extract at the landing zone."
-5. **Text and JSON output** (`game.rs`, `game/headless/src/main.rs`, MCP instructions text):
-   - The text map must cover radius 12 and not exceed what an agent can read. Show only `visible` hexes with full glyphs, `remembered` hexes in a distinct lowercase or dim glyph (for terrain, for example `,` for plain), and `unseen` hexes as a space. Add a legend line for the fog glyphs.
-   - JSON `tiles`: each tile gets `visibility: "unseen" | "remembered" | "visible"`. Unseen tiles omit `terrain`. Keep every field the render crate and the metrics read today (`terrain`, `q`, `r`, `units`, `threats`).
-   - Always show the landing zone (`L` marker in the text map; `landing: true` on the tile).
-   - Show the number of enemies not yet destroyed and the kills so far in the state header (`ENEMIES: 6 remain (3 more kills needed)`). This is all the player can know about hidden enemies.
-6. **Small fixes from the reports** (`game.rs`):
-   - Mine message: "breaks into scrub (passable, cover -25)". Do not call the result "rubble" in any text, comment or test. Update the headless tests that assert the old wording (`game/headless/src/main.rs:485`, `game.rs:1210`, `game.rs:3661-3666`, `game.rs:3877`).
-   - Add `draw N, discard M` for the active unit to the compact state or to the end of the action list header. The full per-unit line stays.
-7. **Render crate** (`game/render`):
-   - It must compile and run with the new snapshot. No new art is required, but:
-     - Fit the camera or scale so radius 12 is visible (integer scale; compute it in a plain function with a unit test).
-     - Draw `unseen` tiles as nothing (background), and `remembered` tiles dimmed (a half-transparent dark overlay, no new sprite needed).
-     - Draw the landing zone with the existing `highlight` sprite, or a tint.
-     - Do not draw hidden enemies.
-     - Add the `extract` action to the click and key mapping: the key `X` extracts the active unit when legal. Show it in the side panel action list.
-     - Update the existing `view` test that expects 127 tiles (`game/render/src/view.rs:190`) to read the constant.
-   - Run the screenshot mode once: `cargo run --release -p brassblight-render -- --seed 4 --screenshot /tmp/bb.png`. Report the image size and what it shows.
-8. Update `docs/`-independent docs only: `game/render/README.md` (new key `X`, fog) and the rules text inside the game. Do not edit `docs/DESIGN.md`.
+1. **Fix the fog leak in rejection texts** (`game.rs`, `illegal_reason`):
+   - For `Move`, `Climb`, `Mine` and `Flank`, when the target hex is not currently visible, the reasons must not mention its terrain ("is rock", "is a ridge", "is not rock (…)", "is not a ridge (…)") or its occupant ("is occupied by …"). The checks that need no hidden information stay: "not adjacent", AP, "off the map".
+   - If the target hex is `unseen`, add the reason "(q, r) has not been seen yet". A remembered hex may still name its remembered terrain.
+   - Check the other code paths that return text: the legal-action list, `attack` on a hidden id, the `play` target errors, and the JSON error field. None may name a hidden unit or hidden terrain.
+2. **New basic action `go q r`: walk up to the active unit's AP along a known path** (`game.rs` parse and apply, rules text, MCP instructions text):
+   - Parse `go <q> <r>`. A round trip must exist like for the other actions. `go` is not added to the legal-action list, which would be too long. The rules text and the header line explain it: `go q r = repeated move toward a known hex, up to your AP`.
+   - Path: BFS (fixed neighbour order, so ties are deterministic) over hexes that are `visible` or `remembered`, passable and not a ridge. Hexes occupied by a unit that is in sight are blocked. The destination must be a known hex (`remembered` or `visible`), else reject with "has not been seen yet".
+   - Execution: apply the normal `move` for each step along the path, so every step costs `MOVE_AP` and uses the same code, including fog updates, wake-ups and event lines. Stop when any of these happens, and say which one in the result:
+     - the destination is reached;
+     - AP is 0, or the unit's turn ended;
+     - a hostile that was not in sight is now in sight;
+     - an enemy woke;
+     - the next step is illegal.
+   - Reject, with no AP spent, if there is no known path or not even the first step is possible. The reason is a short text such as "no known free path to (q, r)".
+   - The log records one `go` action. The replay re-executes it. The events of all steps are returned together in order.
+   - Do not touch the `harness/` metrics code. If a new action kind in `action_kinds` would break `harness/`, report it in the final answer.
+3. **Signs: a direction hint for hidden enemies** (`game.rs`, `vision.rs`):
+   - Constant `SENSE_RANGE = 9`. For each hidden (not in sight), living enemy, find the nearest living squad unit. If the distance is ≤ `SENSE_RANGE`, produce one sign. Sign text: `SIGNS: Ada [1] senses movement to the SE, 7-9 hexes away`.
+   - Direction: one of six sectors, `E, W, NE, NW, SE, SW`, matching the text map layout (x = 2q + r, y = √3·r, 60° sectors). Distance band: `1-3`, `4-6` or `7-9`. A sign never contains the position, the id or the dormant/hunting status. Print signs in a sorted, deterministic order. Print no SIGNS line when there are none.
+   - JSON snapshot: `signs: [{unit, direction, band}]`, with no position fields.
+   - Signs are recomputed on each observe from the current state. They use no randomness and change no game rule.
+   - Add a line to the rules text.
+4. **Text readability** (`game.rs`):
+   - The map row suffix gives the q of the first and the last drawn (non-blank) hex of that row (`(q -3..4 drawn)`), and the glyph row keeps its leading padding. Add one sentence to the legend: "each hex is 2 characters wide; the first glyph of a row is the first q listed".
+   - Remembered terrain uses glyphs that are not punctuation-like: use lowercase letters (`p` plain, `s` scrub, `r` ridge, `k` rock) or the same glyph in a distinct set the builder picks. All 4 must differ from `a`..`f`, `L`, `1`..`3`. Update `Terrain::remembered_glyph`, the Fog legend line and the tests that use it. The render crate must not depend on it.
+   - Turn order: print `Turn order (next to act first): * Ada [1] > … > unknown enemy > …`. Start the list at the active unit and mark it with `*`, so the units that already acted this round are at the end, in parentheses and prefixed `done:`. One line, with a short note: "unknown enemy = a hidden Blightling acts at this place".
+5. **Keep the hand while no enemy is in sight** (`game.rs`, `cards.rs`):
+   - At the end of a squad unit's turn, if no enemy is in sight (a visible enemy hex), the unplayed hand is not discarded. At the start of the next turn the unit draws up to `HAND_SIZE`, so the hand never exceeds `HAND_SIZE`.
+   - If any enemy is in sight, the old rule applies (discard all unplayed cards). `aimed` and `braced` expire at the end of the turn as before.
+   - Update the rules text and the end-of-turn event. The "discards the unplayed hand" line is only logged when a discard happens.
+   - Do not change the hit chance, damage or the cards themselves.
+6. **Render crate** (`game/render`): it must compile and run with the new JSON. Add a short `signs` list in the side panel if it fits easily. Do not add sprites. Do not run the screenshot this time, except one smoke run if the builder changed render code.
+7. Docs: only the rules text in the game, the MCP instruction text, and `game/render/README.md` if the render crate changed. Do not edit `docs/DESIGN.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Unit tests the builder must add (core):
-  - Map: radius 12 has 469 hexes. The landing zone is all `Plain`. All enemy spawn hexes are passable and reachable from (0,0) over passable hexes (check this for seeds 1..20). The same seed gives the same map.
-  - Vision: a unit sees a hex within range in the open, and does not see the same hex behind a `Rock`. A hex out of range is not visible. A ridge or rock blocks the line. A hex seen once is `remembered` after the unit moves away. Mining a blocking rock makes the hex behind it visible.
-  - Fog hiding: a hidden enemy's position does not appear in the text map, the unit list, the THREATS text or the JSON snapshot. It appears after it becomes visible. The enemy count in the header stays correct.
-  - Dormant AI: a dormant enemy outside `ALERT_RANGE` does nothing for several rounds (position and AP use are unchanged). It wakes at distance ≤ `ALERT_RANGE`. It wakes when damaged. A woken enemy keeps hunting after the squad moves away.
-  - Spawns: every enemy is at distance ≥ `ENEMY_MIN_DISTANCE` from (0,0) and ≥ 3 from other enemies (seeds 1..20). There are 6 Blightlings, with glyphs a–f.
-  - Extraction: `extract` is legal only on a landing-zone hex for a squad unit. It removes the unit from the map and the turn order. With ≥ 3 kills and all units extracted or dead, the result is `Victory`. With fewer than 3 kills it is `Retreat`. All units dead gives `Defeat`. Parse round trip for `extract`.
-  - Determinism: the replay test (`replay_is_deterministic` style) includes moves, an extract, and a mine under fog.
-  - Mine wording: the result text contains "breaks into scrub" and not "rubble".
-- Unit tests (render): the integer-scale function fits radius 12 in the target window size. The key `X` maps to `Action::Extract` only when it is legal. The existing hex-to-pixel round-trip test is still valid for the new radius.
-- Headless MCP: tool names `observe`, `actions`, `act`, `log` are unchanged. The `observe` output includes fog, the landing zone and the `ENEMIES:` line. A short scripted session (walk away from the landing zone, return, `extract`) is covered by a headless test.
-- `cargo run --release -p brassblight-render -- --seed 4 --screenshot /tmp/bb.png` writes a PNG and exits with code 0. Report the image size.
-- The builder reports one measured number: for seeds 1..20, in how many seeds a simple scripted squad (walk toward the nearest enemy hex found via the test API and attack) wakes the first enemy within 12 rounds. This shows the map is not too large to ever reach an enemy.
+  - Leak: `move`, `climb`, `mine`, `flank` toward a non-visible hex produce a rejection that contains none of "rock", "ridge", "scrub", "plain", "occupied". An unseen hex produces "has not been seen yet". A hidden enemy's name never appears in any rejection text.
+  - `go`:
+    - It walks 3 hexes in the open with 3 AP and stops with "out of AP".
+    - `go` to an adjacent hex equals `move`.
+    - It stops when a new enemy comes into sight.
+    - It stops when an enemy wakes.
+    - It does not path through rock, a ridge, an occupied hex or an unseen hex. It rejects an unseen target with no AP spent. It rejects when there is no known free path.
+    - Parse round trip.
+    - The replay of a log with `go` is deterministic: same state and text.
+  - Signs:
+    - There is no sign when the nearest hidden enemy is beyond `SENSE_RANGE`.
+    - There is a sign with the right direction for each of the six sectors (place a hidden enemy by the test API).
+    - The text and JSON of the sign never contain the position or the id.
+    - There is no sign for a visible enemy.
+  - Map text: the row suffix gives the q of the first drawn hex. A test finds the glyph of a known hex by counting 2 characters per q from that suffix. The remembered glyphs differ from all full glyphs.
+  - Keep hand: with no enemy in sight at the end of a turn the hand is kept and the draw tops up to `HAND_SIZE`. With an enemy in sight the old discard still happens. A hand of 3 stays at most `HAND_SIZE` after the next draw.
+  - Turn order text starts at the active unit with `*`.
+- Headless MCP: tool names `observe`, `actions`, `act`, `log` are unchanged. `observe` shows the SIGNS line when there is a sign. A scripted session covers `go` toward a known hex and back, then `extract`.
+- Measured numbers the builder must report (core test API, no new agent session): for seeds 1..20,
+  1. the minimum, median and maximum distance from (0,0) to the nearest enemy;
+  2. in how many seeds a sign is present at round 1 from the landing zone (all three units);
+  3. in how many seeds a scripted squad that follows the sign direction with `go` wakes the first enemy within 6 rounds. Describe the script in the report.
 
 ## Out of scope
-- The roaming apex monster, mutation, resources other than minerals, points of interest, traps and other threats (later MVP 2 slices).
-- Any balance change to hit chance, damage, HP, AP, cards or flank. Do not change Blightling stats other than adding 3 more of them.
-- Using minerals, materials or run rewards. Minerals stay a counter.
-- New sprites, animations, sound, menus, save games.
-- Changes to `harness/`, `tools/`, `docs/`, `harness.toml`.
-- Splitting `game.rs` beyond adding `vision.rs`. A big refactor is not needed.
+- The apex monster, mutation, resources other than minerals, points of interest, traps and other threats (later slices).
+- Any change to hit chance, damage, HP, AP, card effects, flank, ridge bonus or range. The ridge and range 4 concerns wait for finished games.
+- A use for minerals; extract confirmation; changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
+- A pathfinding that goes through unseen hexes; a `go` that attacks or climbs; auto-explore.
+- New sprites, sound, menus, save games.

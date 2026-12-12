@@ -6,9 +6,11 @@ pub mod game;
 pub mod hex;
 pub mod map;
 pub mod rng;
+pub mod vision;
 
 pub use cards::{Card, Deck};
 pub use game::{Action, ActionInfo, Event, Faction, Game, HitChance, Outcome};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain};
 pub use rng::Rng;
+pub use vision::{Sight, VISION_RANGE};

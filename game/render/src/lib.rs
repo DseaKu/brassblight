@@ -13,9 +13,10 @@ pub mod panel;
 pub mod session;
 pub mod view;
 
-/// Screen size in pixels (window and screenshot).
-pub const SCREEN_W: i32 = 1280;
-pub const SCREEN_H: i32 = 800;
+/// Screen size in pixels (window and screenshot). Large enough that the radius-12 map fits left of
+/// the panel at scale 2 (32x32-pixel hexes).
+pub const SCREEN_W: i32 = 1600;
+pub const SCREEN_H: i32 = 900;
 /// Gap around and between the map and the panel.
 pub const MARGIN: i32 = 16;
 /// Width of the side panel.
@@ -45,7 +46,12 @@ mod tests {
     #[test]
     fn the_map_fits_left_of_the_panel() {
         let l = map_layout(Game::MAP_RADIUS);
-        assert_eq!(l.scale, 3);
+        // Radius 12: 400 x 304 map pixels in a 952 x 868 area.
+        assert_eq!(Game::MAP_RADIUS, 12);
+        assert_eq!(map_area(), (16, 16, 952, 868));
+        assert_eq!(l.scale, 2);
+        let (_, _, w, h) = map_area();
+        assert_eq!(layout::fit_scale(Game::MAP_RADIUS, w, h), l.scale);
         let (px, _, _, _) = panel_area();
         let r = Game::MAP_RADIUS;
         let (right, _) = l.hex_top_left(Hex::new(r, 0));

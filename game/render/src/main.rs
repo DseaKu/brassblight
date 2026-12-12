@@ -20,17 +20,20 @@ use brassblight_render::input::Key;
 use brassblight_render::layout::{Layout, TILE, screen_to_world};
 use brassblight_render::panel::{Style, panel_lines};
 use brassblight_render::session::{Options, Session, parse_actions};
-use brassblight_render::view::{View, legal_actions};
+use brassblight_render::view::{Fog, View, legal_actions};
 use brassblight_render::{PANEL_W, SCREEN_H, SCREEN_W, map_layout, panel_area};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Frames to render before the screenshot, so that text layout and assets are ready.
-const WARMUP_FRAMES: u32 = 10;
+const WARMUP_FRAMES: u32 = 120;
+/// Least time before the screenshot: the sprite shaders compile in the background, and with too
+/// short a wait only the text is drawn.
+const WARMUP_TIME: Duration = Duration::from_millis(1500);
 /// Give up when the screenshot has not arrived after this many frames.
-const MAX_FRAMES: u32 = 600;
+const MAX_FRAMES: u32 = 5000;
 
 #[derive(Resource)]
 struct SessionRes(Session);
@@ -55,6 +58,7 @@ struct ScreenshotJob {
     path: PathBuf,
     target: Handle<Image>,
     frames: u32,
+    started: Instant,
     requested: bool,
 }
 
@@ -109,6 +113,7 @@ fn main() -> AppExit {
                 path: path.clone(),
                 target: Handle::default(),
                 frames: 0,
+                started: Instant::now(),
                 requested: false,
             })
             .add_systems(Update, drive_screenshot);
@@ -183,7 +188,7 @@ fn read_input(
 ) {
     let session = &mut session.0;
     let hover = window.cursor_position().map(|p| screen.layout.pixel_to_hex(p.x, p.y));
-    let hover = hover.filter(|h| View::from_game(&session.game).terrain(*h).is_some());
+    let hover = hover.filter(|h| View::from_game(&session.game).on_map(*h));
     session.hover = hover;
     if mouse.just_pressed(MouseButton::Left)
         && let Some(h) = hover
@@ -206,7 +211,13 @@ fn read_input(
             session.key(Key::Slot(i + 1));
         }
     }
-    for (code, key) in [(KeyCode::KeyE, Key::EndTurn), (KeyCode::KeyR, Key::Restart), (KeyCode::Escape, Key::Cancel)] {
+    let keymap = [
+        (KeyCode::KeyE, Key::EndTurn),
+        (KeyCode::KeyX, Key::Extract),
+        (KeyCode::KeyR, Key::Restart),
+        (KeyCode::Escape, Key::Cancel),
+    ];
+    for (code, key) in keymap {
         if keys.just_pressed(code) {
             session.key(key);
         }
@@ -216,7 +227,7 @@ fn read_input(
 /// Screenshot mode: wait a few frames, capture the offscreen image, save it and exit.
 fn drive_screenshot(mut commands: Commands, mut job: ResMut<ScreenshotJob>, mut exit: MessageWriter<AppExit>) {
     job.frames += 1;
-    if !job.requested && job.frames >= WARMUP_FRAMES {
+    if !job.requested && job.frames >= WARMUP_FRAMES && job.started.elapsed() >= WARMUP_TIME {
         job.requested = true;
         let path = job.path.clone();
         commands.spawn(Screenshot::image(job.target.clone())).observe(
@@ -301,14 +312,26 @@ fn redraw(
     let view = View::from_game(&session.game);
     let white = Color::WHITE;
 
-    // Terrain.
+    // Terrain under the fog: unseen hexes are not drawn (background); remembered hexes get a
+    // half-transparent dark overlay in the shape of the hex (the same sprite, tinted black).
+    let ring = sprites.get("highlight");
     for t in &view.tiles {
-        let h = Hex::new(t.q, t.r);
-        commands.spawn(hex_sprite(layout, h, sprites.get(view.tile_sprite_id(h, &session.start_rocks)), white, 0.0));
+        let h = t.hex();
+        let fog = view.fog(h);
+        if fog != Fog::Unseen {
+            let image = sprites.get(view.tile_sprite_id(h, &session.known_rocks));
+            commands.spawn(hex_sprite(layout, h, image.clone(), white, 0.0));
+            if fog == Fog::Remembered {
+                commands.spawn(hex_sprite(layout, h, image, Color::srgba(0.0, 0.0, 0.0, 0.55), 0.5));
+            }
+        }
+        // The landing zone is always shown: a white ring, also on unseen hexes.
+        if t.landing {
+            commands.spawn(hex_sprite(layout, h, ring.clone(), pal('w').with_alpha(0.7), 0.9));
+        }
     }
 
     // Markers for the legal actions of the active unit, and the active unit itself.
-    let ring = sprites.get("highlight");
     if let Some(active) = view.active() {
         commands.spawn(hex_sprite(layout, active.pos, ring.clone(), pal('B'), 1.0));
     }

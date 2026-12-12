@@ -97,6 +97,9 @@ pub struct InRangeView {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ThreatView {
     pub enemy: u32,
+    /// A dormant enemy does nothing on its next turn.
+    #[serde(default)]
+    pub dormant: bool,
     pub move_to: Option<Hex>,
     pub target: Option<u32>,
     pub in_range: Vec<InRangeView>,
@@ -114,7 +117,30 @@ impl ThreatView {
 pub struct TileView {
     pub q: i32,
     pub r: i32,
-    pub terrain: String,
+    /// `None` on unseen tiles; on remembered tiles the terrain the squad last saw.
+    #[serde(default)]
+    pub terrain: Option<String>,
+    /// `unseen`, `remembered` or `visible`.
+    pub visibility: String,
+    /// A landing-zone hex (always known).
+    #[serde(default)]
+    pub landing: bool,
+}
+
+impl TileView {
+    pub fn hex(&self) -> Hex {
+        Hex::new(self.q, self.r)
+    }
+}
+
+/// How a tile is drawn under the fog of war.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fog {
+    /// Never seen: not drawn (background).
+    Unseen,
+    /// Seen before, not in sight now: drawn dimmed.
+    Remembered,
+    Visible,
 }
 
 /// The JSON state of `Game::snapshot`.
@@ -124,8 +150,15 @@ pub struct View {
     pub round: u32,
     pub outcome: Option<String>,
     pub active_unit: Option<u32>,
-    pub turn_order: Vec<u32>,
+    /// Unit ids in turn order; `None` for an enemy out of sight.
+    pub turn_order: Vec<Option<u32>>,
     pub minerals: u32,
+    pub kills: u32,
+    pub kills_required: u32,
+    pub enemies_remaining: u32,
+    pub hidden_enemies: u32,
+    pub extracted: Vec<u32>,
+    /// Squad units and the enemies in sight.
     pub units: Vec<UnitView>,
     pub threats: Vec<ThreatView>,
     pub map_radius: i32,
@@ -149,20 +182,44 @@ impl View {
         self.active_unit.and_then(|id| self.unit(id))
     }
 
+    pub fn tile(&self, h: Hex) -> Option<&TileView> {
+        self.tiles.iter().find(|t| t.q == h.q && t.r == h.r)
+    }
+
+    /// True for a hex of the map (seen or not).
+    pub fn on_map(&self, h: Hex) -> bool {
+        self.tile(h).is_some()
+    }
+
+    /// The terrain the squad knows at `h`: `None` off the map and on unseen hexes.
     pub fn terrain(&self, h: Hex) -> Option<&str> {
-        self.tiles.iter().find(|t| t.q == h.q && t.r == h.r).map(|t| t.terrain.as_str())
+        self.tile(h).and_then(|t| t.terrain.as_deref())
     }
 
-    /// The hexes that are rock.
+    /// How the tile at `h` is drawn under the fog (`Unseen` off the map too).
+    pub fn fog(&self, h: Hex) -> Fog {
+        match self.tile(h).map(|t| t.visibility.as_str()) {
+            Some("visible") => Fog::Visible,
+            Some("remembered") => Fog::Remembered,
+            _ => Fog::Unseen,
+        }
+    }
+
+    /// True on a landing-zone hex.
+    pub fn is_landing(&self, h: Hex) -> bool {
+        self.tile(h).is_some_and(|t| t.landing)
+    }
+
+    /// The hexes known to be rock (seen or remembered).
     pub fn rocks(&self) -> BTreeSet<Hex> {
-        self.tiles.iter().filter(|t| t.terrain == "rock").map(|t| Hex::new(t.q, t.r)).collect()
+        self.tiles.iter().filter(|t| t.terrain.as_deref() == Some("rock")).map(TileView::hex).collect()
     }
 
-    /// The sprite id of the tile at `h`. Scrub on a hex that was rock at the start (`start_rocks`)
-    /// is the rubble of a mined rock (the rules treat it as scrub).
-    pub fn tile_sprite_id(&self, h: Hex, start_rocks: &BTreeSet<Hex>) -> &'static str {
+    /// The sprite id of the tile at `h`. Scrub on a hex that the squad saw as rock (`known_rocks`)
+    /// is a mined rock: it gets its own sprite, but the rules treat it as scrub.
+    pub fn tile_sprite_id(&self, h: Hex, known_rocks: &BTreeSet<Hex>) -> &'static str {
         match self.terrain(h) {
-            Some("scrub") if start_rocks.contains(&h) => "rubble",
+            Some("scrub") if known_rocks.contains(&h) => "rubble",
             Some("scrub") => "scrub",
             Some("rock") => "rock",
             Some("ridge") => "ridge",
@@ -179,6 +236,7 @@ pub fn legal_actions(game: &Game) -> Vec<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brassblight_core::HexMap;
 
     #[test]
     fn view_reads_the_snapshot() {
@@ -186,27 +244,69 @@ mod tests {
         let view = View::from_game(&game);
         assert_eq!(view.seed, 4);
         assert_eq!(view.map_radius, Game::MAP_RADIUS);
-        assert_eq!(view.units.len(), 6);
-        assert_eq!(view.tiles.len(), 127);
+        assert_eq!(view.tiles.len(), HexMap::hex_count(Game::MAP_RADIUS));
+        // At the start every enemy is far away and out of sight: only the squad is listed.
+        assert_eq!(view.units.len(), 3);
+        assert_eq!((view.enemies_remaining, view.hidden_enemies, view.kills, view.kills_required), (6, 6, 0, 3));
+        assert!(view.extracted.is_empty());
         let ada = view.unit(1).unwrap();
         assert_eq!((ada.name.as_str(), ada.glyph(), ada.sprite_id()), ("Ada", "1".to_string(), "ada"));
         assert!(ada.is_squad());
         assert_eq!(ada.hand().len(), 2);
-        let a = view.unit(4).unwrap();
-        assert_eq!((a.glyph(), a.sprite_id()), ("a".to_string(), "blightling"));
-        assert!(a.hand().is_empty());
         assert_eq!(view.unit(2).unwrap().sprite_id(), "brask");
         assert_eq!(view.unit(3).unwrap().sprite_id(), "cog");
-        // The active unit and the turn order match the game.
+        assert!(view.unit(4).is_none());
+        // The active unit and the turn order match the game; hidden enemies are `None`.
         assert_eq!(view.active().map(|u| u.label()), game.active_label());
-        assert!(view.turn_order.contains(&1));
-        // Every unit stands on a map hex.
+        assert_eq!(view.turn_order.len(), 9);
+        assert!(view.turn_order.contains(&Some(1)));
+        assert_eq!(view.turn_order.iter().filter(|x| x.is_none()).count(), 6);
+        // Every unit stands on a visible map hex.
         for u in &view.units {
             assert_eq!(view.unit_at(u.pos).map(|x| x.id), Some(u.id));
             assert_eq!(view.terrain(u.pos), Some(u.terrain.as_str()));
+            assert_eq!(view.fog(u.pos), Fog::Visible);
+            assert!(view.is_landing(u.pos));
         }
-        // One threat per living enemy; the hit text is the core text.
-        assert_eq!(view.threats.len(), 3);
+        // Fog: unseen tiles have no terrain; the landing zone is marked.
+        assert!(view.tiles.iter().any(|t| t.visibility == "unseen" && t.terrain.is_none()));
+        assert_eq!(view.tiles.iter().filter(|t| t.landing).count(), 12);
+        let far = Hex::new(Game::MAP_RADIUS, 0);
+        assert!(view.on_map(far));
+        assert_eq!((view.fog(far), view.terrain(far)), (Fog::Unseen, None));
+        assert!(!view.on_map(Hex::new(40, 0)));
+        // No enemy in sight: no threats.
+        assert!(view.threats.is_empty());
+    }
+
+    #[test]
+    fn view_shows_enemies_in_sight() {
+        // Seed 1: walk Ada out until an enemy comes into sight (moves only, ends of turn between).
+        let mut game = Game::new(1);
+        let mut found = None;
+        for _ in 0..200 {
+            let view = View::from_game(&game);
+            if let Some(e) = view.units.iter().find(|u| !u.is_squad()) {
+                found = Some(e.clone());
+                break;
+            }
+            // The first legal move that ends farther from (0, 0), else end the turn.
+            let here = view.active().unwrap().pos;
+            let action = legal_actions(&game)
+                .into_iter()
+                .find(|a| matches!(a, Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0))))
+                .unwrap_or(Action::EndTurn);
+            game.act(&action).unwrap();
+        }
+        let e = found.expect("an enemy comes into sight");
+        let view = View::from_game(&game);
+        assert_eq!(e.sprite_id(), "blightling");
+        assert!(e.hand().is_empty());
+        assert!(e.glyph().len() == 1 && ('a'..='f').contains(&e.glyph().chars().next().unwrap()));
+        assert_eq!(view.fog(e.pos), Fog::Visible);
+        assert!(view.turn_order.contains(&Some(e.id)));
+        // One threat per enemy in sight; the hit text is the core text.
+        assert!(view.threats.iter().any(|t| t.enemy == e.id));
         for t in &view.threats {
             if let Some(hit) = t.target_hit() {
                 assert!(hit.describe().starts_with(&format!("{}% to hit (base 75", hit.chance)));
@@ -215,21 +315,31 @@ mod tests {
     }
 
     #[test]
-    fn rubble_is_mined_rock() {
-        // Seed 8: Ada starts next to rock at (1, -1).
-        let mut game = Game::new(8);
-        let start_rocks = View::from_game(&game).rocks();
-        let rock = Hex::new(1, -1);
-        assert!(start_rocks.contains(&rock));
-        assert_eq!(View::from_game(&game).tile_sprite_id(rock, &start_rocks), "rock");
+    fn mined_rock_has_its_own_sprite() {
+        // A map with a rock next to Ada after her first step; the known rocks come from the view.
+        let (mut game, rock) = (1..=50)
+            .find_map(|seed| {
+                let mut game = Game::new(seed);
+                let rocks = View::from_game(&game).rocks();
+                let step = legal_actions(&game).into_iter().find_map(|a| match a {
+                    Action::Move { to } => to.neighbors().into_iter().find(|n| rocks.contains(n)).map(|r| (to, r)),
+                    _ => None,
+                })?;
+                game.act(&Action::Move { to: step.0 }).unwrap();
+                Some((game, step.1))
+            })
+            .expect("a seed with a rock next to one of Ada's moves");
+        let known_rocks = View::from_game(&game).rocks();
+        assert!(known_rocks.contains(&rock));
+        assert_eq!(View::from_game(&game).tile_sprite_id(rock, &known_rocks), "rock");
         game.act(&Action::Mine { at: rock }).unwrap();
         let view = View::from_game(&game);
         assert_eq!(view.terrain(rock), Some("scrub"));
-        assert_eq!(view.tile_sprite_id(rock, &start_rocks), "rubble");
-        // Other scrub stays scrub.
-        let scrub = view.tiles.iter().find(|t| t.terrain == "scrub" && !start_rocks.contains(&Hex::new(t.q, t.r)));
-        let scrub = scrub.expect("seed 8 has scrub");
-        assert_eq!(view.tile_sprite_id(Hex::new(scrub.q, scrub.r), &start_rocks), "scrub");
+        assert_eq!(view.tile_sprite_id(rock, &known_rocks), "rubble");
+        // Other scrub stays scrub; unseen hexes are plain (never drawn).
+        let scrub = view.tiles.iter().find(|t| t.terrain.as_deref() == Some("scrub") && !known_rocks.contains(&t.hex()));
+        let scrub = scrub.expect("some scrub in sight");
+        assert_eq!(view.tile_sprite_id(scrub.hex(), &known_rocks), "scrub");
     }
 
     #[test]

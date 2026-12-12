@@ -60,8 +60,9 @@ pub fn parse_actions(text: &str) -> Result<Vec<Action>, String> {
 pub struct Session {
     pub game: Game,
     pub seed: u64,
-    /// The rock hexes of the start map, to tell rubble (mined rock) from scrub.
-    pub start_rocks: BTreeSet<Hex>,
+    /// Every hex the squad has seen as rock, to draw a mined rock with its own sprite (the rules
+    /// treat it as scrub). Rocks under the fog are added when they come into sight.
+    pub known_rocks: BTreeSet<Hex>,
     /// A card that waits for a target click.
     pub pending: Option<Card>,
     /// The hex under the mouse, if it is on the map.
@@ -75,11 +76,11 @@ pub struct Session {
 impl Session {
     pub fn new(seed: u64) -> Session {
         let game = Game::new(seed);
-        let start_rocks = View::from_game(&game).rocks();
+        let known_rocks = View::from_game(&game).rocks();
         Session {
             game,
             seed,
-            start_rocks,
+            known_rocks,
             pending: None,
             hover: None,
             message: "Click a hex or press a key. R restarts.".to_string(),
@@ -92,9 +93,15 @@ impl Session {
         for (i, a) in actions.iter().enumerate() {
             let msg = self.game.act(a).map_err(|e| format!("action {} '{a}': {e}", i + 1))?;
             self.message = msg;
+            self.remember_rocks();
         }
         self.dirty = true;
         Ok(())
+    }
+
+    /// Adds the rocks in sight (or remembered) to `known_rocks`.
+    fn remember_rocks(&mut self) {
+        self.known_rocks.extend(View::from_game(&self.game).rocks());
     }
 
     fn act(&mut self, action: &Action) {
@@ -103,6 +110,7 @@ impl Session {
             Ok(text) => text,
             Err(e) => e,
         };
+        self.remember_rocks();
         self.dirty = true;
     }
 
@@ -230,6 +238,37 @@ mod tests {
         assert_eq!(s.message, "No card in hand slot 9.");
         s.key(Key::Cancel);
         assert_eq!((s.pending, s.message.as_str()), (None, "Cancelled."));
+    }
+
+    #[test]
+    fn key_x_extracts_and_rocks_are_remembered() {
+        let mut s = Session::new(1);
+        let start = s.known_rocks.clone();
+        // Ada starts on the landing zone: X extracts her, and Cog is next.
+        s.key(Key::Extract);
+        assert!(s.message.starts_with("Ada extracts at (0, 0)"), "{}", s.message);
+        assert_eq!(View::from_game(&s.game).extracted, [1]);
+        assert_eq!(s.game.active_label().as_deref(), Some("Cog [3]"));
+        // Cog walks out two hexes (1 AP left): rocks that come into sight are added; none is
+        // forgotten.
+        for _ in 0..2 {
+            let here = View::from_game(&s.game).active().unwrap().pos;
+            let to = legal_actions(&s.game).into_iter().find_map(|a| match a {
+                Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0)) => Some(to),
+                _ => None,
+            });
+            s.click(to.expect("a move away from (0, 0)"));
+        }
+        assert!(s.known_rocks.is_superset(&start));
+        // Three hexes from (0, 0) is off the landing zone: X does nothing.
+        let view = View::from_game(&s.game);
+        let cog = view.active().unwrap();
+        assert_eq!((cog.id, cog.pos.distance(Hex::new(0, 0))), (3, 3));
+        assert!(!view.is_landing(cog.pos));
+        let before = s.game.events().len();
+        s.key(Key::Extract);
+        assert!(s.message.starts_with("Extract works only on a landing-zone hex"), "{}", s.message);
+        assert_eq!(s.game.events().len(), before);
     }
 
     #[test]

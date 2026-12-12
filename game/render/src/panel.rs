@@ -37,16 +37,39 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
     out.push(line(format!("BRASSBLIGHT   seed {}   round {}", view.seed, view.round), Style::Title));
 
     if let Some(outcome) = &view.outcome {
-        let why = if outcome == "victory" { "All enemies are destroyed." } else { "All squad units are destroyed." };
-        let style = if outcome == "victory" { Style::Good } else { Style::Bad };
+        let extracted = view.extracted.len();
+        let (why, style) = match outcome.as_str() {
+            "victory" => (format!("{} kills and {extracted} squad unit(s) extracted.", view.kills), Style::Good),
+            "retreat" => (
+                format!("{extracted} squad unit(s) extracted after only {}/{} kills. Not a win.", view.kills, view.kills_required),
+                Style::Bad,
+            ),
+            _ => ("All squad units are destroyed.".to_string(), Style::Bad),
+        };
         out.push(line(format!("GAME OVER: {} - {why} Press R to restart.", outcome.to_uppercase()), style));
     }
 
+    let need = view.kills_required.saturating_sub(view.kills);
+    let goal = if need > 0 { format!("{need} more kills needed") } else { "kills done: extract at L to win".to_string() };
+    out.push(line(
+        format!(
+            "Enemies: {} remain ({goal}), {} out of sight   Extracted: {}",
+            view.enemies_remaining,
+            view.hidden_enemies,
+            view.extracted.len()
+        ),
+        Style::Accent,
+    ));
+
+    // Enemies out of sight are `?` (the order keeps its size).
     let order: Vec<String> = view
         .turn_order
         .iter()
-        .filter_map(|id| view.unit(*id))
-        .map(|u| if u.active { format!(">{}<", u.label()) } else { u.label() })
+        .map(|id| match id.and_then(|id| view.unit(id)) {
+            Some(u) if u.active => format!(">{}<", u.label()),
+            Some(u) => u.label(),
+            None => "?".to_string(),
+        })
         .collect();
     out.push(line(format!("Turn order: {}", order.join("  ")), Style::Normal));
 
@@ -80,18 +103,22 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
     }
     out.push(line(format!("Squad minerals: {}", view.minerals), Style::Dim));
 
-    if !view.threats.is_empty() {
-        out.push(line("THREATS (enemy attacks on their next turn)", Style::Heading));
+    if view.outcome.is_none() {
+        out.push(line("THREATS (enemies in sight, attacks on their next turn)", Style::Heading));
+        if view.threats.is_empty() {
+            out.push(line("No enemy in sight.", Style::Dim));
+        }
         for t in &view.threats {
             let Some(enemy) = view.unit(t.enemy) else { continue };
             let text = match (t.target.and_then(|id| view.unit(id)), t.target_hit()) {
+                _ if t.dormant => format!("{}: dormant, does nothing until the squad comes near", enemy.label()),
                 (Some(target), Some(hit)) => {
                     let step = t.move_to.map(|h| format!(" after a move to {h}")).unwrap_or_default();
                     format!("{} -> {}{step}: {}", enemy.label(), target.label(), hit.describe())
                 }
                 _ => format!("{}: no squad unit in reach, it walks closer", enemy.label()),
             };
-            out.push(line(text, Style::Bad));
+            out.push(line(text, if t.dormant { Style::Dim } else { Style::Bad }));
         }
     }
 
@@ -137,10 +164,16 @@ mod tests {
         assert!(t.iter().any(|l| l.starts_with("Hand: [1] ")), "{t:?}");
         assert!(t.contains(&"UNITS") && t.contains(&"LEGAL ACTIONS (click a hex or press a key)"));
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
-        // Every legal action is listed with its key or click; end_turn with key E.
+        // Fog: no enemy in sight at the start; the count and the turn order still show all six.
+        assert!(t.contains(&"No enemy in sight."), "{t:?}");
+        assert!(t.contains(&"Enemies: 6 remain (3 more kills needed), 6 out of sight   Extracted: 0"), "{t:?}");
+        let order = t.iter().find(|l| l.starts_with("Turn order: ")).unwrap();
+        assert_eq!(order.matches('?').count(), 6, "{order}");
+        // Every legal action is listed with its key or click; extract with key X, end_turn with key E.
         let n = s.game.legal_actions().len();
         let first = t.iter().position(|l| l.starts_with("LEGAL ACTIONS")).unwrap() + 1;
         assert!(t[first..first + n].iter().all(|l| l.starts_with("click ") || l.starts_with("key ")), "{t:?}");
+        assert!(t[first + n - 2].starts_with("key X") && t[first + n - 2].contains("extract (0 AP)"), "{t:?}");
         assert!(t[first + n - 1].starts_with("key E") && t[first + n - 1].contains("end_turn (0 AP)"), "{t:?}");
         // At most 10 events, then the message.
         let events = t.iter().position(|l| *l == "LAST 10 EVENTS").unwrap();
@@ -150,17 +183,20 @@ mod tests {
 
     #[test]
     fn panel_shows_the_outcome() {
+        // All three extract at once, without kills: a retreat.
         let mut s = Session::new(1);
-        for _ in 0..1000 {
-            if s.game.outcome().is_some() {
-                break;
-            }
-            s.key(Key::EndTurn);
+        for _ in 0..3 {
+            s.key(Key::Extract);
         }
+        assert!(s.game.outcome().is_some());
         let lines = panel_lines(&s);
         let over = lines.iter().find(|l| l.text.starts_with("GAME OVER: ")).expect("a game over line");
-        assert_eq!(over.text, "GAME OVER: DEFEAT - All squad units are destroyed. Press R to restart.");
+        assert_eq!(
+            over.text,
+            "GAME OVER: RETREAT - 3 squad unit(s) extracted after only 0/3 kills. Not a win. Press R to restart."
+        );
         assert_eq!(over.style, Style::Bad);
+        assert!(texts(&lines).contains(&"Enemies: 6 remain (3 more kills needed), 6 out of sight   Extracted: 3"));
         // No legal actions and no threats when the game is over.
         assert!(!texts(&lines).iter().any(|l| l.starts_with("LEGAL ACTIONS") || l.starts_with("THREATS")));
     }

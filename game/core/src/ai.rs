@@ -187,10 +187,13 @@ mod tests {
         // An open map, so a path surely exists.
         g.test_clear_map();
         let b = g.test_entity(5);
+        // Far away, so it is still dormant; it hunts once woken.
+        assert_eq!(g.test_dormant_ids(), [4, 5, 6, 7, 8, 9]);
+        g.test_wake(5);
         let before = nearest_squad_distance(&g, b);
         assert!(before >= 3, "Blightling b starts far away");
 
-        // Ada and Cog end their turns; then Blightling b (speed 4) acts automatically.
+        // Ada and Cog end their turns; Blightling b (speed 5) acts automatically after Ada.
         g.act(&Action::EndTurn).unwrap();
         g.act(&Action::EndTurn).unwrap();
         assert_eq!(g.test_name(g.active_unit()), "Brask");
@@ -199,8 +202,10 @@ mod tests {
         assert!(after < before, "distance {before} -> {after}");
         // 3 AP = 3 steps, unless it got next to a squad unit earlier.
         assert!(after == before - 3 || after == 1, "distance {before} -> {after}");
-        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Blightling b moves to")));
         assert_eq!(g.vitals(b).ap, 0);
+        // Still out of sight: its moves are not logged.
+        assert!(after > crate::vision::VISION_RANGE, "{after}");
+        assert!(!g.test_event_texts().iter().any(|t| t.starts_with("Blightling b ")), "{:?}", g.test_event_texts());
     }
 
     #[test]
@@ -221,7 +226,7 @@ mod tests {
         g.test_set_hp(2, 4);
         g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         assert_eq!(g.vitals(g.test_entity(2)).hp, 1);
         assert_eq!(g.vitals(g.test_entity(1)).hp, 6);
         let hit = g.hit_chance(g.test_entity(5), g.test_entity(2)).describe();
@@ -263,7 +268,7 @@ mod tests {
         assert_eq!(hit.chance, g.hit_chance(g.test_entity(5), g.test_entity(1)).chance);
         g.test_force_rolls(&[99]);
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
 
         let texts = g.test_event_texts();
         let expected = format!("Blightling b attacks Brask [2]: {}, roll 99, MISS. AP left: 1.", hit.describe());
@@ -292,7 +297,7 @@ mod tests {
         assert_eq!(hit.chance, g.hit_chance(g.test_entity(5), g.test_entity(1)).chance);
         g.test_force_rolls(&[99]);
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
 
         let texts = g.test_event_texts();
         let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks Brask [2]: ")).expect("b attacks Brask");
@@ -320,9 +325,8 @@ mod tests {
     }
 
     /// Game seed 1 on a plain map with Blightling b [5] at (1, -1): next to Ada (0, 0) and
-    /// Brask (1, 0), not next to Cog (0, 1). Ada is active; b acts right after Cog. Blightling a
-    /// (which acts first in round 1 and ends at (1, 1), next to Brask) is moved far away, so it
-    /// does not flank Brask for b.
+    /// Brask (1, 0), not next to Cog (0, 1). Ada is active; b acts right after Ada. Blightling a
+    /// is moved far away, so it does not flank Brask for b.
     fn b_next_to_ada_and_brask() -> Game {
         let mut g = Game::new(1);
         g.test_clear_map();
@@ -348,7 +352,7 @@ mod tests {
         assert!(threat_line_b(&g).contains(": will attack Ada [1]: 75% to hit (base 75), 3 damage;"));
         g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         let texts = g.test_event_texts();
         let expected = "Blightling b attacks Ada [1]: 75% to hit (base 75), roll 0, HIT for 3 damage. Ada HP 7/10. AP left: 1.";
         assert!(texts.contains(&expected), "{texts:?}");
@@ -378,7 +382,7 @@ mod tests {
         );
         g.test_force_rolls(&[0]);
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         let texts = g.test_event_texts();
         let expected =
             "Blightling b attacks Brask [2]: 75% to hit (base 75), roll 0, HIT for 3 damage. Brask HP 1/10. AP left: 1.";
@@ -405,8 +409,8 @@ mod tests {
         assert_eq!(attack_target(&g, b), Some(ada));
         assert_eq!(threat_target(&g, 5), 1);
         g.test_force_rolls(&[0]);
-        g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        // Ada ends her turn; then Blightling b acts. (c, awake next to Brask, acts after Cog.)
+        g.act(&Action::EndTurn).unwrap();
         let texts = g.test_event_texts();
         let attack = texts.iter().find(|t| t.starts_with("Blightling b attacks ")).expect("b attacks");
         assert_eq!(
@@ -447,8 +451,8 @@ mod tests {
 
     /// The setup of the step-then-attack tests: game seed 1 on a plain map, Blightling a [4] moved
     /// far away to (0, -5) (so it flanks no one), Blightling b [5] at `b_at`, Ada (0, 0),
-    /// Brask (1, 0), Cog (0, 1), Ada active, the next roll forced to 0. Turn order: Ada, Cog,
-    /// Blightling b, Brask, Blightling c (far away).
+    /// Brask (1, 0), Cog (0, 1), Ada active, the next roll forced to 0. Turn order: Ada,
+    /// Blightling b, Cog, Blightling c (far away, dormant), Brask.
     fn step_setup(b_at: Hex) -> Game {
         let mut g = Game::new(1);
         g.test_clear_map();
@@ -475,11 +479,11 @@ mod tests {
         serde_json::to_value(h).expect("hex json")
     }
 
-    /// Ada and Cog end their turns; then Blightling b acts. Returns b's events of that turn.
+    /// Ada and Cog end their turns; Blightling b acts between them. Returns b's events of that turn.
     fn run_b_turn(g: &mut Game) -> Vec<String> {
         let first = g.events().len();
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         assert_eq!(g.test_name(g.active_unit()), "Brask");
         g.events()[first..].iter().map(|e| e.text.clone()).filter(|t| t.starts_with("Blightling b ")).collect()
     }
@@ -680,14 +684,16 @@ mod tests {
         assert_eq!(g.vitals(ada).hp, 10);
     }
 
-    /// Game seed 1 on a plain map with only Blightling b [5] left of the enemies, placed at `at`.
-    /// Turn order: Ada, Cog, Blightling b, Brask.
+    /// Game seed 1 on a plain map with Blightling b [5] placed at `at` and hunting; a and c are
+    /// dead, d, e and f stay far away and dormant. Turn order: Ada, Blightling b, Cog, Brask (then
+    /// d, e and f, which pass).
     fn only_blightling_b_at(at: Hex) -> Game {
         let mut g = Game::new(1);
         g.test_damage(4, 99);
         g.test_damage(6, 99);
         g.test_clear_map();
         g.test_place(5, at);
+        g.test_wake(5);
         g
     }
 
@@ -701,7 +707,7 @@ mod tests {
         }
         let first = g.events().len();
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
         let i = texts
             .iter()
@@ -729,21 +735,21 @@ mod tests {
         }
         let first = g.events().len();
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
+        // The ring hides b from the squad: its moves are not logged (fog of war), so the two steps
+        // show in its position only.
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
-        let b_texts: Vec<&str> = texts.iter().copied().filter(|t| t.starts_with("Blightling b ")).collect();
-        assert_eq!(b_texts.len(), 3, "{texts:?}");
-        assert!(b_texts[0].starts_with("Blightling b moves to ") && b_texts[0].ends_with("AP left: 2."));
-        assert!(b_texts[1].starts_with("Blightling b moves to ") && b_texts[1].ends_with("AP left: 1."));
-        assert_eq!(b_texts[2], "Blightling b ends the turn (1 AP unused, lost).");
+        assert!(!texts.iter().any(|t| t.starts_with("Blightling b ")), "{texts:?}");
         let b = g.test_entity(5);
         assert_eq!(g.pos(b).distance(start), 2);
+        assert!(!g.map().is_high(g.pos(b)));
+        assert_ne!(g.sight(g.pos(b)), crate::vision::Sight::Visible);
 
         // Its next turn starts with 3 AP: now it climbs.
         g.act(&Action::EndTurn).unwrap(); // Brask; round 2 starts with Ada.
         assert_eq!(g.round(), 2);
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         let climb = g
             .events()
             .iter()
@@ -782,7 +788,7 @@ mod tests {
         g.test_force_rolls(&[0]);
         let first = g.events().len();
         g.act(&Action::EndTurn).unwrap(); // Ada
-        g.act(&Action::EndTurn).unwrap(); // Cog; then Blightling b acts.
+        g.act(&Action::EndTurn).unwrap(); // Cog (Blightling b acted right after Ada).
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
         let b_texts: Vec<&str> = texts.iter().copied().filter(|t| t.starts_with("Blightling b ")).collect();
         // It steps next to Ada first, then attacks from there; no attack from distance 2.

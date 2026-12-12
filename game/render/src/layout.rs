@@ -31,12 +31,19 @@ pub struct Layout {
     pub origin: (i32, i32),
 }
 
+/// The largest integer scale (at least 1) at which a map of `radius` fits into `width` x `height`
+/// screen pixels.
+pub fn fit_scale(radius: i32, width: i32, height: i32) -> i32 {
+    let (mw, mh) = map_pixel_size(radius);
+    (width / mw).min(height / mh).max(1)
+}
+
 impl Layout {
     /// The largest integer scale (at least 1) at which a map of `radius` fits into the area at
-    /// `(x, y)` of size `width` x `height`, centred in it.
+    /// `(x, y)` of size `width` x `height` (`fit_scale`), centred in it.
     pub fn fit(radius: i32, x: i32, y: i32, width: i32, height: i32) -> Layout {
         let (mw, mh) = map_pixel_size(radius);
-        let scale = (width / mw).min(height / mh).max(1);
+        let scale = fit_scale(radius, width, height);
         // The top-left hex sprite of the map is at map pixel (-COL_STEP * radius, -ROW_STEP * radius).
         let left = x + (width - mw * scale) / 2;
         let top = y + (height - mh * scale) / 2;
@@ -95,6 +102,7 @@ pub fn screen_to_world(x: f32, y: f32, width: f32, height: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brassblight_core::Game;
     use brassblight_sprites::sprites::in_hex_mask;
 
     fn all_hexes(radius: i32) -> Vec<Hex> {
@@ -127,9 +135,11 @@ mod tests {
 
     #[test]
     fn hex_to_pixel_and_back() {
+        // The whole game map (radius 12, 469 hexes).
+        assert_eq!(all_hexes(Game::MAP_RADIUS).len(), 469);
         for scale in [1, 2, 3, 5] {
             let l = Layout { scale, origin: (317, 45) };
-            for h in all_hexes(6) {
+            for h in all_hexes(Game::MAP_RADIUS) {
                 let (cx, cy) = l.hex_center(h);
                 assert_eq!(l.pixel_to_hex(cx as f32, cy as f32), h, "scale {scale}, centre of {h}");
                 // Every pixel of the hex mask maps back to the hex: picking matches the drawing.
@@ -185,6 +195,25 @@ mod tests {
         assert_eq!(top, 16 + 144 + 6 * 12 * 3);
         // Too small an area still gives scale 1.
         assert_eq!(Layout::fit(6, 0, 0, 10, 10).scale, 1);
+    }
+
+    #[test]
+    fn fit_scale_for_the_game_map() {
+        // Radius 12: 400 x 304 map pixels.
+        assert_eq!(map_pixel_size(Game::MAP_RADIUS), (400, 304));
+        // The map area of the 1600 x 900 screen: scale 2 (800 x 608 screen pixels).
+        let (_, _, w, h) = crate::map_area();
+        assert_eq!(fit_scale(Game::MAP_RADIUS, w, h), 2);
+        let (mw, mh) = map_pixel_size(Game::MAP_RADIUS);
+        assert!(mw * 2 <= w && mh * 2 <= h);
+        // Scale 3 would not fit.
+        assert!(mw * 3 > w || mh * 3 > h);
+        // Exactly at the limit, and one pixel short of it.
+        assert_eq!(fit_scale(12, 800, 608), 2);
+        assert_eq!(fit_scale(12, 799, 608), 1);
+        assert_eq!(fit_scale(12, 800, 607), 1);
+        assert_eq!(fit_scale(12, 10, 10), 1);
+        assert_eq!(fit_scale(6, 632, 768), 3);
     }
 
     #[test]

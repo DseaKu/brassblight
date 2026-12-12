@@ -27,21 +27,31 @@ Options:
 
 ## Screen
 
+- **Screen:** 1600x900 pixels, so that the radius-12 map fits left of the panel at scale 2.
 - **Map (left):** pointy-top hexes in the same axial coordinates `(q, r)` as the text mode. Each
-  sprite is 16x16 pixels, scaled by a whole number (3 at the default size) with nearest-neighbour
-  sampling. Terrain: plain, scrub (cover), rock (blocked), ridge (high ground), and rubble (a mined
-  rock; it counts as scrub).
-- **Units:** Ada, Brask and Cog (squad), Blightlings a, b and c (enemies). The small label in the
-  top-left corner is the text-mode glyph (`1`-`3`, `a`-`c`). The bar above a unit is its HP (green
-  for the squad, red for enemies).
+  sprite is 16x16 pixels, scaled by a whole number (2 at the default size, the largest scale at
+  which the whole map fits) with nearest-neighbour sampling. Terrain: plain, scrub (cover), rock
+  (blocked), ridge (high ground); a mined rock has its own sprite but counts as scrub.
+- **Fog of war:** only what the squad sees is drawn at full brightness. Hexes seen before but not in
+  sight now are dimmed (a dark half-transparent overlay) and show only their terrain; hexes never
+  seen are not drawn at all. Enemies out of sight are not drawn.
+- **Landing zone:** a white ring on each landing-zone hex (always shown, even under the fog). Squad
+  units extract there with `X`.
+- **Units:** Ada, Brask and Cog (squad), Blightlings a to f (enemies, only when in sight). The small
+  label in the top-left corner is the text-mode glyph (`1`-`3`, `a`-`f`). The bar above a unit is
+  its HP (green for the squad, red for enemies).
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
-  mine; green = a legal flank; red = an enemy you can attack (or a target of the card you picked).
-- **Threats:** a red line from each enemy (or from the hex it will step to first, shown with a
-  purple ring) to the squad unit it will attack on its next turn, with the hit chance.
-- **Panel (right):** round, turn order (the active unit between `>` and `<`), the active unit with
-  AP and hand, all units, threats, the legal actions with the click or key that does each one, the
-  last 10 events, and the result of your last input. When the game is over, the panel shows
-  VICTORY or DEFEAT.
+  mine; green = a legal flank; red = an enemy you can attack (or a target of the card you picked);
+  white = the landing zone.
+- **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
+  with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
+  Dormant enemies have no line.
+- **Panel (right):** round, the enemy count (remaining, kills still needed, out of sight) and the
+  number of extracted units, turn order (the active unit between `>` and `<`, enemies out of sight
+  as `?`), the active unit with AP, hand and pile sizes, the units in sight, threats, the legal
+  actions with the click or key that does each one, the last 10 events, and the result of your
+  last input. When the game is over, the panel shows VICTORY, RETREAT (extracted with fewer than 3
+  kills; not a win) or DEFEAT.
 
 ## Controls
 
@@ -50,10 +60,12 @@ Options:
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex. |
 | `1` - `9` | Play the card in that hand slot. A card that needs a target (Jab) waits for a click on a highlighted enemy. |
 | `Esc` | Drop a card that waits for a target. |
+| `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. |
 | `E` | End the turn. |
 | `R` | Restart with the same seed. |
 
-Enemy turns run automatically after your turn ends, exactly as in the text mode.
+Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy at
+least 3 Blightlings, then extract the squad at the landing zone.
 
 ## Screenshot mode
 
@@ -63,8 +75,9 @@ cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --scre
 ```
 
 This mode is for the asset reviewer agents. It needs no user input and no display: it does not
-open a window (it works without `DISPLAY` or `WAYLAND_DISPLAY`, for example over SSH), renders one
-frame into an offscreen 1280x800 image, saves it as a PNG and exits with code 0. It still needs a
+open a window (it works without `DISPLAY` or `WAYLAND_DISPLAY`, for example over SSH), renders
+into an offscreen 1600x900 image, waits at least 120 frames and 1.5 seconds (so that the sprite
+shaders are compiled; with a shorter wait only the text shows), saves one PNG and exits with code 0. It still needs a
 GPU driver that `wgpu` can use (Vulkan, for example); without one, Bevy stops with an error and
 the exit code is not 0.
 

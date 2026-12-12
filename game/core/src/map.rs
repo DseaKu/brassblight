@@ -25,6 +25,23 @@ impl Terrain {
         matches!(self, Terrain::Ridge)
     }
 
+    /// Terrain that blocks line of sight when it lies strictly between a viewer and a hex: rock
+    /// and ridge (see `vision`).
+    pub fn blocks_sight(self) -> bool {
+        matches!(self, Terrain::Rock | Terrain::Ridge)
+    }
+
+    /// The glyph of a remembered hex (seen before, not in sight now) in the text map:
+    /// `,` plain, `;` scrub, `%` rock, `~` ridge.
+    pub fn remembered_glyph(self) -> char {
+        match self {
+            Terrain::Plain => ',',
+            Terrain::Scrub => ';',
+            Terrain::Rock => '%',
+            Terrain::Ridge => '~',
+        }
+    }
+
     pub fn glyph(self) -> char {
         match self {
             Terrain::Plain => '.',
@@ -99,6 +116,23 @@ impl HexMap {
         self.tiles.iter().map(|(h, t)| (*h, *t))
     }
 
+    /// Number of hexes of a hexagon-shaped map of `radius`: `3R(R + 1) + 1`.
+    pub fn hex_count(radius: i32) -> usize {
+        (3 * radius * (radius + 1) + 1) as usize
+    }
+
+    /// The connectivity pass after generation: every passable hex that cannot be reached from
+    /// `start` over passable hexes becomes rock, so the passable area is one connected region.
+    /// Uses no randomness. `start` must be passable. Returns the number of hexes turned to rock.
+    pub fn keep_reachable(&mut self, start: Hex) -> usize {
+        let reached = self.bfs(start, |h| self.is_passable(h));
+        let islands: Vec<Hex> = self.iter().filter(|(h, t)| t.passable() && !reached.contains_key(h)).map(|(h, _)| h).collect();
+        for h in &islands {
+            self.set(*h, Terrain::Rock);
+        }
+        islands.len()
+    }
+
     /// Breadth-first search from `start`. It steps only onto map hexes for which `open` is true;
     /// `start` itself is always included. For each reached hex it returns the number of steps and
     /// the hex it was first reached from (`start` maps to `(0, start)`). Neighbors are visited in
@@ -140,6 +174,44 @@ mod tests {
         assert!(reached.keys().all(|h| map.get(*h).is_some()));
         // Shortest way around: (0, 0) -> (0, 1) -> (1, 1) -> (2, 0).
         assert_eq!(reached[&Hex::new(2, 0)], (3, Hex::new(1, 1)));
+    }
+
+    #[test]
+    fn keep_reachable_turns_islands_to_rock() {
+        let mut map = HexMap::generate(3, &mut Rng::new(1));
+        for (h, _) in map.clone().iter() {
+            map.set(h, Terrain::Plain);
+        }
+        // A ring of rock at distance 2 cuts off the outer ring (distance 3).
+        for (h, _) in map.clone().iter() {
+            if h.distance(Hex::new(0, 0)) == 2 {
+                map.set(h, Terrain::Rock);
+            }
+        }
+        map.set(Hex::new(-3, 1), Terrain::Ridge);
+        let outer = map.iter().filter(|(h, _)| h.distance(Hex::new(0, 0)) == 3).count();
+        assert_eq!(map.keep_reachable(Hex::new(0, 0)), outer);
+        // Everything outside the ring is rock now (the ridge too); the inside is untouched.
+        for (h, t) in map.iter() {
+            let expected = if h.distance(Hex::new(0, 0)) >= 2 { Terrain::Rock } else { Terrain::Plain };
+            assert_eq!(t, expected, "{h}");
+        }
+        // A second pass changes nothing.
+        assert_eq!(map.keep_reachable(Hex::new(0, 0)), 0);
+        assert_eq!(HexMap::hex_count(3), map.iter().count());
+        assert_eq!(HexMap::hex_count(12), 469);
+    }
+
+    #[test]
+    fn sight_blockers_and_fog_glyphs() {
+        assert!(Terrain::Rock.blocks_sight() && Terrain::Ridge.blocks_sight());
+        assert!(!Terrain::Plain.blocks_sight() && !Terrain::Scrub.blocks_sight());
+        let all = [Terrain::Plain, Terrain::Scrub, Terrain::Rock, Terrain::Ridge];
+        // Remembered glyphs differ from each other and from every full glyph.
+        for a in all {
+            assert!(all.iter().all(|b| b.glyph() != a.remembered_glyph()), "{a:?}");
+            assert_eq!(all.iter().filter(|b| b.remembered_glyph() == a.remembered_glyph()).count(), 1);
+        }
     }
 
     #[test]

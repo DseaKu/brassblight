@@ -29,15 +29,16 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units against 3 enemies. Destroy all enemies to win; you lose when all squad units are destroyed. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows which squad unit each enemy will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only (, ; ~ %), unseen hexes are blank. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; unplayed cards are discarded at the end of its turn, so play them or lose them; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
 fn legal_actions_text(game: &Game) -> Option<String> {
     let label = game.active_label()?;
     let (ap, max_ap) = game.active_ap()?;
+    let piles = game.active_piles().map(|(d, x)| format!(" | cards: draw {d}, discard {x}")).unwrap_or_default();
     let mut text =
-        format!("LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool):\n");
+        format!("LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool){piles}\n");
     for a in &game.legal_actions() {
         text += &format!("  {:<14} AP {}  {}\n", a.action, a.ap_cost, a.description);
     }
@@ -187,20 +188,20 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the full visible game state: round, outcome, rules, hit chance rules, card rules, turn order, all squad units and enemies (HP, AP, the terrain each one stands on), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text, plus the same state as JSON. The state has a THREATS section that shows which squad unit each enemy will attack next, the 1-hex move it makes first (if any), and at what hit chance.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, kills still needed, enemies in sight, extracted units), rules, hit chance, card, vision and dormant rules, turn order (enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end),attacks on enemies within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), end_turn.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract' or 'end_turn'. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state, then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex),'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy) or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text: 'move <q> <r>' (absolute target hex), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy), 'extract' (on a landing-zone hex) or 'end_turn'." } },
                 "required": ["action"]
             }
         },
@@ -280,6 +281,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brassblight_core::Hex;
 
     fn session(seed: u64) -> Session {
         Session {
@@ -303,10 +305,13 @@ mod tests {
         let (text, is_error) = s.call("observe", &json!({}));
         assert!(!is_error);
         assert!(text.starts_with("RECENT EVENTS (last 15; use the log tool for more)\n"), "{text}");
-        assert!(text.contains("[round 0] The squad lands on the planet."), "{text}");
-        assert!(text.contains("[round 1] Round 1: Blightling a's turn (3 AP)."), "{text}");
+        assert!(text.contains("[round 0] The squad lands on the planet"), "{text}");
+        assert!(text.contains("Destroy at least 3 Blightlings and extract at the landing zone.\n"), "{text}");
+        // Blightling a (speed 6) had its turn before Ada, but it is dormant and out of sight.
+        assert!(!text.contains("Blightling a's turn"), "{text}");
+        assert!(text.contains("[round 1] Round 1: Ada's turn (3 AP)."), "{text}");
         // The events come before the state, and the state is still complete.
-        let events_at = text.find("Blightling a's turn").unwrap();
+        let events_at = text.find("Round 1: Ada's turn").unwrap();
         assert!(events_at < text.find("ROUND 1 | active unit: Ada").unwrap());
         assert!(text.contains("RULES: "));
         assert!(text.contains("\nJSON STATE\n"));
@@ -335,15 +340,19 @@ mod tests {
             let (_, is_error) = act(&mut s, &mv.action);
             assert!(!is_error);
         }
+        // Blightling c is out of sight: the same reason as an unknown id, nothing about where it is.
         let (text, is_error) = act(&mut s, "attack 6");
         assert!(is_error);
-        assert!(text.starts_with("ERROR: 'attack 6' is not a legal action now: "), "{text}");
-        assert!(text.contains("Ada has 1 AP, an attack needs 2"), "{text}");
-        // Every failed check is listed: Blightling c is out of Ada's range (4) too.
-        assert!(text.contains("an attack needs 2; Blightling c [6] is out of range (distance "), "{text}");
-        assert!(text.contains(", Ada's range 4)"), "{text}");
         let first_line = text.lines().next().unwrap();
-        assert!(first_line.ends_with("Call the actions tool for the list."), "{text}");
+        assert_eq!(
+            first_line,
+            "ERROR: 'attack 6' is not a legal action now: no living unit in sight has id 6. Call the actions tool \
+             for the list."
+        );
+        // A squad unit as target: that reason alone.
+        let (text, is_error) = act(&mut s, "attack 2");
+        assert!(is_error);
+        assert!(text.starts_with("ERROR: 'attack 2' is not a legal action now: Brask [2] is on your side."), "{text}");
     }
 
     /// The `LEGAL ACTIONS` part of a tool output, from its header to the end.
@@ -475,26 +484,54 @@ mod tests {
         assert!(text.contains("\"minerals\":0"), "{text}");
         assert!(text.contains("mine = 1 AP"), "{text}");
 
-        // Seed 8: Ada starts next to rock at (1, -1). The mine is listed and can be done.
+        // The landing zone is plain, so Ada first steps next to a rock: the first seed where one
+        // of her moves ends next to a visible rock.
+        let (mut s, step, rock) = (1..=50)
+            .find_map(|seed| {
+                let s = session(seed);
+                let snap = s.game.snapshot();
+                let rocks: Vec<Hex> = snap["tiles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| t["terrain"] == "rock")
+                    .map(|t| Hex::new(t["q"].as_i64().unwrap() as i32, t["r"].as_i64().unwrap() as i32))
+                    .collect();
+                let found = s
+                    .game
+                    .legal_actions()
+                    .iter()
+                    .filter_map(|a| match Action::parse(&a.action) {
+                        Ok(Action::Move { to }) => Some(to),
+                        _ => None,
+                    })
+                    .find_map(|to| to.neighbors().into_iter().find(|n| rocks.contains(n)).map(|r| (to, r)));
+                found.map(|(to, r)| (s, to, r))
+            })
+            .expect("a seed with a rock next to one of Ada's moves");
+        let (text, is_error) = act(&mut s, &format!("move {} {}", step.q, step.r));
+        assert!(!is_error, "{text}");
+        let mine = format!("mine {} {}", rock.q, rock.r);
         let (list, _) = s.call("actions", &json!({}));
-        assert!(list.contains("\n  mine 1 -1 "), "{list}");
-        let (text, is_error) = act(&mut s, "mine 1 -1");
+        assert!(list.contains(&format!("\n  {mine} ")), "{list}");
+        let (text, is_error) = act(&mut s, &mine);
         assert!(!is_error, "{text}");
         assert!(
-            text.starts_with(
-                "RESULT: Ada mines the rock at (1, -1): it breaks into rubble (scrub: passable, cover -25). \
-                 Squad minerals: 1. AP left: 2."
-            ),
+            text.starts_with(&format!(
+                "RESULT: Ada mines the rock at {rock}: it breaks into scrub (passable, cover -25). Squad minerals: 1. \
+                 AP left: 1."
+            )),
             "{text}"
         );
+        assert!(!text.contains("rubble"), "{text}");
         assert!(text.contains("SQUAD MINERALS: 1 ("), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 1/3 "), "{text}");
 
         // A mine without coordinates gives an example and the legal actions.
         let (text, is_error) = act(&mut s, "mine");
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'mine' needs two coordinates. Use 'mine <q> <r>'"), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 1/3 "), "{text}");
     }
 
     #[test]
@@ -572,22 +609,136 @@ mod tests {
 
     #[test]
     fn no_legal_actions_after_game_over() {
+        // The whole squad extracts at once, without kills: a retreat.
         let mut s = session(1);
         let mut last = String::new();
-        for _ in 0..1000 {
-            if s.game.outcome().is_some() {
-                break;
-            }
-            last = act(&mut s, "end_turn").0;
+        for _ in 0..3 {
+            last = act(&mut s, "extract").0;
         }
-        assert!(s.game.outcome().is_some(), "the game must end");
-        assert!(last.contains("DEFEAT"), "{last}");
+        assert_eq!(s.game.outcome(), Some(brassblight_core::Outcome::Retreat));
+        assert!(last.contains("GAME OVER: RETREAT"), "{last}");
         assert!(!last.contains("LEGAL ACTIONS"), "{last}");
         let (text, is_error) = act(&mut s, "end_turn");
         assert!(is_error);
-        assert_eq!(text, "ERROR: The game is over: defeat.");
+        assert_eq!(text, "ERROR: The game is over: retreat.");
         let (text, _) = s.call("actions", &json!({}));
-        assert_eq!(text, "No legal actions: the game is over (defeat).");
+        assert_eq!(text, "No legal actions: the game is over (retreat).");
+    }
+
+    #[test]
+    fn observe_shows_fog_landing_zone_and_enemy_count() {
+        let mut s = session(1);
+        let (text, is_error) = s.call("observe", &json!({}));
+        assert!(!is_error);
+        assert!(text.contains("\nENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none\n"), "{text}");
+        assert!(text.contains("ROUND 1 | active unit: Ada [1] | AP 3/3 | draw 4, discard 0\n"), "{text}");
+        assert!(text.contains("\nFog: remembered hexes"), "{text}");
+        assert!(text.contains("L landing zone"), "{text}");
+        assert!(text.contains("\nVISION: "), "{text}");
+        assert!(text.contains("\nDORMANT: "), "{text}");
+        assert!(text.contains("unknown enemy"), "{text}");
+        // The text map: radius 12 (25 rows), the landing zone around the squad.
+        let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("  r=")).collect();
+        assert_eq!(rows.len(), 25);
+        assert!(rows.iter().all(|r| r.len() <= 80), "{rows:?}");
+        let r0 = rows.iter().find(|r| r.starts_with("  r=  0 |")).unwrap();
+        assert!(r0.contains("L 1 2 L"), "{r0}");
+        // JSON: fog per tile, the landing zone, the enemy count; no enemy in the unit list.
+        let json: Value = serde_json::from_str(text.split("\nJSON STATE\n").nth(1).unwrap()).unwrap();
+        let tiles = json["tiles"].as_array().unwrap();
+        assert_eq!(tiles.len(), 469);
+        assert!(tiles.iter().any(|t| t["visibility"] == "unseen" && t.get("terrain").is_none()));
+        assert!(tiles.iter().any(|t| t["visibility"] == "visible" && t["terrain"].is_string()));
+        assert_eq!(tiles.iter().filter(|t| t["landing"] == true).count(), 12);
+        assert_eq!(json["enemies_remaining"], 6);
+        assert_eq!(json["kills_required"], 3);
+        assert_eq!(json["units"].as_array().unwrap().len(), 3);
+        // The actions header shows the piles of the active unit, and extract is listed.
+        let (list, _) = s.call("actions", &json!({}));
+        assert!(
+            list.starts_with(
+                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool) | cards: draw 4, discard 0\n"
+            ),
+            "{list}"
+        );
+        assert!(list.contains("\n  extract "), "{list}");
+    }
+
+    /// The target hex of a `move` action text.
+    fn move_target(action: &str) -> Option<Hex> {
+        match Action::parse(action) {
+            Ok(Action::Move { to }) => Some(to),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn scripted_session_walks_out_returns_and_extracts() {
+        let mut s = session(1);
+        let origin = Hex::new(0, 0);
+        let listed = |s: &Session, action: &str| s.game.legal_actions().iter().any(|a| a.action == action);
+        // Round 1: Ada walks away from the landing zone (the move that ends farthest from (0, 0));
+        // her third move ends her turn. Cog and Brask wait.
+        for _ in 0..3 {
+            let to = s
+                .game
+                .legal_actions()
+                .iter()
+                .filter_map(|a| move_target(&a.action))
+                .min_by_key(|to| std::cmp::Reverse(to.distance(origin)))
+                .expect("a move");
+            let (text, is_error) = act(&mut s, &format!("move {} {}", to.q, to.r));
+            assert!(!is_error, "{text}");
+        }
+        let mut ada_round = 0;
+        for _ in 0..2 {
+            let (text, is_error) = act(&mut s, "end_turn");
+            assert!(!is_error, "{text}");
+        }
+        assert_eq!(s.game.active_label().as_deref(), Some("Ada [1]"));
+        assert_eq!(s.game.round(), 2);
+        // Off the landing zone: no extract, and a rejection with the reason.
+        assert!(!listed(&s, "extract"));
+        let (text, is_error) = act(&mut s, "extract");
+        assert!(is_error);
+        assert!(text.contains("is not on the landing zone"), "{text}");
+        // Back toward (0, 0) until extract is listed.
+        for _ in 0..20 {
+            if listed(&s, "extract") && s.game.active_label().as_deref() == Some("Ada [1]") {
+                break;
+            }
+            let action = if s.game.active_label().as_deref() == Some("Ada [1]") {
+                let to = s
+                    .game
+                    .legal_actions()
+                    .iter()
+                    .filter_map(|a| move_target(&a.action))
+                    .min_by_key(|to| to.distance(origin))
+                    .expect("a move");
+                format!("move {} {}", to.q, to.r)
+            } else {
+                "end_turn".to_string()
+            };
+            let (text, is_error) = act(&mut s, &action);
+            assert!(!is_error, "{text}");
+            ada_round = s.game.round();
+        }
+        assert!(listed(&s, "extract"), "Ada is back on the landing zone");
+        let (text, is_error) = act(&mut s, "extract");
+        assert!(!is_error, "{text}");
+        assert!(text.starts_with("RESULT: Ada extracts at "), "{text}");
+        assert!(text.contains("| extracted: Ada\n"), "{text}");
+        assert!(!text.contains("  [1] Ada"), "{text}");
+        // Cog and Brask never left the landing zone: they extract too. No kills: a retreat.
+        let (text, _) = act(&mut s, "extract");
+        assert!(text.starts_with("RESULT: Cog extracts at "), "{text}");
+        let (text, _) = act(&mut s, "extract");
+        assert!(text.starts_with("RESULT: Brask extracts at "), "{text}");
+        assert!(text.contains("GAME OVER: RETREAT"), "{text}");
+        assert!(ada_round >= 2);
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(text.contains("\"outcome\":\"retreat\""), "{text}");
+        assert!(text.contains("\"extracted\":[1,3,2]"), "{text}");
     }
 
     #[test]
