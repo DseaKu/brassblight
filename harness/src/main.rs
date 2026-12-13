@@ -108,10 +108,8 @@ fn main() {
 fn stop_run(root: &Path, cfg: &Config, reason: &str) {
     ledger::run_stop(reason);
     let dirty = git(root, &["status", "--porcelain"]).map(|s| !s.trim().is_empty()).unwrap_or(false);
-    if dirty {
-        if let Err(e) = commit(root, cfg, 0, &format!("status: run stopped: {reason}"), false) {
-            eprintln!("could not commit the final status: {e}");
-        }
+    if dirty && let Err(e) = commit(root, cfg, 0, &format!("status: run stopped: {reason}"), false) {
+        eprintln!("could not commit the final status: {e}");
     }
 }
 
