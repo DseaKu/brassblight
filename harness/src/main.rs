@@ -56,6 +56,7 @@ fn main() {
             ledger::init_view(&root, cfg.budget.stop_on_limit(), limits);
             match agent::probe_usage(&root) {
                 Ok(r) => {
+                    ledger::set_phase("STOPPED", "the harness is not running");
                     println!("session (5 h): {:.0}%  resets {}", r.session_util * 100.0, ledger::fmt_time(r.session_reset));
                     println!("week (7 d):    {:.0}%  resets {}", r.week_util * 100.0, ledger::fmt_time(r.week_reset));
                     match ledger::over_threshold() {
@@ -75,7 +76,11 @@ fn main() {
             std::process::exit(2);
         }
     }
-    match git(&root, &["status", "--porcelain"]) {
+    // STATUS.md and the ledger may change between runs (status/usage commands); they are committed with the run.
+    let dirty = git(&root, &["status", "--porcelain"]).map(|s| {
+        s.lines().filter(|l| !l.ends_with("STATUS.md") && !l.ends_with("runs/ledger.jsonl")).collect::<Vec<_>>().join("\n")
+    });
+    match dirty {
         Ok(s) if s.trim().is_empty() => {}
         Ok(s) => {
             eprintln!("The working tree is not clean. Commit or stash these changes first:\n{s}");

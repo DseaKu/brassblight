@@ -239,7 +239,29 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 
 fn cost_since(entries: &[Value], since: u64) -> f64 {
-    entries.iter().filter(|e| s(e, "type") == "agent" && u(e, "ts") >= since).map(|e| f(e, "cost_usd")).sum()
+    let sum: f64 = entries.iter().filter(|e| s(e, "type") == "agent" && u(e, "ts") >= since).map(|e| f(e, "cost_usd")).sum();
+    sum.max(0.0)
+}
+
+/// Records a full usage measurement, so `status` can show it later.
+pub fn record_usage(r: &RateInfo) {
+    record(json!({
+        "type": "usage",
+        "session_util": r.session_util,
+        "session_reset": r.session_reset,
+        "week_util": r.week_util,
+        "week_reset": r.week_reset,
+    }));
+}
+
+fn last_usage(entries: &[Value]) -> Option<RateInfo> {
+    entries.iter().rev().find(|e| s(e, "type") == "usage").map(|e| RateInfo {
+        session_util: f(e, "session_util"),
+        session_reset: u(e, "session_reset"),
+        week_util: f(e, "week_util"),
+        week_reset: u(e, "week_reset"),
+        at: u(e, "ts"),
+    })
 }
 
 fn today_start() -> u64 {
@@ -417,7 +439,7 @@ fn render_status(entries: &[Value]) -> String {
         );
     }
     out += &format!("**Today:** usage ${day_cost:.2}{}.  \n", lim(b.usd_per_day, "$"));
-    match rate() {
+    match rate().or_else(|| last_usage(entries)) {
         Some(r) => {
             let th = |v: Option<f64>| v.map(|m| format!(", threshold {m:.0}%")).unwrap_or_default();
             out += &format!(
@@ -431,7 +453,7 @@ fn render_status(entries: &[Value]) -> String {
                 fmt_clock(r.at),
             );
         }
-        None => out += "**Subscription:** not measured yet in this run.\n\n",
+        None => out += "**Subscription:** not measured yet.\n\n",
     }
 
     out += "## Last cycles\n\n";
