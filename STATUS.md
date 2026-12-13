@@ -2,11 +2,11 @@
 
 _Updated 2026-12-13 18:50 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0019, commit (since 18:50, 0 min)
+🔴 **STOPPED** at 2026-12-13 18:50: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 4: dormant enemies keep hands, shorter contact distance, batched `act`, compact `act` output
 
-**This run:** started 2026-12-13 18:36, 1 cycles finished, usage $5.78 of $40, time 14 min of 8 h.  
+**This run:** started 2026-12-13 18:36, 1 cycles finished, usage $5.78 of $40, time 15 min of 8 h.  
 **Today:** usage $5.78.  
 **Subscription:** session 33% (resets 2026-12-13 23:30, threshold 70%), week 70% (resets 2026-12-15 04:00, threshold 90%). Measured 18:50.
 
