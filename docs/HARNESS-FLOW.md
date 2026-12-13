@@ -1,6 +1,7 @@
 # How the Brassblight harness works
 
 This page shows the harness as diagrams. The details are in `docs/HARNESS.md`.
+The big picture of the development (loops, roles, history, costs) is in `docs/DEVELOPMENT.md`.
 
 ## 1. One run
 
