@@ -1,0 +1,123 @@
+{"type": "cycle_start", "ts": 1796892135, "cycle": 1, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.01301815, "seconds": 40, "turns": 37, "backfill": true, "ts": 1796892242, "cycle": 1}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.00763879, "seconds": 27, "turns": 25, "backfill": true, "ts": 1796892242, "cycle": 1}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.00978474, "seconds": 27, "turns": 31, "backfill": true, "ts": 1796892242, "cycle": 1}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.4252422, "seconds": 67, "turns": 12, "backfill": true, "ts": 1796892242, "cycle": 1}
+{"type": "cycle", "ts": 1796892242, "cycle": 1, "start": 1796892135, "end": 1796892242, "result": "ok", "title": "Add 3 enemies, a basic attack, simple enemy AI, and a win/loss outcome", "backfill": true}
+{"type": "cycle_start", "ts": 1796893357, "cycle": 2, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.021278479999999995, "seconds": 50, "turns": 52, "backfill": true, "ts": 1796893486, "cycle": 2}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.014743809999999998, "seconds": 36, "turns": 36, "backfill": true, "ts": 1796893486, "cycle": 2}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.01989163, "seconds": 50, "turns": 39, "backfill": true, "ts": 1796893486, "cycle": 2}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.018844999999999997, "seconds": 50, "turns": 35, "backfill": true, "ts": 1796893486, "cycle": 2}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.6869500000000001, "seconds": 79, "turns": 10, "backfill": true, "ts": 1796893486, "cycle": 2}
+{"type": "cycle", "ts": 1796893486, "cycle": 2, "start": 1796893357, "end": 1796893486, "result": "ok", "title": "Hit chance with cover and flanking, plus visible opening events and reasons for rejected actions", "backfill": true}
+{"type": "cycle_start", "ts": 1796894661, "cycle": 3, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.0221405, "seconds": 44, "turns": 53, "backfill": true, "ts": 1796894855, "cycle": 3}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.02116355, "seconds": 49, "turns": 55, "backfill": true, "ts": 1796894855, "cycle": 3}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.019360939999999997, "seconds": 43, "turns": 48, "backfill": true, "ts": 1796894855, "cycle": 3}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.023285080000000003, "seconds": 48, "turns": 54, "backfill": true, "ts": 1796894855, "cycle": 3}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.0212020000000002, "seconds": 145, "turns": 14, "backfill": true, "ts": 1796894855, "cycle": 3}
+{"type": "cycle", "ts": 1796894855, "cycle": 3, "start": 1796894661, "end": 1796894855, "result": "ok", "title": "Cards (Aim, Brace, Jab) with a per-unit deck, plus attack modifiers in events and legal actions in `act`", "backfill": true}
+{"type": "cycle_start", "ts": 1796896349, "cycle": 4, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.02549705, "seconds": 46, "turns": 34, "backfill": true, "ts": 1796896563, "cycle": 4}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.030570809999999997, "seconds": 62, "turns": 41, "backfill": true, "ts": 1796896563, "cycle": 4}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.03738844, "seconds": 63, "turns": 49, "backfill": true, "ts": 1796896563, "cycle": 4}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.03784817, "seconds": 65, "turns": 49, "backfill": true, "ts": 1796896563, "cycle": 4}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.1184156, "seconds": 149, "turns": 22, "backfill": true, "ts": 1796896563, "cycle": 4}
+{"type": "cycle", "ts": 1796896563, "cycle": 4, "start": 1796896349, "end": 1796896563, "result": "ok", "title": "High ground (ridge terrain, `climb` action and height modifier), plus the missing rules text", "backfill": true}
+{"type": "cycle_start", "ts": 1796897352, "cycle": 5, "backfill": true}
+{"type": "cycle", "ts": 1796897352, "cycle": 5, "start": 1796897352, "end": 1796897352, "result": "build_failed", "title": "", "backfill": true}
+{"type": "cycle_start", "ts": 1796904128, "cycle": 6, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.028668580000000003, "seconds": 50, "turns": 39, "backfill": true, "ts": 1796904294, "cycle": 6}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.029401020000000003, "seconds": 51, "turns": 36, "backfill": true, "ts": 1796904294, "cycle": 6}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.02585777, "seconds": 48, "turns": 35, "backfill": true, "ts": 1796904294, "cycle": 6}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.03282167, "seconds": 50, "turns": 35, "backfill": true, "ts": 1796904294, "cycle": 6}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.9535718, "seconds": 115, "turns": 18, "backfill": true, "ts": 1796904294, "cycle": 6}
+{"type": "cycle", "ts": 1796904294, "cycle": 6, "start": 1796904128, "end": 1796904294, "result": "ok", "title": "Distance \u2014 a ranged basic attack for Ada (range stat and distance modifier)", "backfill": true}
+{"type": "cycle_start", "ts": 1796904632, "cycle": 7, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.037648970000000004, "seconds": 54, "turns": 42, "backfill": true, "ts": 1796904804, "cycle": 7}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.07658544, "seconds": 68, "turns": 48, "backfill": true, "ts": 1796904804, "cycle": 7}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.033766, "seconds": 58, "turns": 37, "backfill": true, "ts": 1796904804, "cycle": 7}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.03435498, "seconds": 48, "turns": 41, "backfill": true, "ts": 1796904804, "cycle": 7}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.8200829999999999, "seconds": 104, "turns": 15, "backfill": true, "ts": 1796904804, "cycle": 7}
+{"type": "cycle", "ts": 1796904804, "cycle": 7, "start": 1796904632, "end": 1796904804, "result": "ok", "title": "Mine \u2014 a 1-AP basic action that breaks an adjacent rock into rubble", "backfill": true}
+{"type": "cycle_start", "ts": 1796905166, "cycle": 8, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.03588936999999999, "seconds": 57, "turns": 37, "backfill": true, "ts": 1796905365, "cycle": 8}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.03644225, "seconds": 60, "turns": 42, "backfill": true, "ts": 1796905365, "cycle": 8}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.034187619999999995, "seconds": 54, "turns": 38, "backfill": true, "ts": 1796905365, "cycle": 8}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.02850138, "seconds": 49, "turns": 35, "backfill": true, "ts": 1796905365, "cycle": 8}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.8854536, "seconds": 139, "turns": 17, "backfill": true, "ts": 1796905365, "cycle": 8}
+{"type": "cycle", "ts": 1796905365, "cycle": 8, "start": 1796905166, "end": 1796905365, "result": "ok", "title": "Discard unplayed cards at the end of each turn so the hand keeps cycling", "backfill": true}
+{"type": "cycle_start", "ts": 1796905525, "cycle": 9, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.057891719999999994, "seconds": 59, "turns": 43, "backfill": true, "ts": 1796905757, "cycle": 9}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.062213920000000006, "seconds": 56, "turns": 43, "backfill": true, "ts": 1796905757, "cycle": 9}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.03549305, "seconds": 57, "turns": 38, "backfill": true, "ts": 1796905757, "cycle": 9}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.027528060000000003, "seconds": 43, "turns": 32, "backfill": true, "ts": 1796905757, "cycle": 9}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.1721454, "seconds": 173, "turns": 22, "backfill": true, "ts": 1796905757, "cycle": 9}
+{"type": "cycle", "ts": 1796905757, "cycle": 9, "start": 1796905525, "end": 1796905757, "result": "ok", "title": "Flank \u2014 a 1-AP basic action that dashes 2 hexes to join an ally next to an enemy", "backfill": true}
+{"type": "cycle_start", "ts": 1796921780, "cycle": 10, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.05572278000000001, "seconds": 53, "turns": 39, "backfill": true, "ts": 1796921995, "cycle": 10}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.08694751, "seconds": 65, "turns": 45, "backfill": true, "ts": 1796921995, "cycle": 10}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.032676210000000004, "seconds": 49, "turns": 34, "backfill": true, "ts": 1796921995, "cycle": 10}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.05833594, "seconds": 56, "turns": 40, "backfill": true, "ts": 1796921995, "cycle": 10}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.0515462, "seconds": 150, "turns": 18, "backfill": true, "ts": 1796921995, "cycle": 10}
+{"type": "cycle", "ts": 1796921995, "cycle": 10, "start": 1796921780, "end": 1796921995, "result": "ok", "title": "THREATS \u2014 show each enemy's next attack (target and hit chance) in the state", "backfill": true}
+{"type": "cycle_start", "ts": 1796922194, "cycle": 11, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.03376541000000001, "seconds": 40, "turns": 33, "backfill": true, "ts": 1796922419, "cycle": 11}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.033976639999999995, "seconds": 47, "turns": 35, "backfill": true, "ts": 1796922419, "cycle": 11}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.049518240000000005, "seconds": 45, "turns": 40, "backfill": true, "ts": 1796922419, "cycle": 11}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.03585514000000001, "seconds": 44, "turns": 37, "backfill": true, "ts": 1796922419, "cycle": 11}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.0271713999999998, "seconds": 178, "turns": 16, "backfill": true, "ts": 1796922419, "cycle": 11}
+{"type": "cycle", "ts": 1796922419, "cycle": 11, "start": 1796922194, "end": 1796922419, "result": "ok", "title": "Enemy target choice uses hit chance (best odds first, then lowest HP)", "backfill": true}
+{"type": "cycle_start", "ts": 1796922765, "cycle": 12, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.0491786, "seconds": 53, "turns": 37, "backfill": true, "ts": 1796923105, "cycle": 12}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.04917363, "seconds": 56, "turns": 37, "backfill": true, "ts": 1796923105, "cycle": 12}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.09994824000000001, "seconds": 54, "turns": 44, "backfill": true, "ts": 1796923105, "cycle": 12}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.03101662, "seconds": 41, "turns": 33, "backfill": true, "ts": 1796923105, "cycle": 12}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.5215696, "seconds": 284, "turns": 29, "backfill": true, "ts": 1796923105, "cycle": 12}
+{"type": "cycle", "ts": 1796923105, "cycle": 12, "start": 1796922765, "end": 1796923105, "result": "ok", "title": "Enemies use their spare AP to step to a better attack, and THREATS shows the step", "backfill": true}
+{"type": "cycle_start", "ts": 1796923416, "cycle": 13, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.06319669, "seconds": 44, "turns": 37, "backfill": true, "ts": 1796923610, "cycle": 13}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.06564094, "seconds": 47, "turns": 38, "backfill": true, "ts": 1796923610, "cycle": 13}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.03193837, "seconds": 43, "turns": 32, "backfill": true, "ts": 1796923610, "cycle": 13}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.03703526000000001, "seconds": 49, "turns": 36, "backfill": true, "ts": 1796923610, "cycle": 13}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.9316174000000002, "seconds": 145, "turns": 19, "backfill": true, "ts": 1796923610, "cycle": 13}
+{"type": "cycle", "ts": 1796923610, "cycle": 13, "start": 1796923416, "end": 1796923610, "result": "ok", "title": "Blightlings get 12 HP and deal 3 damage", "backfill": true}
+{"type": "cycle_start", "ts": 1796939610, "cycle": 14, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.10737796999999999, "seconds": 53, "turns": 45, "backfill": true, "ts": 1796939840, "cycle": 14}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.06854523000000001, "seconds": 45, "turns": 37, "backfill": true, "ts": 1796939840, "cycle": 14}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.09729158, "seconds": 55, "turns": 43, "backfill": true, "ts": 1796939840, "cycle": 14}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.07653997000000001, "seconds": 52, "turns": 39, "backfill": true, "ts": 1796939840, "cycle": 14}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 1.1796656, "seconds": 175, "turns": 20, "backfill": true, "ts": 1796939840, "cycle": 14}
+{"type": "cycle", "ts": 1796939840, "cycle": 14, "start": 1796939610, "end": 1796939840, "result": "ok", "title": "A squad unit's turn ends automatically when its AP reaches 0", "backfill": true}
+{"type": "cycle_start", "ts": 1796940002, "cycle": 15, "backfill": true}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.02938932, "seconds": 33, "turns": 29, "backfill": true, "ts": 1796940209, "cycle": 15}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.024189969999999995, "seconds": 30, "turns": 26, "backfill": true, "ts": 1796940209, "cycle": 15}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.09522003000000001, "seconds": 58, "turns": 42, "backfill": true, "ts": 1796940209, "cycle": 15}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.06472254000000001, "seconds": 42, "turns": 38, "backfill": true, "ts": 1796940209, "cycle": 15}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.9695496, "seconds": 149, "turns": 19, "backfill": true, "ts": 1796940209, "cycle": 15}
+{"type": "cycle", "ts": 1796940209, "cycle": 15, "start": 1796940002, "end": 1796940209, "result": "ok", "title": "Flank bonus +10 instead of +20", "backfill": true}
+{"type": "cycle_start", "ts": 1796976232, "cycle": 16, "backfill": true}
+{"type": "agent", "role": "builder", "label": "builder-1", "model": "", "effort": "", "ok": true, "cost_usd": 7.272819599999999, "seconds": 1163, "turns": 136, "backfill": true, "ts": 1796977529, "cycle": 16}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.08824611, "seconds": 63, "turns": 41, "backfill": true, "ts": 1796977529, "cycle": 16}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.07968085, "seconds": 62, "turns": 38, "backfill": true, "ts": 1796977529, "cycle": 16}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.05630173999999999, "seconds": 54, "turns": 34, "backfill": true, "ts": 1796977529, "cycle": 16}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.08158984, "seconds": 69, "turns": 37, "backfill": true, "ts": 1796977529, "cycle": 16}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.26128920000000005, "seconds": 65, "turns": 17, "backfill": true, "ts": 1796977529, "cycle": 16}
+{"type": "cycle", "ts": 1796977529, "cycle": 16, "start": 1796976232, "end": 1796977529, "result": "ok", "title": "Expedition slice 1 \u2014 large map, fog of war, dormant enemies, extraction", "backfill": true}
+{"type": "cycle_start", "ts": 1797060273, "cycle": 17, "backfill": true}
+{"type": "agent", "role": "builder", "label": "builder-1", "model": "", "effort": "", "ok": true, "cost_usd": 7.488624799999998, "seconds": 872, "turns": 165, "backfill": true, "ts": 1797061301, "cycle": 17}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.15472423, "seconds": 53, "turns": 43, "backfill": true, "ts": 1797061301, "cycle": 17}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.08039662, "seconds": 37, "turns": 34, "backfill": true, "ts": 1797061301, "cycle": 17}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.15211766999999998, "seconds": 51, "turns": 43, "backfill": true, "ts": 1797061301, "cycle": 17}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.07500707999999999, "seconds": 41, "turns": 31, "backfill": true, "ts": 1797061301, "cycle": 17}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.29637030000000003, "seconds": 103, "turns": 12, "backfill": true, "ts": 1797061301, "cycle": 17}
+{"type": "cycle", "ts": 1797061301, "cycle": 17, "start": 1797060273, "end": 1797061301, "result": "ok", "title": "Expedition slice 2: multi-hex `go`, scouting signs, fog fixes, keep cards when no enemy is in sight", "backfill": true}
+{"type": "cycle_start", "ts": 1797061320, "cycle": 18, "backfill": true}
+{"type": "agent", "role": "builder", "label": "builder-1", "model": "", "effort": "", "ok": true, "cost_usd": 6.984309400000002, "seconds": 847, "turns": 147, "backfill": true, "ts": 1797062329, "cycle": 18}
+{"type": "agent", "role": "player", "label": "player-1", "model": "", "effort": "", "ok": true, "cost_usd": 0.15273724, "seconds": 60, "turns": 32, "backfill": true, "ts": 1797062329, "cycle": 18}
+{"type": "agent", "role": "player", "label": "player-2", "model": "", "effort": "", "ok": true, "cost_usd": 0.12244507, "seconds": 51, "turns": 33, "backfill": true, "ts": 1797062329, "cycle": 18}
+{"type": "agent", "role": "player", "label": "player-3", "model": "", "effort": "", "ok": true, "cost_usd": 0.16384862, "seconds": 55, "turns": 35, "backfill": true, "ts": 1797062329, "cycle": 18}
+{"type": "agent", "role": "player", "label": "player-4", "model": "", "effort": "", "ok": true, "cost_usd": 0.27757164, "seconds": 84, "turns": 42, "backfill": true, "ts": 1797062329, "cycle": 18}
+{"type": "agent", "role": "logic-lead", "label": "logic-lead", "model": "", "effort": "", "ok": true, "cost_usd": 0.25106259999999997, "seconds": 78, "turns": 13, "backfill": true, "ts": 1797062329, "cycle": 18}
+{"type": "cycle", "ts": 1797062329, "cycle": 18, "start": 1797061320, "end": 1797062329, "result": "ok", "title": "Expedition slice 3: readable signs, a short fight pace, a mutation counter and a legible hand", "backfill": true}

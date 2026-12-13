@@ -1,10 +1,12 @@
 //! Brassblight development harness.
 //!
-//! Usage (from the repository root): cargo run -p brassblight-harness --release
+//! Usage (from the repository root): cargo run -p brassblight-harness --release [-- run|status|usage]
+//!   run (default): run cycles.  status: rewrite STATUS.md only.  usage: show the subscription usage.
 //! Reads harness.toml, runs cycles, and stops at the human gate.
 
 mod agent;
 mod config;
+mod ledger;
 mod prompts;
 
 use agent::{AgentRun, run as run_agent};
@@ -34,7 +36,51 @@ fn main() {
             std::process::exit(2);
         }
     };
-    match git(&root, &["status", "--porcelain"]) {
+    let limits = ledger::BudgetLimits {
+        usd_per_run: cfg.budget.max_usd_per_run,
+        usd_per_day: cfg.budget.max_usd_per_day,
+        hours_per_run: cfg.budget.max_hours_per_run,
+        session_percent: cfg.budget.max_session_percent,
+        week_percent: cfg.budget.max_week_percent,
+    };
+    // Commands that do not start a run.
+    match std::env::args().nth(1).as_deref() {
+        None | Some("run") => {}
+        Some("status") => {
+            ledger::init_view(&root, cfg.budget.stop_on_limit(), limits);
+            ledger::set_phase("STOPPED", "the harness is not running");
+            println!("STATUS.md written.");
+            return;
+        }
+        Some("usage") => {
+            ledger::init_view(&root, cfg.budget.stop_on_limit(), limits);
+            match agent::probe_usage(&root) {
+                Ok(r) => {
+                    ledger::set_phase("STOPPED", "the harness is not running");
+                    println!("session (5 h): {:.0}%  resets {}", r.session_util * 100.0, ledger::fmt_time(r.session_reset));
+                    println!("week (7 d):    {:.0}%  resets {}", r.week_util * 100.0, ledger::fmt_time(r.week_reset));
+                    match ledger::over_threshold() {
+                        Some((why, reset)) => println!("THRESHOLD REACHED: {why}. A run would wait until {}.", ledger::fmt_time(reset)),
+                        None => println!("Below the thresholds: a run would start now."),
+                    }
+                }
+                Err(e) => {
+                    eprintln!("usage probe failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some(other) => {
+            eprintln!("unknown command '{other}'. Use: run (default), status, usage");
+            std::process::exit(2);
+        }
+    }
+    // STATUS.md and the ledger may change between runs (status/usage commands); they are committed with the run.
+    let dirty = git(&root, &["status", "--porcelain"]).map(|s| {
+        s.lines().filter(|l| !l.ends_with("STATUS.md") && !l.ends_with("runs/ledger.jsonl")).collect::<Vec<_>>().join("\n")
+    });
+    match dirty {
         Ok(s) if s.trim().is_empty() => {}
         Ok(s) => {
             eprintln!("The working tree is not clean. Commit or stash these changes first:\n{s}");
@@ -46,15 +92,32 @@ fn main() {
         }
     }
 
+    ledger::init(&root, cfg.budget.stop_on_limit(), limits);
+
     let mut no_progress = 0;
+    let mut stop_reason = String::new();
     for i in 1..=cfg.run.max_cycles {
+        if let Some(reason) = ledger::budget_exceeded() {
+            stop_reason = reason;
+            break;
+        }
         let cycle = next_cycle_number(&root);
+        ledger::set_cycle(cycle);
+        ledger::set_phase("RUNNING", "starting");
         eprintln!("\n=== cycle {cycle:04} ({i}/{}) ===", cfg.run.max_cycles);
         let outcome = match run_cycle(&root, &cfg, cycle) {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("\nCYCLE {cycle:04} STOPPED: {e}");
-                eprintln!("See runs/cycle-{cycle:04}/ for details.");
+                let reason = if ledger::limit_hit() {
+                    let _ = restore_game(&root);
+                    ledger::cycle_done("usage_limit", "");
+                    format!("usage limit reached in cycle {cycle:04} (on_usage_limit = \"stop\"); game changes of this cycle were reverted")
+                } else {
+                    format!("cycle {cycle:04} stopped: {}", e.lines().next().unwrap_or(""))
+                };
+                eprintln!("\nSTOP: {reason}\n{e}");
+                eprintln!("See runs/cycle-{cycle:04}/ and STATUS.md for details.");
+                stop_run(&root, &cfg, &reason);
                 std::process::exit(1);
             }
         };
@@ -64,15 +127,36 @@ fn main() {
             None => {}
         }
         if no_progress >= cfg.limits.stop_after_no_progress {
-            eprintln!("\nSTOP: {no_progress} cycles in a row without game changes.");
+            stop_reason = format!("{no_progress} cycles in a row without game changes");
             break;
         }
         if i % cfg.run.human_gate_every == 0 || i == cfg.run.max_cycles {
-            eprintln!("\nHUMAN GATE: read runs/cycle-{cycle:04}/summary.md and next-steps.md.");
-            eprintln!("Edit next-steps.md if you want (commit it), then run the harness again to continue.");
+            stop_reason = format!("human gate after {i} cycles: read STATUS.md and next-steps.md, then run the harness again");
             break;
         }
     }
+    eprintln!("\nSTOP: {stop_reason}");
+    stop_run(&root, &cfg, &stop_reason);
+}
+
+/// Writes the final STATUS.md and commits/pushes it, so the human can see why the run stopped.
+fn stop_run(root: &Path, cfg: &Config, reason: &str) {
+    ledger::run_stop(reason);
+    let dirty = git(root, &["status", "--porcelain"]).map(|s| !s.trim().is_empty()).unwrap_or(false);
+    if dirty && let Err(e) = commit(root, cfg, 0, &format!("status: run stopped: {reason}"), false) {
+        eprintln!("could not commit the final status: {e}");
+    }
+}
+
+/// Reverts uncommitted game changes only. The ledger, STATUS.md and runs/ stay.
+fn restore_game(root: &Path) -> Result<(), String> {
+    git(root, &["checkout", "HEAD", "--", "game", "assets", "Cargo.toml", "Cargo.lock"])?;
+    git(root, &["clean", "-fd", "--", "game", "assets"])?;
+    Ok(())
+}
+
+fn limit_check() -> Result<(), String> {
+    if ledger::limit_hit() { Err("usage limit reached".into()) } else { Ok(()) }
 }
 
 struct CycleOutcome {
@@ -95,6 +179,7 @@ fn run_cycle(root: &Path, cfg: &Config, cycle: u32) -> Result<CycleOutcome, Stri
         None
     } else {
         let _ = fs::write(dir.join("next-steps-built.md"), &previous);
+        ledger::set_phase("RUNNING", "builder");
         match build(root, cfg, &dir, &previous, timeout) {
             Ok(text) => {
                 let changed = !git(root, &["status", "--porcelain", "--", "game", "assets", "Cargo.toml", "Cargo.lock"])?
@@ -104,10 +189,12 @@ fn run_cycle(root: &Path, cfg: &Config, cycle: u32) -> Result<CycleOutcome, Stri
                 Some(changed)
             }
             Err(e) => {
-                git(root, &["reset", "--hard", "HEAD"])?;
-                git(root, &["clean", "-fd", "--", "game", "assets"])?;
+                limit_check()?;
+                restore_game(root)?;
                 summary += &format!("## Build\nFAILED. Reverted to the last good commit.\n\n{e}\n");
                 let _ = fs::write(dir.join("summary.md"), &summary);
+                ledger::cycle_done("build_failed", "");
+                ledger::write_status();
                 commit(root, cfg, cycle, &format!("cycle {cycle:04}: build failed, reverted"), false)?;
                 return Err(format!("build failed after all retries: {e}"));
             }
@@ -128,11 +215,14 @@ fn run_cycle(root: &Path, cfg: &Config, cycle: u32) -> Result<CycleOutcome, Stri
     }
 
     // 3. Logic orchestra
+    ledger::set_phase("RUNNING", &format!("{} player agents", cfg.logic.player_agents));
     let (metrics, reports) = logic_orchestra(root, cfg, &dir, cycle, timeout)?;
+    limit_check()?;
     summary += &format!("## Players\n```json\n{}\n```\n\n", serde_json::to_string_pretty(&metrics["totals"]).unwrap_or_default());
 
     // 4. Logic lead
     eprintln!("logic lead: planning the next step");
+    ledger::set_phase("RUNNING", "logic lead");
     let design = fs::read_to_string(root.join("docs/DESIGN.md")).unwrap_or_default();
     let prev_text = if previous.trim().is_empty() { "(none: this is the first cycle)".to_string() } else { previous };
     let lead = run_agent(&AgentRun {
@@ -154,6 +244,7 @@ fn run_cycle(root: &Path, cfg: &Config, cycle: u32) -> Result<CycleOutcome, Stri
         timeout,
     });
     let _ = fs::write(dir.join("logic-lead.json"), &lead.raw);
+    limit_check()?;
     let steps = extract_next_steps(&lead.text)
         .ok_or_else(|| format!("the logic lead gave no next steps:\n{}", lead.text))?;
     fs::write(root.join("next-steps.md"), &steps).map_err(|e| e.to_string())?;
@@ -163,6 +254,8 @@ fn run_cycle(root: &Path, cfg: &Config, cycle: u32) -> Result<CycleOutcome, Stri
 
     // 5. Commit
     let short = title.trim_start_matches("Next step:").trim();
+    ledger::cycle_done("ok", short);
+    ledger::set_phase("RUNNING", "commit");
     commit(root, cfg, cycle, &format!("cycle {cycle:04}: {orchestra}: {short}"), true)?;
     Ok(CycleOutcome { game_changed })
 }
@@ -195,6 +288,9 @@ fn build(root: &Path, cfg: &Config, dir: &Path, steps: &str, timeout: Duration) 
         });
         let _ = fs::write(dir.join(format!("build-attempt-{attempt}.md")), &r.text);
         let _ = fs::write(dir.join(format!("build-attempt-{attempt}.json")), &r.raw);
+        if ledger::limit_hit() {
+            return Err("usage limit reached".into());
+        }
         let reverted = enforce_protected(root)?;
         if !reverted.is_empty() {
             eprintln!("build: reverted changes to protected paths: {reverted:?}");
