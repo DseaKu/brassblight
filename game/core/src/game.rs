@@ -307,16 +307,33 @@ pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your
 const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex, \
                        e.g. 'go 3 -2'.";
 
-/// One sign of a hidden enemy (the SIGNS line): the nearest squad unit senses movement in a
-/// direction and a distance band. It never holds the position, the id or the state of the enemy.
+/// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
+/// direction and a distance band. Hidden enemies with the same unit, direction and band share one
+/// sign (`count`). It never holds the position, the id or the state of an enemy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Sign {
     /// Id of the squad unit that senses the movement.
     pub unit: u32,
     /// `E`, `NE`, `NW`, `W`, `SW` or `SE` (see `vision::direction`).
     pub direction: &'static str,
-    /// `1-3`, `4-6` or `7-9` hexes.
+    /// `1-3` or `4-6` hexes.
     pub band: &'static str,
+    /// How many hidden enemies give this sign (at least 1).
+    pub count: u32,
+}
+
+/// The Blight level rises by 1 at the start of each round after this round (round 4 → 1).
+pub const MUTATION_PER_ROUND_AFTER: u32 = 3;
+/// The highest Blight level. At this level each squad unit loses `BLIGHT_BURN` HP at the start of
+/// each of its turns.
+pub const MUTATION_LIMIT: u32 = 12;
+/// HP a squad unit loses at the start of its turn while the Blight is at `MUTATION_LIMIT`.
+pub const BLIGHT_BURN: u32 = 1;
+
+/// The Blight level at the start of `round`: 0 in rounds 1 to `MUTATION_PER_ROUND_AFTER`, then
+/// +1 per round, never above `MUTATION_LIMIT`.
+pub fn blight_level_in_round(round: u32) -> u32 {
+    round.saturating_sub(MUTATION_PER_ROUND_AFTER).min(MUTATION_LIMIT)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -418,6 +435,13 @@ struct ThreatView {
     in_range: Vec<InRangeView>,
 }
 
+/// The Blight (mutation clock) in the JSON state.
+#[derive(Serialize)]
+struct BlightView {
+    level: u32,
+    limit: u32,
+}
+
 #[derive(Serialize)]
 struct Snapshot {
     seed: u64,
@@ -434,6 +458,8 @@ struct Snapshot {
     kills: u32,
     /// Kills needed before an extraction counts as a victory.
     kills_required: u32,
+    /// The squad-wide Blight level and its limit.
+    blight: BlightView,
     /// Living enemies, in sight or not.
     enemies_remaining: u32,
     /// Living enemies out of sight (not in `units`).
@@ -481,6 +507,13 @@ pub struct Game {
     kills: u32,
     /// Extracted squad units (id, name), in the order they left.
     extracted: Vec<(u32, String)>,
+    /// The squad-wide Blight level (the mutation clock): +1 at the start of each round after
+    /// round `MUTATION_PER_ROUND_AFTER`, at most `MUTATION_LIMIT`. Set only in `start_round`.
+    mutation: u32,
+    /// True when an enemy was in sight at the start of the active unit's turn (set in
+    /// `begin_turn`). A squad unit that saw no enemy then and ends its turn with less than
+    /// `Action::ATTACK_AP` keeps its unplayed hand (see `end_turn`).
+    enemy_at_turn_start: bool,
     /// Tests only: rolls that `roll_percent` returns before it uses `rng`.
     #[cfg(test)]
     forced_rolls: VecDeque<u32>,
@@ -594,6 +627,8 @@ impl Game {
             landing: Self::landing_zone(),
             kills: 0,
             extracted: Vec::new(),
+            mutation: 0,
+            enemy_at_turn_start: false,
             #[cfg(test)]
             forced_rolls: VecDeque::new(),
         };
@@ -753,8 +788,28 @@ impl Game {
         self.units.iter().copied().find(|e| self.unit(*e).id == id)
     }
 
+    /// The Blight level now (0..=`MUTATION_LIMIT`).
+    pub fn blight(&self) -> u32 {
+        self.mutation
+    }
+
+    /// True when the Blight is at `MUTATION_LIMIT`: squad units burn at the start of their turns.
+    fn overrun(&self) -> bool {
+        self.mutation >= MUTATION_LIMIT
+    }
+
     fn start_round(&mut self) {
         self.round += 1;
+        // The mutation clock: no randomness, the same in every replay.
+        if self.round > MUTATION_PER_ROUND_AFTER && self.mutation < MUTATION_LIMIT {
+            self.mutation += 1;
+            if self.overrun() {
+                self.log(format!(
+                    "The blight reaches {MUTATION_LIMIT}/{MUTATION_LIMIT}: the squad is overrun. Each squad unit \
+                     loses {BLIGHT_BURN} HP at the start of each of its turns."
+                ));
+            }
+        }
         let mut order: Vec<(usize, Entity)> = self.units.iter().copied().enumerate().collect();
         // Higher speed acts first. Ties: lower unit index first (so squad before enemies).
         order.sort_by_key(|(i, e)| (Reverse(self.stats(*e).speed), *i));
@@ -763,13 +818,32 @@ impl Game {
         self.begin_turn();
     }
 
-    /// Starts the active unit's turn: full AP, a log line, the card draw. A dormant enemy gets
-    /// nothing (no AP, no log): it does nothing on its turn. A hunting enemy out of sight gets its
-    /// AP, but no log line.
+    /// Starts the active unit's turn: the blight burn (squad units, Blight at the limit), full AP,
+    /// a log line, the card draw. A dormant enemy gets nothing (no AP, no log): it does nothing on
+    /// its turn. A hunting enemy out of sight gets its AP, but no log line. A squad unit that the
+    /// burn destroys loses its turn: the next unit's turn starts (unless the game is over).
     fn begin_turn(&mut self) {
         let e = self.active_unit();
+        self.enemy_at_turn_start = self.enemy_in_sight();
         if self.is_dormant(e) {
             return;
+        }
+        if self.unit(e).faction == Faction::Squad && self.overrun() {
+            let name = self.unit(e).name.clone();
+            let hp = self.damage(e, BLIGHT_BURN);
+            let max_hp = self.stats(e).max_hp;
+            self.log(format!("The blight burns {name}: -{BLIGHT_BURN} HP. {name} HP {hp}/{max_hp}."));
+            if hp == 0 {
+                // `destroy` leaves `active` on the next unit in the order.
+                self.destroy(e);
+                if self.outcome.is_none() {
+                    self.continue_turns();
+                } else {
+                    // Game over: `active_unit` stays a valid index (the unit that acted last).
+                    self.active = self.active.min(self.order.len().saturating_sub(1));
+                }
+                return;
+            }
         }
         let max_ap = self.stats(e).max_ap;
         self.world.get_mut::<Vitals>(e).expect("vitals").ap = max_ap;
@@ -826,12 +900,16 @@ impl Game {
 
     /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
     /// discards all unplayed cards when an enemy is in sight (logged as its own event after the
-    /// end-turn event; with no enemy in sight it keeps them), and the next unit's turn begins.
+    /// end-turn event; it keeps them when no enemy is in sight, or when no enemy was in sight at
+    /// the start of its turn and it has fewer than `Action::ATTACK_AP` AP left, see
+    /// `hand_kept_reason`), and the next unit's turn begins.
     /// Brace stays until the unit's next turn starts. Returns the end-turn text; the discard is
     /// only an event.
     fn end_turn(&mut self) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
+        // Decided before the AP is zeroed: the keep rule looks at the AP left.
+        let keep = self.hand_kept_reason(e);
         let unused = {
             let mut v = self.world.get_mut::<Vitals>(e).expect("vitals");
             let unused = v.ap;
@@ -851,21 +929,76 @@ impl Game {
             self.log(msg.clone());
         }
         // With an enemy in sight, unplayed cards go to the discard pile, so the next turn starts
-        // with a fresh hand. With none in sight (walking), the hand is kept.
-        let enemy_in_sight = self.enemy_in_sight();
+        // with a fresh hand. The hand is kept with none in sight (walking), or when an enemy came
+        // into sight during the turn and too little AP is left for an attack.
         let discarded = match self.world.get_mut::<Deck>(e) {
-            Some(mut deck) if enemy_in_sight && !deck.hand.is_empty() => deck.discard_hand(),
+            Some(mut deck) if keep.is_none() && !deck.hand.is_empty() => deck.discard_hand(),
             _ => Vec::new(),
         };
         if !discarded.is_empty() {
             self.log(format!("{name} discards the unplayed hand: {}.", card_keys(&discarded)));
-        } else if let Some(kept) = self.deck(e).filter(|_| !enemy_in_sight).map(|d| d.hand.clone())
+        } else if let (Some(why), Some(kept)) = (keep, self.deck(e).map(|d| d.hand.clone()))
             && !kept.is_empty()
         {
-            self.log(format!("{name} keeps the unplayed hand (no enemy in sight): {}.", card_keys(&kept)));
+            self.log(format!("{name} keeps the unplayed hand ({why}): {}.", card_keys(&kept)));
         }
         self.advance();
         msg
+    }
+
+    /// Why squad unit `e` keeps its unplayed hand if its turn ends now, or `None` when it discards
+    /// it: `no enemy in sight`, or `an enemy came into sight during the turn` (no enemy was in
+    /// sight at the start of the turn and fewer than `Action::ATTACK_AP` AP are left). Also `None`
+    /// for an enemy (no deck).
+    fn hand_kept_reason(&self, e: Entity) -> Option<&'static str> {
+        self.deck(e)?;
+        if !self.enemy_in_sight() {
+            Some("no enemy in sight")
+        } else if !self.enemy_at_turn_start && self.vitals(e).ap < Action::ATTACK_AP {
+            Some("an enemy came into sight during the turn")
+        } else {
+            None
+        }
+    }
+
+    /// Extra lines for the LEGAL ACTIONS text of the active squad unit, each without a newline:
+    /// `HAND NOTE: ...` when ending the turn now would discard cards in hand, and `NOTE: ...` when
+    /// the unit has AP left but fewer than an attack needs while an enemy is in sight. Empty when
+    /// the game is over, for enemies, and when no enemy is in sight.
+    pub fn action_notes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.outcome.is_some() || !self.enemy_in_sight() {
+            return out;
+        }
+        let e = self.active_unit();
+        let Some(deck) = self.deck(e) else {
+            return out;
+        };
+        let ap = self.vitals(e).ap;
+        if !deck.hand.is_empty() && self.hand_kept_reason(e).is_none() {
+            let jab_why = if deck.hand.contains(&Card::Jab) && self.foes_in_range(e, Self::JAB_RANGE).is_empty() {
+                " (jab needs an adjacent enemy)"
+            } else {
+                ""
+            };
+            out.push(format!(
+                "HAND NOTE: at end of turn these cards would be discarded: {}{jab_why}",
+                card_keys(&deck.hand)
+            ));
+        }
+        if (1..Action::ATTACK_AP).contains(&ap) {
+            // Each card kind once, in `Card::ALL` order, with the real cost from `Card::ap_cost`.
+            let cost = if ap == 1 { "1 AP".to_string() } else { format!("at most {ap} AP") };
+            let playable: Vec<Card> =
+                Card::ALL.into_iter().filter(|c| deck.hand.contains(c) && c.ap_cost() <= ap).collect();
+            let cards = if playable.is_empty() {
+                format!("No card in hand costs {cost}.")
+            } else {
+                format!("Cards in hand that cost {cost}: {}.", card_keys(&playable))
+            };
+            out.push(format!("NOTE: {ap} AP left; an attack costs {}. {cards}", Action::ATTACK_AP));
+        }
+        out
     }
 
     /// True when at least one living enemy stands on a visible hex.
@@ -889,13 +1022,12 @@ impl Game {
 
     /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill, updates
     /// the fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
-    /// acted yet this round loses its turn.
+    /// acted yet this round loses its turn. The active unit dies only by the blight burn at the
+    /// start of its turn; then `active` points at the next unit and the caller starts its turn.
     fn destroy(&mut self, e: Entity) {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
         if let Some(i) = self.order.iter().position(|x| *x == e) {
-            // Only the active unit attacks, and only units of the other faction.
-            debug_assert_ne!(i, self.active, "the active unit cannot be destroyed in its own turn");
             self.order.remove(i);
             if i < self.active {
                 self.active -= 1;
@@ -1388,7 +1520,8 @@ impl Game {
 
     /// The signs of hidden enemies: for each living enemy out of sight, the nearest living squad
     /// unit (tie: lowest id) senses it when it is at most `SENSE_RANGE` hexes away. A sign holds
-    /// only that unit, the direction (`vision::direction`) and the distance band. Sorted by unit
+    /// only that unit, the direction (`vision::direction`) and the distance band; signs with the
+    /// same unit, direction and band are merged into one with `count` > 1. Sorted by unit
     /// id, then band, then direction (`vision::DIRECTION_NAMES` order). Recomputed from the
     /// current state; no randomness. Empty when the game is over.
     pub(crate) fn signs(&self) -> Vec<Sign> {
@@ -1406,16 +1539,24 @@ impl Game {
                 let from = self.pos(unit);
                 let band = vision::distance_band(from.distance(at))?;
                 let direction = vision::direction(from, at)?;
-                Some(Sign { unit: self.unit(unit).id, direction, band })
+                Some(Sign { unit: self.unit(unit).id, direction, band, count: 1 })
             })
             .collect();
         let dir_index = |d: &str| vision::DIRECTION_NAMES.iter().position(|n| *n == d);
         out.sort_by_key(|s| (s.unit, s.band, dir_index(s.direction)));
+        // Equal signs are next to each other after the sort: merge them into one with a count.
+        out.dedup_by(|next, kept| {
+            let same = (next.unit, next.direction, next.band) == (kept.unit, kept.direction, kept.band);
+            if same {
+                kept.count += next.count;
+            }
+            same
+        });
         out
     }
 
-    /// `SIGNS: Ada [1] senses movement to the SE, 7-9 hexes away; ...` with a newline, or an
-    /// empty string when there are no signs.
+    /// `SIGNS: Ada [1] senses movement to the SE, 4-6 hexes away (2 hidden); ...` with a newline,
+    /// or an empty string when there are no signs. The `(N hidden)` suffix only for N >= 2.
     fn signs_text(&self) -> String {
         let signs = self.signs();
         if signs.is_empty() {
@@ -1425,7 +1566,8 @@ impl Game {
             .iter()
             .map(|s| {
                 let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
-                format!("{who} senses movement to the {}, {} hexes away", s.direction, s.band)
+                let count = if s.count >= 2 { format!(" ({} hidden)", s.count) } else { String::new() };
+                format!("{who} senses movement to the {}, {} hexes away{count}", s.direction, s.band)
             })
             .collect();
         format!("SIGNS: {}\n", parts.join("; "))
@@ -1681,10 +1823,10 @@ impl Game {
                         if let ap @ 1.. = self.vitals(me).ap {
                             notes.push(format!("{ap} AP unused, lost"));
                         }
-                        if !hand.is_empty() && self.enemy_in_sight() {
-                            notes.push(format!("unplayed cards discarded: {}", card_keys(hand)));
-                        } else if !hand.is_empty() {
-                            notes.push(format!("no enemy in sight, unplayed cards kept: {}", card_keys(hand)));
+                        match self.hand_kept_reason(me) {
+                            _ if hand.is_empty() => {}
+                            None => notes.push(format!("unplayed cards discarded: {}", card_keys(hand))),
+                            Some(why) => notes.push(format!("{why}, unplayed cards kept: {}", card_keys(hand))),
                         }
                         if notes.is_empty() {
                             "End the turn of the active unit.".to_string()
@@ -2021,10 +2163,34 @@ impl Game {
              for the rest of the game.\n\
              SENSING: each hidden enemy within {SENSE_RANGE} hexes of the squad leaves a sign for the nearest squad \
              unit: the SIGNS line gives the direction as on the text map (E, NE, NW, W, SW, SE) and the distance \
-             band (1-3, 4-6 or 7-9 hexes), never the exact hex; no SIGNS line means no hidden enemy within \
-             {SENSE_RANGE} hexes.\n",
+             band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band \
+             share one sign that ends with '(N hidden)' for N of 2 or more; no SIGNS line means no hidden enemy \
+             within {SENSE_RANGE} hexes.\n",
             Self::ALERT_RANGE
         )
+    }
+
+    /// `BLIGHT: ...`: the mutation clock rule, built from the constants.
+    fn blight_rules() -> String {
+        let first = MUTATION_PER_ROUND_AFTER + 1;
+        format!(
+            "BLIGHT: the squad-wide blight level (BLIGHT in the first line) is 0 in rounds 1-{MUTATION_PER_ROUND_AFTER} \
+             and rises by 1 at the start of each round from round {first}, up to {MUTATION_LIMIT} (reached in round {}). \
+             At {MUTATION_LIMIT} the squad is overrun: each squad unit loses {BLIGHT_BURN} HP at the start of each of \
+             its turns, and a unit at 0 HP is destroyed. Extracting ends the time on the planet.\n",
+            MUTATION_PER_ROUND_AFTER + MUTATION_LIMIT
+        )
+    }
+
+    /// `BLIGHT 2/12 (rises by 1 each round from round 4)`, or at the limit
+    /// `BLIGHT 12/12 (overrun: each squad unit loses 1 HP at the start of its turn)`.
+    pub fn blight_text(&self) -> String {
+        let why = if self.overrun() {
+            format!("overrun: each squad unit loses {BLIGHT_BURN} HP at the start of its turn")
+        } else {
+            format!("rises by 1 each round from round {}", MUTATION_PER_ROUND_AFTER + 1)
+        };
+        format!("BLIGHT {}/{MUTATION_LIMIT} ({why})", self.mutation)
     }
 
     /// `ENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none`.
@@ -2085,6 +2251,7 @@ impl Game {
             minerals: self.minerals,
             kills: self.kills,
             kills_required: Self::KILLS_REQUIRED,
+            blight: BlightView { level: self.mutation, limit: MUTATION_LIMIT },
             enemies_remaining: enemies,
             hidden_enemies: enemies
                 - self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy && self.in_sight(**e)).count() as u32,
@@ -2160,14 +2327,17 @@ impl Game {
             let a = self.active_unit();
             let u = self.unit(a);
             let v = self.vitals(a);
-            let piles = self.active_piles().map(|(d, x)| format!(" | draw {d}, discard {x}")).unwrap_or_default();
+            let piles = self.active_piles().map(|(d, x)| format!(" | piles: draw {d}, discard {x}")).unwrap_or_default();
             out += &format!(
-                "ROUND {} | active unit: {} [{}] | AP {}/{}{piles}\n",
+                "ROUND {} | active unit: {} [{}] | AP {}/{}{piles} | KILLS {}/{} | {}\n",
                 self.round,
                 u.name,
                 u.id,
                 v.ap,
-                self.stats(a).max_ap
+                self.stats(a).max_ap,
+                self.kills,
+                Self::KILLS_REQUIRED,
+                self.blight_text()
             );
         }
         out += &self.enemies_line();
@@ -2180,9 +2350,11 @@ impl Game {
              hexes (through a free hex; no rock or ridge on the way or at the end) onto a free hex next to an enemy \
              that another squad unit already stands next to; attack = {} AP, an enemy within the attacker's \
              range (see 'range' in UNITS; range 1 = adjacent only) and in sight; terrain and units do not block attacks; \
-             jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
-             up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all unplayed cards \
-             if an enemy is in sight, otherwise it keeps them; \
+             jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; \
+             piles: draw/discard = size of the active unit's piles. Hands are topped up to {HAND_SIZE} at the start \
+             of the unit's turn; at the end of its turn the unit discards all unplayed cards if an enemy is in sight; \
+             it keeps them when no enemy is in sight, and also when no enemy was in sight at the start of its turn \
+             and it has fewer than {} AP left (an enemy came into sight during the turn); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0.\n",
             Action::MOVE_AP,
@@ -2195,6 +2367,7 @@ impl Game {
             Action::FLANK_AP,
             Action::ATTACK_AP,
             cards::CARD_AP,
+            Action::ATTACK_AP,
             Action::EXTRACT_AP
         );
         out += &Self::hit_chance_rules();
@@ -2202,6 +2375,7 @@ impl Game {
         let card_rules: Vec<String> = Card::ALL.into_iter().map(Card::rules_text).collect();
         out += &format!("CARDS: {} {DECK_CYCLE_TEXT}\n", card_rules.join(" "));
         out += &Self::vision_rules();
+        out += &Self::blight_rules();
         out += &format!(
             "Goal: destroy at least {k} Blightlings, then extract every living squad unit at the landing zone (L) \
              with 'extract'. The run ends when no squad unit is left on the map: VICTORY with at least {k} kills, \
@@ -2492,6 +2666,18 @@ impl Game {
         self.active = self.order.iter().position(|x| *x == e).expect("a unit in the turn order");
         let max_ap = self.stats(e).max_ap;
         self.world.get_mut::<Vitals>(e).expect("vitals").ap = max_ap;
+        self.enemy_at_turn_start = self.enemy_in_sight();
+    }
+
+    /// Sets whether an enemy was in sight at the start of the active unit's turn.
+    pub(crate) fn test_set_enemy_at_turn_start(&mut self, seen: bool) {
+        self.enemy_at_turn_start = seen;
+    }
+
+    /// Sets the round and the Blight level outside the normal rules.
+    pub(crate) fn test_set_round_and_blight(&mut self, round: u32, blight: u32) {
+        self.round = round;
+        self.mutation = blight;
     }
 
     /// The error text of a rejected action. Panics if the action is accepted.
@@ -3175,9 +3361,11 @@ mod tests {
         assert!(rules.contains("hit chance applies"), "{rules}");
         assert!(
             rules.contains(
-                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn; \
-                 at the end of it the unit discards all unplayed cards if an enemy is in sight, otherwise it keeps \
-                 them;"
+                "card = 1 AP, play with 'play <card> [target]'; piles: draw/discard = size of the active unit's \
+                 piles. Hands are topped up to 2 at the start of the unit's turn; at the end of its turn the unit \
+                 discards all unplayed cards if an enemy is in sight; it keeps them when no enemy is in sight, and \
+                 also when no enemy was in sight at the start of its turn and it has fewer than 2 AP left (an enemy \
+                 came into sight during the turn);"
             ),
             "{rules}"
         );
@@ -4253,7 +4441,7 @@ mod tests {
         let text = g.render_text();
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
         assert!(rules.contains("card = 1 AP, play with 'play <card> [target]'"), "{rules}");
-        assert!(rules.contains("a unit draws up to 2 cards at the start of its turn"), "{rules}");
+        assert!(rules.contains("Hands are topped up to 2 at the start of the unit's turn"), "{rules}");
         assert!(rules.ends_with("a squad unit's turn ends automatically when its AP reaches 0."), "{rules}");
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         for c in Card::ALL {
@@ -4277,7 +4465,14 @@ mod tests {
         assert!(text.contains("      hand: empty | draw pile 6 | discard 0 | status: none\n"));
         // The active unit's piles are in the ROUND line too.
         let d = g.test_deck(1);
-        assert_eq!(lines[0], format!("ROUND 1 | active unit: Ada [1] | AP 3/3 | draw {}, discard 0", d.draw.len()));
+        assert_eq!(
+            lines[0],
+            format!(
+                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0/3 | BLIGHT 0/12 (rises \
+                 by 1 each round from round 4)",
+                d.draw.len()
+            )
+        );
         assert_eq!(g.active_piles(), Some((4, 0)));
 
         // An enemy in sight: no hand line, its status (dormant or hunting) at the end of its line.
@@ -4649,7 +4844,8 @@ mod tests {
         assert!(
             cards_line.ends_with(
                 "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; with no enemy in \
-                 sight it keeps them and next turn only draws up to the hand size. A played card goes to the discard \
+                 sight it keeps them and next turn only draws up to the hand size. It also keeps them when an enemy \
+                 came into sight during its turn and fewer than 2 AP are left. A played card goes to the discard \
                  pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile."
             ),
             "{cards_line}"
@@ -5408,10 +5604,18 @@ mod tests {
             "End the turn of the active unit (1 AP unused, lost; no enemy in sight, unplayed cards kept: brace)."
         );
 
-        // An enemy in sight: AP left and cards in hand.
+        // An enemy came into sight during the turn and 1 AP is left: the hand is kept.
         enemy_in_sight_far(&mut g);
         g.test_set_ap(1, 1);
         g.test_set_hand(1, &[Card::Brace]);
+        assert_eq!(
+            end_turn(&g),
+            "End the turn of the active unit (1 AP unused, lost; an enemy came into sight during the turn, unplayed \
+             cards kept: brace)."
+        );
+
+        // An enemy in sight since the start of the turn: AP left and cards in hand.
+        g.test_set_enemy_at_turn_start(true);
         assert_eq!(end_turn(&g), "End the turn of the active unit (1 AP unused, lost; unplayed cards discarded: brace).");
 
         // 0 AP and cards in hand.
@@ -5432,8 +5636,8 @@ mod tests {
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
         assert!(
             rules.contains(&format!(
-                "a unit draws up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all \
-                 unplayed cards if an enemy is in sight, otherwise it keeps them;"
+                "Hands are topped up to {HAND_SIZE} at the start of the unit's turn; at the end of its turn the unit \
+                 discards all unplayed cards if an enemy is in sight; it keeps them when no enemy is in sight,"
             )),
             "{rules}"
         );
@@ -6469,21 +6673,26 @@ mod tests {
         assert_eq!(signs_line(&g), None);
         assert_eq!(g.snapshot()["signs"], serde_json::json!([]));
 
-        // One sign in each of the six sectors, 7 hexes away.
+        // One sign in each of the six sectors, 6 hexes away (out of sight, the far band).
         for (d, name) in crate::hex::DIRECTIONS.iter().zip(vision::DIRECTION_NAMES) {
-            let at = Hex::new(7 * d.q, 7 * d.r);
+            let at = Hex::new(6 * d.q, 6 * d.r);
             let g = ada_alone_with_a(at);
             assert!(!g.in_sight(g.test_entity(4)));
-            assert_eq!(g.signs(), [Sign { unit: 1, direction: name, band: "7-9" }]);
+            assert_eq!(g.signs(), [Sign { unit: 1, direction: name, band: "4-6", count: 1 }]);
             let line = signs_line(&g).expect("a SIGNS line");
-            assert_eq!(line, format!("SIGNS: Ada [1] senses movement to the {name}, 7-9 hexes away"));
-            assert_eq!(g.snapshot()["signs"], serde_json::json!([{ "unit": 1, "direction": name, "band": "7-9" }]));
+            assert_eq!(line, format!("SIGNS: Ada [1] senses movement to the {name}, 4-6 hexes away"));
+            assert_eq!(
+                g.snapshot()["signs"],
+                serde_json::json!([{ "unit": 1, "direction": name, "band": "4-6", "count": 1 }])
+            );
             // Never the position, the id or the state of the enemy.
             let json = g.snapshot()["signs"].to_string();
             for leak in [at.to_string(), format!("{} {}", at.q, at.r), "[4]".into(), "Blightling".into(), "dormant".into()] {
                 assert!(!line.contains(&leak) && !json.contains(&leak), "{leak}: {line} {json}");
             }
-            assert!(!json.contains("\"q\"") && !json.contains("pos") && !json.contains('4'), "{json}");
+            let snap = g.snapshot();
+            let keys: Vec<&String> = snap["signs"][0].as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["band", "count", "direction", "unit"], "{json}");
         }
 
         // An enemy in sight leaves no sign.
@@ -6492,21 +6701,23 @@ mod tests {
         // Hidden behind a rock 2 hexes away: band 1-3. Hidden 6 hexes away: band 4-6.
         let mut g = ada_alone_with_a(Hex::new(-2, 0));
         g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
-        assert_eq!(g.signs(), [Sign { unit: 1, direction: "W", band: "1-3" }]);
+        assert_eq!(g.signs(), [Sign { unit: 1, direction: "W", band: "1-3", count: 1 }]);
         let g = ada_alone_with_a(Hex::new(0, 6));
-        assert_eq!(g.signs(), [Sign { unit: 1, direction: "SE", band: "4-6" }]);
+        assert_eq!(g.signs(), [Sign { unit: 1, direction: "SE", band: "4-6", count: 1 }]);
 
         // The nearest squad unit senses; signs are sorted by unit id.
         let mut g = open_game();
         g.test_place(4, Hex::new(7, 0)); // Brask 6 away, Ada 7.
-        g.test_place(5, Hex::new(-8, 0)); // Ada 8 away, Cog 9.
+        g.test_place(5, Hex::new(-6, 0)); // Ada 6 away, Cog 7.
         assert_eq!(
             signs_line(&g).unwrap(),
-            "SIGNS: Ada [1] senses movement to the W, 7-9 hexes away; Brask [2] senses movement to the E, 4-6 hexes away"
+            "SIGNS: Ada [1] senses movement to the W, 4-6 hexes away; Brask [2] senses movement to the E, 4-6 hexes away"
         );
         // The rule is in the text.
         let text = g.render_text();
-        assert!(text.contains("\nSENSING: each hidden enemy within 9 hexes of the squad leaves a sign"), "{text}");
+        assert!(text.contains("\nSENSING: each hidden enemy within 6 hexes of the squad leaves a sign"), "{text}");
+        assert!(text.contains("band (1-3 or 4-6 hexes)") && text.contains("'(N hidden)'"), "{text}");
+        assert!(!text.contains("7-9"), "{text}");
     }
 
     #[test]
