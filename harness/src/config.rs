@@ -11,6 +11,29 @@ pub struct Config {
     pub logic: Logic,
     pub assets: Assets,
     pub limits: Limits,
+    #[serde(default)]
+    pub budget: Budget,
+}
+
+/// Optional limits. The harness checks them before each cycle.
+#[derive(Debug, Deserialize, Default)]
+pub struct Budget {
+    pub max_usd_per_run: Option<f64>,
+    pub max_usd_per_day: Option<f64>,
+    pub max_hours_per_run: Option<f64>,
+    /// Wait (or stop) when the 5-hour session usage reaches this percent.
+    pub max_session_percent: Option<f64>,
+    /// Wait (or stop) when the 7-day usage reaches this percent.
+    pub max_week_percent: Option<f64>,
+    /// "wait" (default): wait for the usage limit to reset. "stop": stop the run.
+    #[serde(default)]
+    pub on_usage_limit: Option<String>,
+}
+
+impl Budget {
+    pub fn stop_on_limit(&self) -> bool {
+        self.on_usage_limit.as_deref() == Some("stop")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +129,12 @@ impl Config {
             && m != "random"
         {
             return Err(format!("seeds must be \"random\" or a list of numbers, not '{m}'"));
+        }
+        if let Some(p) = &self.budget.on_usage_limit
+            && p != "wait"
+            && p != "stop"
+        {
+            return Err(format!("on_usage_limit must be \"wait\" or \"stop\", not '{p}'"));
         }
         if self.logic.player_agents == 0 || self.run.max_cycles == 0 || self.run.human_gate_every == 0 {
             return Err("player_agents, max_cycles and human_gate_every must be at least 1".into());
