@@ -507,7 +507,8 @@ fn render_status(entries: &[Value]) -> String {
     let mut roles: BTreeMap<(String, String), (u64, f64, u64)> = BTreeMap::new();
     let mut all = 0.0;
     for e in entries.iter().filter(|e| s(e, "type") == "agent") {
-        let k = (s(e, "role").to_string(), format!("{} / {}", s(e, "model"), s(e, "effort")));
+        let model = if s(e, "model").is_empty() { "not recorded (before the ledger)".to_string() } else { format!("{} / {}", s(e, "model"), s(e, "effort")) };
+        let k = (s(e, "role").to_string(), model);
         let r = roles.entry(k).or_default();
         r.0 += 1;
         r.1 += f(e, "cost_usd");
