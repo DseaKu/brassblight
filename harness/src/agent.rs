@@ -178,6 +178,24 @@ fn run_once(a: &AgentRun) -> AgentResult {
     res
 }
 
+/// One very small Haiku call that only measures the subscription usage. Not written to the ledger.
+pub fn probe_usage(cwd: &std::path::Path) -> Result<ledger::RateInfo, String> {
+    let r = run_once(&AgentRun {
+        label: "usage-probe".into(),
+        model: "haiku".into(),
+        effort: "low".into(),
+        tools: String::new(),
+        allowed: vec![],
+        disallowed: vec![],
+        mcp_config: None,
+        permission_mode: None,
+        prompt: "Reply with the single word ok.".into(),
+        cwd: cwd.to_path_buf(),
+        timeout: Duration::from_secs(120),
+    });
+    ledger::rate().ok_or_else(|| format!("no rate_limit_event in the output: {}", r.text))
+}
+
 /// Reads a stream-json transcript: stores the newest rate-limit values and returns the final result line.
 fn parse_stream(raw: &str) -> Option<Value> {
     let mut result = None;

@@ -1,6 +1,7 @@
 //! Brassblight development harness.
 //!
-//! Usage (from the repository root): cargo run -p brassblight-harness --release
+//! Usage (from the repository root): cargo run -p brassblight-harness --release [-- run|status|usage]
+//!   run (default): run cycles.  status: rewrite STATUS.md only.  usage: show the subscription usage.
 //! Reads harness.toml, runs cycles, and stops at the human gate.
 
 mod agent;
@@ -35,6 +36,45 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let limits = ledger::BudgetLimits {
+        usd_per_run: cfg.budget.max_usd_per_run,
+        usd_per_day: cfg.budget.max_usd_per_day,
+        hours_per_run: cfg.budget.max_hours_per_run,
+        session_percent: cfg.budget.max_session_percent,
+        week_percent: cfg.budget.max_week_percent,
+    };
+    // Commands that do not start a run.
+    match std::env::args().nth(1).as_deref() {
+        None | Some("run") => {}
+        Some("status") => {
+            ledger::init_view(&root, cfg.budget.stop_on_limit(), limits);
+            ledger::set_phase("STOPPED", "the harness is not running");
+            println!("STATUS.md written.");
+            return;
+        }
+        Some("usage") => {
+            ledger::init_view(&root, cfg.budget.stop_on_limit(), limits);
+            match agent::probe_usage(&root) {
+                Ok(r) => {
+                    println!("session (5 h): {:.0}%  resets {}", r.session_util * 100.0, ledger::fmt_time(r.session_reset));
+                    println!("week (7 d):    {:.0}%  resets {}", r.week_util * 100.0, ledger::fmt_time(r.week_reset));
+                    match ledger::over_threshold() {
+                        Some((why, reset)) => println!("THRESHOLD REACHED: {why}. A run would wait until {}.", ledger::fmt_time(reset)),
+                        None => println!("Below the thresholds: a run would start now."),
+                    }
+                }
+                Err(e) => {
+                    eprintln!("usage probe failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some(other) => {
+            eprintln!("unknown command '{other}'. Use: run (default), status, usage");
+            std::process::exit(2);
+        }
+    }
     match git(&root, &["status", "--porcelain"]) {
         Ok(s) if s.trim().is_empty() => {}
         Ok(s) => {
@@ -47,17 +87,7 @@ fn main() {
         }
     }
 
-    ledger::init(
-        &root,
-        cfg.budget.stop_on_limit(),
-        ledger::BudgetLimits {
-            usd_per_run: cfg.budget.max_usd_per_run,
-            usd_per_day: cfg.budget.max_usd_per_day,
-            hours_per_run: cfg.budget.max_hours_per_run,
-            session_percent: cfg.budget.max_session_percent,
-            week_percent: cfg.budget.max_week_percent,
-        },
-    );
+    ledger::init(&root, cfg.budget.stop_on_limit(), limits);
 
     let mut no_progress = 0;
     let mut stop_reason = String::new();

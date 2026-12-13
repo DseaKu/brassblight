@@ -71,11 +71,16 @@ fn ledger_path() -> PathBuf {
     root().join("runs/ledger.jsonl")
 }
 
-pub fn init(root: &Path, stop_on_limit: bool, budget: BudgetLimits) {
+/// Sets the paths and limits only. Writes nothing to the ledger.
+pub fn init_view(root: &Path, stop_on_limit: bool, budget: BudgetLimits) {
     let _ = ROOT.set(root.to_path_buf());
     let _ = UTC_OFFSET.set(local_utc_offset());
     let _ = BUDGET.set(budget);
     STOP_ON_LIMIT.store(stop_on_limit, Ordering::SeqCst);
+}
+
+pub fn init(root: &Path, stop_on_limit: bool, budget: BudgetLimits) {
+    init_view(root, stop_on_limit, budget);
     let t = now();
     if let Ok(mut l) = LIVE.lock() {
         l.run_start = t;
