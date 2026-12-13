@@ -41,7 +41,7 @@ agent_timeout_minutes = 30    # kill an agent session after this time
 
 [budget]
 # Subscription usage, as Claude Code reports it after each agent call.
-max_session_percent = 80      # wait (or stop) when the 5-hour session reaches this percent
+max_session_percent = 70      # wait (or stop) when the 5-hour session reaches this percent
 max_week_percent = 90         # wait (or stop) when the 7-day limit reaches this percent
 on_usage_limit = "wait"       # "wait": wait for the reset, then continue. "stop": end the run.
 # API-equivalent cost limits (optional). Remove a line to switch that limit off.
