@@ -29,20 +29,27 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 9 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3, 4-6 or 7-9 hexes), never the exact hex. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes. go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; with no enemy in sight the unit keeps them and only tops up to 2; a card costs 1 AP (aim, brace, jab). Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. Enemies start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows KILLS k/3 and the BLIGHT counter: it rises by 1 at the start of each round from round 4 (round 4 = 1) up to 12; at 12 each squad unit loses 1 HP at the start of each of its turns, so do not stay on the planet too long.Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes. go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; with no enemy in sight the unit keeps them and only tops up to 2; it also keeps them when no enemy was in sight at the start of its turn and it has fewer than 2 AP left (an enemy came into sight during the turn); a card costs 1 AP (aim, brace, jab). 'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack.Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action.";
+
+/// The end of the first line of the legal actions: `go` is never listed, `extract` only on L.
+const ALSO_AVAILABLE: &str =
+    "ALSO ALWAYS AVAILABLE: go q r (walk up to your AP toward a known hex; not listed), extract (on L)";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
 fn legal_actions_text(game: &Game) -> Option<String> {
     let label = game.active_label()?;
     let (ap, max_ap) = game.active_ap()?;
-    let piles = game.active_piles().map(|(d, x)| format!(" | cards: draw {d}, discard {x}")).unwrap_or_default();
+    let piles = game.active_piles().map(|(d, x)| format!(" | piles: draw {d}, discard {x}")).unwrap_or_default();
     let mut text = format!(
-        "LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool){piles} | not listed: {}\n",
-        brassblight_core::game::GO_RULE
+        "LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool){piles} | {ALSO_AVAILABLE}\n"
     );
     for a in &game.legal_actions() {
         text += &format!("  {:<14} AP {}  {}\n", a.action, a.ap_cost, a.description);
+    }
+    // Warnings about cards and AP that the end of the turn would waste.
+    for note in game.action_notes() {
+        text += &format!("{note}\n");
     }
     Some(text)
 }
@@ -190,12 +197,12 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, kills still needed, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 9 hexes.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, kills still needed, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more). The first line also shows KILLS k/3 and the BLIGHT counter (JSON 'blight': level and limit).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes.",
+            "description": "List all legal actions for the active unit, with AP cost: moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -635,7 +642,14 @@ mod tests {
         let (text, is_error) = s.call("observe", &json!({}));
         assert!(!is_error);
         assert!(text.contains("\nENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none\n"), "{text}");
-        assert!(text.contains("ROUND 1 | active unit: Ada [1] | AP 3/3 | draw 4, discard 0\n"), "{text}");
+        assert!(
+            text.contains(
+                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw 4, discard 0 | KILLS 0/3 | BLIGHT 0/12 (rises \
+                 by 1 each round from round 4)\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("\nBLIGHT: a squad-wide level"), "{text}");
         assert!(text.contains("\nFog: remembered hexes"), "{text}");
         assert!(text.contains("L landing zone"), "{text}");
         assert!(text.contains("\nVISION: "), "{text}");
@@ -656,16 +670,19 @@ mod tests {
         assert_eq!(tiles.iter().filter(|t| t["landing"] == true).count(), 12);
         assert_eq!(json["enemies_remaining"], 6);
         assert_eq!(json["kills_required"], 3);
+        assert_eq!(json["blight"], json!({ "level": 0, "limit": 12 }));
         assert_eq!(json["units"].as_array().unwrap().len(), 3);
         // The actions header shows the piles of the active unit, and extract is listed.
         let (list, _) = s.call("actions", &json!({}));
         assert!(
             list.starts_with(
-                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool) | cards: draw 4, discard 0 \
-                 | not listed: go q r = repeated move toward a known hex, up to your AP\n"
+                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool) | piles: draw 4, discard 0 \
+                 | ALSO ALWAYS AVAILABLE: go q r (walk up to your AP toward a known hex; not listed), extract (on L)\n"
             ),
             "{list}"
         );
+        // No enemy in sight: no HAND NOTE and no NOTE.
+        assert!(!list.contains("NOTE: "), "{list}");
         assert!(list.contains("\n  extract "), "{list}");
     }
 
@@ -758,7 +775,7 @@ mod tests {
         let instructions = INSTRUCTIONS;
         assert!(instructions.contains("'go <q> <r>' walks the active unit toward a known"), "{instructions}");
         let (list, _) = s.call("actions", &json!({}));
-        assert!(list.contains("not listed: go q r = repeated move toward a known hex, up to your AP"), "{list}");
+        assert!(list.lines().next().unwrap().contains("ALSO ALWAYS AVAILABLE: go q r (walk up to your AP"), "{list}");
         assert!(!list.contains("\n  go "), "{list}");
 
         // Ada goes to a visible plain or scrub hex 3 steps from (0, 0): the first one the walk reaches.
@@ -807,19 +824,91 @@ mod tests {
 
     #[test]
     fn observe_shows_signs() {
+        // No sign at the start: enemies start 8-10 hexes out, beyond the 6-hex sense range.
         let mut s = session(1);
-        let signs = s.game.snapshot()["signs"].clone();
-        assert!(!signs.as_array().unwrap().is_empty(), "seed 1 has a sign at the start: {signs}");
+        assert_eq!(s.game.snapshot()["signs"], json!([]));
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(!text.contains("\nSIGNS: "), "{text}");
+        // Ada scouts 3 hexes in one of the six directions until a sign appears.
+        let found = brassblight_core::hex::DIRECTIONS.iter().find_map(|d| {
+            let mut s = session(1);
+            let (_, is_error) = act(&mut s, &format!("go {} {}", 3 * d.q, 3 * d.r));
+            let signs = s.game.snapshot()["signs"].as_array().unwrap().clone();
+            (!is_error && !signs.is_empty()).then_some(s)
+        });
+        let mut s = found.expect("seed 1: a sign after Ada scouts 3 hexes in some direction");
         let (text, _) = s.call("observe", &json!({}));
         let line = text.lines().find(|l| l.starts_with("SIGNS: ")).expect("a SIGNS line");
         assert!(line.contains(" senses movement to the "), "{line}");
-        assert!(line.ends_with(" hexes away"), "{line}");
-        assert!(!line.contains("Blightling") && !line.contains('('), "{line}");
+        assert!(!line.contains("7-9"), "{line}");
+        assert!(!line.contains("Blightling"), "{line}");
+        // One part per sign; '(N hidden)' only on merged signs.
+        let signs = s.game.snapshot()["signs"].as_array().unwrap().clone();
+        let parts: Vec<&str> = line["SIGNS: ".len()..].split("; ").collect();
+        assert_eq!(parts.len(), signs.len(), "{line}");
+        for (part, sign) in parts.iter().zip(&signs) {
+            let n = sign["count"].as_u64().unwrap();
+            assert!(n >= 1, "{sign}");
+            if n >= 2 {
+                assert!(part.ends_with(&format!(" hexes away ({n} hidden)")), "{part}");
+            } else {
+                assert!(part.ends_with(" hexes away"), "{part}");
+            }
+        }
         assert!(text.contains("\"signs\":[{"), "{text}");
+        assert!(text.contains("\"count\":"), "{text}");
         // The rule is explained in observe and in the instructions.
         assert!(text.contains("\nSENSING: "), "{text}");
-        assert!(INSTRUCTIONS.contains("The SIGNS line shows signs of hidden enemies within 9 hexes"));
+        assert!(INSTRUCTIONS.contains("The SIGNS line shows signs of hidden enemies within 6 hexes"));
+        assert!(INSTRUCTIONS.contains("'(N hidden)'"));
+        assert!(INSTRUCTIONS.contains("BLIGHT"));
         assert!(tool_description("observe").contains("SIGNS"));
+    }
+
+    #[test]
+    fn actions_list_warns_about_cards_and_ap() {
+        // Each squad unit walks away from the landing zone until an enemy is in sight; then the
+        // list ends with the notes.
+        for seed in 1..=20 {
+            let mut s = session(seed);
+            for _ in 0..40 {
+                if s.game.outcome().is_some() {
+                    break;
+                }
+                let snap = s.game.snapshot();
+                let enemy_in_sight = snap["units"].as_array().unwrap().iter().any(|u| u["faction"] == "enemy");
+                let hand = snap["units"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|u| u["active"] == true)
+                    .map(|u| u["cards"]["hand"].as_array().unwrap().len())
+                    .unwrap_or(0);
+                let (list, _) = s.call("actions", &json!({}));
+                if !enemy_in_sight {
+                    assert!(!list.contains("NOTE: "), "{list}");
+                } else if hand > 0 && list.contains("HAND NOTE: ") {
+                    let note = list.lines().find(|l| l.starts_with("HAND NOTE: ")).unwrap();
+                    assert!(note.starts_with("HAND NOTE: at end of turn these cards would be discarded: "), "{note}");
+                    // The notes come after the listed actions.
+                    assert!(list.find("  end_turn ").unwrap() < list.find("HAND NOTE: ").unwrap(), "{list}");
+                    return;
+                }
+                // The move that ends farthest from (0, 0); with no move, end the turn.
+                let action = s
+                    .game
+                    .legal_actions()
+                    .into_iter()
+                    .filter_map(|a| match Action::parse(&a.action) {
+                        Ok(Action::Move { to }) => Some(to),
+                        _ => None,
+                    })
+                    .max_by_key(|to| (to.distance(Hex::new(0, 0)), std::cmp::Reverse(*to)))
+                    .map_or("end_turn".to_string(), |to| format!("move {} {}", to.q, to.r));
+                act(&mut s, &action);
+            }
+        }
+        panic!("no seed showed a HAND NOTE");
     }
 
     #[test]

@@ -17,8 +17,9 @@ use std::collections::BTreeSet;
 /// How far a squad unit sees, in hexes.
 pub const VISION_RANGE: i32 = 5;
 
-/// How far a squad unit senses hidden enemies (signs), in hexes.
-pub const SENSE_RANGE: i32 = 9;
+/// How far a squad unit senses hidden enemies (signs), in hexes. Enemies start 8-10 hexes from
+/// (0, 0), so the squad must scout before the first sign appears.
+pub const SENSE_RANGE: i32 = 6;
 
 /// The six sectors of `direction`, counter-clockwise from east, as on the text map.
 pub const DIRECTION_NAMES: [&str; 6] = ["E", "NE", "NW", "W", "SW", "SE"];
@@ -50,13 +51,12 @@ pub fn direction(from: Hex, to: Hex) -> Option<&'static str> {
     Some(DIRECTION_NAMES[i])
 }
 
-/// The distance band of a sign: `1-3`, `4-6` or `7-9` (bands of 3 hexes). `None` for 0 or beyond
+/// The distance band of a sign: `1-3` or `4-6` (bands of 3 hexes). `None` for 0 or beyond
 /// `SENSE_RANGE`.
 pub fn distance_band(d: i32) -> Option<&'static str> {
     match d {
         1..=3 => Some("1-3"),
-        4..=6 => Some("4-6"),
-        7..=SENSE_RANGE => Some("7-9"),
+        4..=SENSE_RANGE => Some("4-6"),
         _ => None,
     }
 }
@@ -274,12 +274,12 @@ mod tests {
             }
         }
         // Bands.
+        assert_eq!(SENSE_RANGE, 6);
         let bands: Vec<_> = (0..=10).map(distance_band).collect();
         assert_eq!(bands[0], None);
         assert_eq!(bands[1..4], [Some("1-3"); 3]);
         assert_eq!(bands[4..7], [Some("4-6"); 3]);
-        assert_eq!(bands[7..10], [Some("7-9"); 3]);
-        assert_eq!(bands[10], None);
+        assert_eq!(bands[7..], [None; 4]);
     }
 
     #[test]

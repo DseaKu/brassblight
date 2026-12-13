@@ -48,8 +48,11 @@ Options:
   Dormant enemies have no line.
 - **Panel (right):** round, the enemy count (remaining, kills still needed, out of sight) and the
   number of extracted units, turn order (the active unit between `>` and `<`, enemies out of sight
-  as `?`), the active unit with AP, hand and pile sizes, the units in sight, threats, a `Signs:`
-  line when hidden enemies are within 9 hexes (squad unit, direction, distance band; never a hex),
+  as `?`), the active unit with AP, hand and pile sizes, the units in sight, the squad minerals,
+  the blight counter (`Blight 2/12`: it rises by 1 each round from round 4; at 12 each squad unit
+  loses 1 HP at the start of each of its turns), threats, a `Signs:` line when hidden enemies are
+  within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
+  several hidden enemies share one sign; never a hex),
   the legal actions with the click or key that does each one (`go q r` has no click: it is a
   text-mode action), the last 10 events, and the result of your
   last input. When the game is over, the panel shows VICTORY, RETREAT (extracted with fewer than 3

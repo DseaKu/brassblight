@@ -29,6 +29,21 @@ fn line(text: impl Into<String>, style: Style) -> Line {
     Line { text: text.into(), style }
 }
 
+/// The `Signs:` line of hidden enemies, for example `Signs: Ada W 4-6 x2, Brask E 1-3`. `x2` and
+/// more only for merged signs; a missing `count` reads as 1. `None` when there are no signs.
+pub fn signs_line(view: &View) -> Option<String> {
+    let signs: Vec<String> = view
+        .signs
+        .iter()
+        .map(|s| {
+            let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
+            let count = if s.count >= 2 { format!(" x{}", s.count) } else { String::new() };
+            format!("{who} {} {}{count}", s.direction, s.band)
+        })
+        .collect();
+    (!signs.is_empty()).then(|| format!("Signs: {}", signs.join(", ")))
+}
+
 /// All panel lines for the current state of `session`.
 pub fn panel_lines(session: &Session) -> Vec<Line> {
     let game = &session.game;
@@ -102,6 +117,9 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         out.push(line(text, if u.is_squad() { Style::Normal } else { Style::Bad }));
     }
     out.push(line(format!("Squad minerals: {}", view.minerals), Style::Dim));
+    if view.blight.limit > 0 {
+        out.push(line(format!("Blight {}/{}", view.blight.level, view.blight.limit), Style::Dim));
+    }
 
     if view.outcome.is_none() {
         out.push(line("THREATS (enemies in sight, attacks on their next turn)", Style::Heading));
@@ -120,17 +138,8 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
             };
             out.push(line(text, if t.dormant { Style::Dim } else { Style::Bad }));
         }
-        // Signs of hidden enemies: one short line, only when there are signs.
-        let signs: Vec<String> = view
-            .signs
-            .iter()
-            .map(|s| {
-                let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
-                format!("{who} {} {}", s.direction, s.band)
-            })
-            .collect();
-        if !signs.is_empty() {
-            out.push(line(format!("Signs: {}", signs.join(", ")), Style::Accent));
+        if let Some(text) = signs_line(&view) {
+            out.push(line(text, Style::Accent));
         }
     }
 
@@ -195,15 +204,49 @@ mod tests {
 
     #[test]
     fn panel_shows_signs() {
-        // The first seed with a sign at the start; a seed without signs has no Signs line.
-        let with = (1..=40).map(Session::new).find(|s| !View::from_game(&s.game).signs.is_empty()).expect("a seed with signs");
+        // No sign at the start (enemies start beyond the sense range): no Signs line.
+        let start = Session::new(1);
+        assert!(View::from_game(&start.game).signs.is_empty());
+        assert!(!texts(&panel_lines(&start)).iter().any(|l| l.starts_with("Signs: ")));
+        // Ada scouts 3 hexes in one of the six directions until a sign appears.
+        let with = brassblight_core::hex::DIRECTIONS
+            .iter()
+            .find_map(|d| {
+                let mut s = Session::new(1);
+                let go = brassblight_core::Action::Go { to: Hex::new(3 * d.q, 3 * d.r) };
+                (s.game.act(&go).is_ok() && !View::from_game(&s.game).signs.is_empty()).then_some(s)
+            })
+            .expect("seed 1: a sign after Ada scouts 3 hexes");
         let lines = panel_lines(&with);
         let signs = texts(&lines).into_iter().find(|l| l.starts_with("Signs: ")).expect("a Signs line").to_string();
         let first = &View::from_game(&with.game).signs[0];
+        assert!(first.count >= 1);
         assert!(signs.contains(&format!(" {} {}", first.direction, first.band)), "{signs}");
         assert!(!signs.contains('('), "no positions: {signs}");
-        let without = (1..=40).map(Session::new).find(|s| View::from_game(&s.game).signs.is_empty()).expect("a seed without");
-        assert!(!texts(&panel_lines(&without)).iter().any(|l| l.starts_with("Signs: ")));
+
+        // A merged sign shows its count as x2; a sign without `count` (older JSON) reads as 1.
+        let mut json = with.game.snapshot();
+        json["signs"] = serde_json::json!([
+            { "unit": 1, "direction": "W", "band": "4-6", "count": 2 },
+            { "unit": 1, "direction": "E", "band": "1-3" }
+        ]);
+        let view: View = serde_json::from_value(json).unwrap();
+        assert_eq!(signs_line(&view).unwrap(), "Signs: Ada W 4-6 x2, Ada E 1-3");
+    }
+
+    #[test]
+    fn panel_shows_blight() {
+        let s = Session::new(4);
+        let t = panel_lines(&s);
+        let t = texts(&t);
+        let minerals = t.iter().position(|l| l.starts_with("Squad minerals: ")).unwrap();
+        assert_eq!(t[minerals + 1], "Blight 0/12");
+        assert_eq!(View::from_game(&s.game).blight.limit, 12);
+        // An older JSON state without `blight` still reads (no Blight line then).
+        let mut json = s.game.snapshot();
+        json.as_object_mut().unwrap().remove("blight");
+        let view: View = serde_json::from_value(json).unwrap();
+        assert_eq!((view.blight.level, view.blight.limit), (0, 0));
     }
 
     #[test]

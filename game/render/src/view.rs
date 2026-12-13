@@ -127,12 +127,23 @@ pub struct TileView {
     pub landing: bool,
 }
 
-/// A sign of a hidden enemy: the squad unit that senses it, a direction and a distance band.
+/// A sign of hidden enemies: the squad unit that senses them, a direction, a distance band and
+/// the number of hidden enemies behind the sign.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SignView {
     pub unit: u32,
     pub direction: String,
     pub band: String,
+    /// 0 when the JSON has no `count` (older states); read it as 1.
+    #[serde(default)]
+    pub count: u32,
+}
+
+/// The squad-wide blight (mutation clock).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct BlightView {
+    pub level: u32,
+    pub limit: u32,
 }
 
 impl TileView {
@@ -161,6 +172,9 @@ pub struct View {
     /// Unit ids in turn order; `None` for an enemy out of sight.
     pub turn_order: Vec<Option<u32>>,
     pub minerals: u32,
+    /// Level 0, limit 0 when the JSON has no `blight` (older states).
+    #[serde(default)]
+    pub blight: BlightView,
     pub kills: u32,
     pub kills_required: u32,
     pub enemies_remaining: u32,
