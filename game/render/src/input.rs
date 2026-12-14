@@ -255,22 +255,29 @@ mod tests {
     /// the active unit can be done with a click or a key.
     #[test]
     fn real_game_click_and_key() {
-        // Seed 1 after Ada walked out until an enemy is in her range (moves only, ends of turn
-        // between), so an attack is among the legal actions.
-        let mut game = Game::new(1);
-        for _ in 0..300 {
-            let legal = legal_actions(&game);
-            if legal.iter().any(|a| matches!(a, Action::Attack { .. })) {
-                break;
+        // The first seed in which the squad walks out until an enemy is in range of the active
+        // unit (moves only, ends of turn between), so an attack is among the legal actions.
+        let walk = |seed: u64| {
+            let mut game = Game::new(seed);
+            for _ in 0..300 {
+                if game.outcome().is_some() {
+                    return None;
+                }
+                let legal = legal_actions(&game);
+                if legal.iter().any(|a| matches!(a, Action::Attack { .. })) {
+                    return Some(game);
+                }
+                let view = View::from_game(&game);
+                let here = view.active().unwrap().pos;
+                let action = legal
+                    .into_iter()
+                    .find(|a| matches!(a, Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0))))
+                    .unwrap_or(Action::EndTurn);
+                game.act(&action).unwrap();
             }
-            let view = View::from_game(&game);
-            let here = view.active().unwrap().pos;
-            let action = legal
-                .into_iter()
-                .find(|a| matches!(a, Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0))))
-                .unwrap_or(Action::EndTurn);
-            game.act(&action).unwrap();
-        }
+            None
+        };
+        let game = (1..=20).find_map(walk).expect("a seed with an enemy in range");
         assert!(legal_actions(&game).iter().any(|a| matches!(a, Action::Attack { .. })), "an enemy in range");
         let view = View::from_game(&game);
         let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();

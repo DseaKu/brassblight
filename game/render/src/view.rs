@@ -144,6 +144,9 @@ pub struct SignView {
 pub struct BlightView {
     pub level: u32,
     pub limit: u32,
+    /// Rounds until the limit (0 at the limit). 0 in older JSON states without it.
+    #[serde(default)]
+    pub rounds_left: u32,
 }
 
 impl TileView {

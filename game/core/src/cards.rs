@@ -7,10 +7,11 @@
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
-//! the discard pile. At the end of its turn the unit discards all unplayed cards when an enemy is
-//! in sight; with no enemy in sight it keeps them, and the next draw only tops the hand up to
-//! `HAND_SIZE` (walking turns do not burn the deck). It also keeps them when an enemy came into
-//! sight during its turn and fewer AP than an attack costs are left.
+//! the discard pile. At the end of its turn the unit discards all unplayed cards when an awake
+//! enemy is in sight (a dormant enemy does not count); with no awake enemy in sight it keeps
+//! them, and the next draw only tops the hand up to `HAND_SIZE` (walking and scouting turns do
+//! not burn the deck). It also keeps them when an enemy came into sight or woke during its turn
+//! and fewer AP than an attack costs are left.
 
 use crate::rng::Rng;
 use bevy_ecs::prelude::*;
@@ -28,9 +29,10 @@ pub const HAND_SIZE: usize = 2;
 /// AP cost of every card.
 pub const CARD_AP: u32 = 1;
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
-pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; \
-     with no enemy in sight it keeps them and next turn only draws up to the hand size. \
-     It also keeps them when an enemy came into sight during its turn and too few AP are left for an attack. \
+pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an awake enemy is in \
+     sight (a dormant enemy does not count); with no awake enemy in sight it keeps them and next turn only draws up \
+     to the hand size. It also keeps them when an enemy came into sight or woke during its turn and too few AP are \
+     left for an attack. \
      A played card goes to the discard pile. \
      When the draw pile is empty, the discard pile is shuffled into a new draw pile.";
 
@@ -236,10 +238,11 @@ mod tests {
         assert!(DECK_CYCLE_TEXT.ends_with("the discard pile is shuffled into a new draw pile."));
         assert_eq!(
             DECK_CYCLE_TEXT,
-            "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; with no enemy in \
-             sight it keeps them and next turn only draws up to the hand size. It also keeps them when an enemy \
-             came into sight during its turn and too few AP are left for an attack. A played card goes to the \
-             discard pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile."
+            "At the end of its turn a unit discards all unplayed cards if an awake enemy is in sight (a dormant \
+             enemy does not count); with no awake enemy in sight it keeps them and next turn only draws up to the \
+             hand size. It also keeps them when an enemy came into sight or woke during its turn and too few AP \
+             are left for an attack. A played card goes to the discard pile. When the draw pile is empty, the \
+             discard pile is shuffled into a new draw pile."
         );
     }
 

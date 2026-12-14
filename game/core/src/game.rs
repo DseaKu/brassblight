@@ -302,6 +302,11 @@ impl fmt::Display for Action {
     }
 }
 
+/// What `speed` means, for the rules text, the UNITS header and the MCP instructions. Every unit
+/// has 3 AP (`Stats::max_ap`) and a move costs 1 AP.
+pub const SPEED_RULE: &str =
+    "speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn";
+
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
 const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex, \
@@ -322,12 +327,27 @@ pub struct Sign {
     pub count: u32,
 }
 
+/// What the squad saw before an action of a batch (`Game::batch_watch`), to find out whether the
+/// batch must stop (`Game::batch_stop_reason`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchWatch {
+    /// Ids of the awake enemies in sight.
+    awake_in_sight: Vec<u32>,
+    /// Ids of the dormant enemies in sight.
+    dormant_in_sight: Vec<u32>,
+    /// (id, name, HP) of each squad unit on the map, by id.
+    squad_hp: Vec<(u32, String, u32)>,
+    /// Kills so far.
+    kills: u32,
+}
+
 /// What happens to the unplayed hand of a squad unit at the end of its turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HandFate {
-    /// No enemy is in sight: the hand is kept.
+    /// No awake enemy is in sight (a dormant enemy does not count): the hand is kept.
     KeepNoEnemy,
-    /// An enemy is in sight, but none was at the start of the turn, and fewer than
+    /// An awake enemy is in sight, but none was at the start of the turn (it came into sight or
+    /// woke during the turn, for example after an attack on a dormant enemy), and fewer than
     /// `Action::ATTACK_AP` AP are left: the hand is kept.
     KeepNewSight,
     /// The unplayed hand goes to the discard pile.
@@ -338,7 +358,7 @@ impl HandFate {
     /// Why the hand is kept, for the end-of-turn event. Empty for `Discard`.
     fn reason(self) -> &'static str {
         match self {
-            HandFate::KeepNoEnemy => "no enemy in sight",
+            HandFate::KeepNoEnemy => "no awake enemy in sight",
             HandFate::KeepNewSight => "an enemy came into sight during the turn",
             HandFate::Discard => "",
         }
@@ -463,6 +483,8 @@ struct ThreatView {
 struct BlightView {
     level: u32,
     limit: u32,
+    /// Rounds until the limit (`Game::blight_rounds_left`); 0 at the limit.
+    rounds_left: u32,
 }
 
 #[derive(Serialize)]
@@ -533,10 +555,11 @@ pub struct Game {
     /// Squad-wide blight level (the mutation clock), `blight_for_round(round)`. Raised in
     /// `start_round`; no randomness.
     blight: u32,
-    /// True when an enemy was in sight when the active unit's turn started (`begin_turn`). At the
-    /// end of the turn a unit with fewer than `Action::ATTACK_AP` AP left keeps its unplayed hand
-    /// when this is false (an enemy came into sight during the turn).
-    enemy_at_turn_start: bool,
+    /// True when an awake (not dormant) enemy was in sight when the active unit's turn started
+    /// (`begin_turn`). At the end of the turn a unit with fewer than `Action::ATTACK_AP` AP left
+    /// keeps its unplayed hand when this is false (an awake enemy came into sight, or an enemy in
+    /// sight woke, during the turn).
+    awake_enemy_at_turn_start: bool,
     /// Tests only: rolls that `roll_percent` returns before it uses `rng`.
     #[cfg(test)]
     forced_rolls: VecDeque<u32>,
@@ -546,6 +569,9 @@ impl Game {
     pub const MAP_RADIUS: i32 = 12;
     /// Enemies spawn at least this far from (0, 0).
     pub const ENEMY_MIN_DISTANCE: i32 = 8;
+    /// Enemies spawn at most this far from (0, 0) (unless the map has too few candidates; see
+    /// `pick_enemy_hexes`).
+    pub const ENEMY_MAX_DISTANCE: i32 = 10;
     /// Enemies spawn at least this far from each other.
     pub const ENEMY_SPACING: i32 = 3;
     /// A dormant enemy wakes when a squad unit is at most this far away.
@@ -651,7 +677,7 @@ impl Game {
             kills: 0,
             extracted: Vec::new(),
             blight: 0,
-            enemy_at_turn_start: false,
+            awake_enemy_at_turn_start: false,
             #[cfg(test)]
             forced_rolls: VecDeque::new(),
         };
@@ -762,18 +788,33 @@ impl Game {
         (self.blight, MUTATION_LIMIT)
     }
 
-    /// `BLIGHT 2/12 (rises by 1 each round from round 4)`, with `; at the limit each squad unit
-    /// loses 1 HP at the start of its turn` added at the limit.
-    fn blight_text(&self) -> String {
-        let mut text = format!(
-            "BLIGHT {}/{MUTATION_LIMIT} (rises by 1 each round from round {})",
-            self.blight,
-            MUTATION_PER_ROUND_AFTER + 1
-        );
+    /// Rounds until the blight reaches `MUTATION_LIMIT`; 0 at the limit. While the blight rises
+    /// (level 1 and more) this is `MUTATION_LIMIT - level`. Before it starts to rise (level 0,
+    /// rounds 1 to `MUTATION_PER_ROUND_AFTER`) the rounds before the first rise are added, so the
+    /// number is always the real count of rounds under the normal clock.
+    pub fn blight_rounds_left(&self) -> u32 {
         if self.blight >= MUTATION_LIMIT {
-            text.insert_str(text.len() - 1, &format!("; at the limit: -{BLIGHT_BURN} HP to each squad unit at its turn start"));
+            0
+        } else if self.blight > 0 {
+            MUTATION_LIMIT - self.blight
+        } else {
+            (MUTATION_LIMIT + MUTATION_PER_ROUND_AFTER).saturating_sub(self.round).max(MUTATION_LIMIT)
         }
-        text
+    }
+
+    /// `BLIGHT 5/12 (limit in 7 rounds; at the limit each unit loses 1 HP per turn)`, or
+    /// `BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)` at the limit.
+    fn blight_text(&self) -> String {
+        if self.blight >= MUTATION_LIMIT {
+            format!("BLIGHT {}/{MUTATION_LIMIT} (limit reached: each unit loses {BLIGHT_BURN} HP per turn)", self.blight)
+        } else {
+            let n = self.blight_rounds_left();
+            let s = if n == 1 { "" } else { "s" };
+            format!(
+                "BLIGHT {}/{MUTATION_LIMIT} (limit in {n} round{s}; at the limit each unit loses {BLIGHT_BURN} HP per turn)",
+                self.blight
+            )
+        }
     }
 
     pub(crate) fn unit(&self, e: Entity) -> &Unit {
@@ -855,11 +896,11 @@ impl Game {
     /// Starts the active unit's turn: full AP, a log line, the blight burn (squad units, only at
     /// `MUTATION_LIMIT`), the card draw. A dormant enemy gets nothing (no AP, no log): it does
     /// nothing on its turn. A hunting enemy out of sight gets its AP, but no log line. Remembers
-    /// whether an enemy is in sight now (`enemy_at_turn_start`). A squad unit that the blight
+    /// whether an awake enemy is in sight now (`awake_enemy_at_turn_start`). A squad unit that the blight
     /// destroys loses its turn, and the next unit's turn starts (unless the game is over).
     fn begin_turn(&mut self) {
         let e = self.active_unit();
-        self.enemy_at_turn_start = self.enemy_in_sight();
+        self.awake_enemy_at_turn_start = self.awake_enemy_in_sight();
         if self.is_dormant(e) {
             return;
         }
@@ -933,9 +974,9 @@ impl Game {
     /// What happens to the active unit's unplayed hand if its turn ends with `ap_left` AP (see
     /// `HandFate`).
     fn hand_fate(&self, ap_left: u32) -> HandFate {
-        if !self.enemy_in_sight() {
+        if !self.awake_enemy_in_sight() {
             HandFate::KeepNoEnemy
-        } else if !self.enemy_at_turn_start && ap_left < Action::ATTACK_AP {
+        } else if !self.awake_enemy_at_turn_start && ap_left < Action::ATTACK_AP {
             HandFate::KeepNewSight
         } else {
             HandFate::Discard
@@ -943,9 +984,10 @@ impl Game {
     }
 
     /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
-    /// discards all unplayed cards when an enemy is in sight (logged as its own event after the
-    /// end-turn event), and the next unit's turn begins. It keeps them instead when no enemy is in
-    /// sight, or when no enemy was in sight at the start of its turn and it has fewer than
+    /// discards all unplayed cards when an awake enemy is in sight (logged as its own event after
+    /// the end-turn event), and the next unit's turn begins. It keeps them instead when no awake
+    /// enemy is in sight (dormant enemies do not count), or when no awake enemy was in sight at the
+    /// start of its turn and it has fewer than
     /// `Action::ATTACK_AP` AP left (an enemy came into sight during the turn). Brace stays until
     /// the unit's next turn starts. Returns the end-turn text; the discard is only an event.
     fn end_turn(&mut self) -> String {
@@ -988,9 +1030,18 @@ impl Game {
         msg
     }
 
-    /// True when at least one living enemy stands on a visible hex.
+    /// True when at least one living enemy (dormant or awake) stands on a visible hex.
+    #[cfg(test)]
     fn enemy_in_sight(&self) -> bool {
         self.units.iter().any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
+    }
+
+    /// True when at least one living enemy that is not dormant stands on a visible hex. Only these
+    /// enemies make a squad unit discard its unplayed hand: a dormant enemy does nothing on its turn.
+    fn awake_enemy_in_sight(&self) -> bool {
+        self.units
+            .iter()
+            .any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e) && !self.is_dormant(*e))
     }
 
     /// Lowers AP of `e` by `cost`. Returns the AP left.
@@ -1750,6 +1801,19 @@ impl Game {
         (text, hit)
     }
 
+    /// ` [wakes Blightling f]` when a squad unit on `to` would wake a dormant enemy that is in
+    /// sight (within `ALERT_RANGE`), with every such enemy by id. Empty otherwise. A dormant enemy
+    /// out of sight is never named.
+    fn wake_mark(&self, to: Hex) -> String {
+        let names: Vec<String> = self
+            .enemies_in_sight()
+            .into_iter()
+            .filter(|e| self.is_dormant(*e) && self.pos(*e).distance(to) <= Self::ALERT_RANGE)
+            .map(|e| self.unit(e).name.clone())
+            .collect();
+        if names.is_empty() { String::new() } else { format!(" [wakes {}]", names.join(", ")) }
+    }
+
     pub fn legal_actions(&self) -> Vec<ActionInfo> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -1759,7 +1823,7 @@ impl Game {
             .into_iter()
             .map(|a| {
                 let mut hit_chance = None;
-                let description = match &a {
+                let mut description = match &a {
                     Action::Move { to } => {
                         let t = self.map.get(*to).expect("tile");
                         format!("Move to the adjacent hex {to} ({t:?}). Arguments are absolute target coordinates.")
@@ -1824,6 +1888,11 @@ impl Game {
                     // Never in the legal list (see `act`).
                     Action::Go { .. } => GO_RULE.to_string(),
                 };
+                // Moves into the alert range of a dormant enemy in sight say so (go never: its
+                // result already names the enemy that woke).
+                if let Action::Move { to } | Action::Climb { to } | Action::Flank { to } = &a {
+                    description += &self.wake_mark(*to);
+                }
                 ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance }
             })
             .collect()
@@ -1839,7 +1908,7 @@ impl Game {
     ///   but fewer than `Action::ATTACK_AP`. The cards are the different cards in its hand that its
     ///   AP can pay, by their real cost. When the hand would be kept, the line says so.
     pub fn action_notes(&self) -> Vec<String> {
-        if self.outcome.is_some() || !self.enemy_in_sight() {
+        if self.outcome.is_some() || !self.awake_enemy_in_sight() {
             return Vec::new();
         }
         let me = self.active_unit();
@@ -1920,6 +1989,58 @@ impl Game {
         }
         self.run_enemy_turns();
         Ok(msg)
+    }
+
+    /// What the squad can see now that decides whether a batch of actions goes on
+    /// (`batch_stop_reason`). Holds only what players see.
+    pub fn batch_watch(&self) -> BatchWatch {
+        let enemies = self.enemies_in_sight();
+        let ids = |dormant: bool| -> Vec<u32> {
+            enemies.iter().filter(|e| self.is_dormant(**e) == dormant).map(|e| self.unit(*e).id).collect()
+        };
+        BatchWatch {
+            awake_in_sight: ids(false),
+            dormant_in_sight: ids(true),
+            squad_hp: self
+                .by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect())
+                .into_iter()
+                .map(|e| (self.unit(e).id, self.unit(e).name.clone(), self.vitals(e).hp))
+                .collect(),
+            kills: self.kills,
+        }
+    }
+
+    /// Why a batch of actions stops after the actions since `before` (`batch_watch`): the game is
+    /// over, an enemy in sight woke, an awake enemy came into sight, a squad unit lost HP or died,
+    /// or an enemy died. `None` when the batch goes on (a missed attack alone does not stop it).
+    /// Names only enemies in sight, so a stop never tells about a hidden enemy.
+    pub fn batch_stop_reason(&self, before: &BatchWatch) -> Option<String> {
+        let now = self.batch_watch();
+        let mut why: Vec<String> = Vec::new();
+        if let Some(outcome) = self.outcome {
+            why.push(format!("the game is over ({outcome})"));
+        }
+        let name = |id: u32| self.entity_by_id(id).map(|e| self.label(e)).unwrap_or_default();
+        let new_awake: Vec<u32> = now.awake_in_sight.iter().copied().filter(|id| !before.awake_in_sight.contains(id)).collect();
+        let (woke, came): (Vec<u32>, Vec<u32>) = new_awake.into_iter().partition(|id| before.dormant_in_sight.contains(id));
+        if !woke.is_empty() {
+            why.push(format!("enemy woke: {}", woke.into_iter().map(name).collect::<Vec<_>>().join(", ")));
+        }
+        if !came.is_empty() {
+            why.push(format!("awake enemy came into sight: {}", came.into_iter().map(name).collect::<Vec<_>>().join(", ")));
+        }
+        let extracted_now: Vec<u32> = self.extracted.iter().map(|(id, _)| *id).collect();
+        for (id, unit, hp) in &before.squad_hp {
+            match now.squad_hp.iter().find(|(x, _, _)| x == id) {
+                Some((_, _, now_hp)) if now_hp < hp => why.push(format!("{unit} lost HP ({hp} -> {now_hp})")),
+                None if !extracted_now.contains(id) => why.push(format!("{unit} died")),
+                _ => {}
+            }
+        }
+        if now.kills > before.kills {
+            why.push("an enemy died".to_string());
+        }
+        (!why.is_empty()).then(|| why.join("; "))
     }
 
     /// Does a legal action for the active unit and logs it, then updates the fog and wakes
@@ -2211,7 +2332,10 @@ impl Game {
              for the rest of the game.\n\
              SENSING: each hidden enemy within {SENSE_RANGE} hexes of the squad leaves a sign for the nearest squad \
              unit: the SIGNS line gives the direction as on the text map (E, NE, NW, W, SW, SE) and the distance \
-             band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band \
+             band (1-3 or 4-6 hexes), never the exact hex; direction = one of 6 sectors of 60 degrees around the \
+             squad unit, each centred on one neighbour direction of the map axes: E (q+1, r), NE (q+1, r-1), \
+             NW (q, r-1), W (q-1, r), SW (q-1, r+1), SE (q, r+1); a hex on the border of two sectors counts for \
+             the next sector counter-clockwise (E, NE, NW, W, SW, SE, E); hidden enemies with the same unit, direction and band \
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
              means no hidden enemy within {SENSE_RANGE} hexes.\n",
             Self::ALERT_RANGE
@@ -2286,7 +2410,7 @@ impl Game {
             active_unit: active.map(|e| self.unit(e).id),
             turn_order: self.order.iter().map(|e| self.in_sight(*e).then(|| self.unit(*e).id)).collect(),
             minerals: self.minerals,
-            blight: BlightView { level: self.blight, limit: MUTATION_LIMIT },
+            blight: BlightView { level: self.blight, limit: MUTATION_LIMIT, rounds_left: self.blight_rounds_left() },
             kills: self.kills,
             kills_required: Self::KILLS_REQUIRED,
             enemies_remaining: enemies,
@@ -2352,9 +2476,23 @@ impl Game {
         }
     }
 
-    /// Text view for AI agents and humans in a terminal.
+    /// Text view for AI agents and humans in a terminal: the first line, the ENEMIES line, the
+    /// rules (`rules_text`), then the state that changes during play (`play_text`).
     pub fn render_text(&self) -> String {
-        let active = self.outcome.is_none().then(|| self.active_unit());
+        self.head_text() + &self.rules_text() + &self.play_text()
+    }
+
+    /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING,
+    /// BLIGHT and Goal lines), for the result of each action: the first line, the ENEMIES line,
+    /// the turn order, UNITS, minerals, THREATS, SIGNS and the map, then `Rules: call observe.`.
+    /// Every line that changes during play is the same as in `render_text`.
+    pub fn render_text_compact(&self) -> String {
+        self.head_text() + &self.play_text() + "Rules: call observe.\n"
+    }
+
+    /// The first line (round, active unit, AP, piles, kills, blight; or GAME OVER) and the
+    /// ENEMIES line.
+    fn head_text(&self) -> String {
         let mut out = String::new();
         if let Some(outcome) = self.outcome {
             let title = outcome.to_string().to_uppercase();
@@ -2378,6 +2516,13 @@ impl Game {
             );
         }
         out += &self.enemies_line();
+        out
+    }
+
+    /// The fixed rules lines of `render_text`: RULES, HIT CHANCE, CARDS, VISION, DORMANT,
+    /// SENSING, BLIGHT and Goal. They depend only on the constants.
+    fn rules_text(&self) -> String {
+        let mut out = String::new();
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
@@ -2389,12 +2534,14 @@ impl Game {
              range (see 'range' in UNITS; range 1 = adjacent only) and in sight; terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all unplayed cards \
-             if an enemy is in sight, otherwise it keeps them; it also keeps them when no enemy was in sight at the \
-             start of its turn and it has fewer than {} AP left (an enemy came into sight during the turn); \
+             if an awake enemy is in sight (a dormant enemy does not count), otherwise it keeps them; it also keeps \
+             them when no awake enemy was in sight at the start of its turn and it has fewer than {} AP left (an \
+             enemy came into sight or woke during the turn); \
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
-             unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0.\n",
+             unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
+             {SPEED_RULE}.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
             Terrain::Ridge.glyph(),
@@ -2420,10 +2567,18 @@ impl Game {
              RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed.\n",
             k = Self::KILLS_REQUIRED
         );
+        out
+    }
+
+    /// The part of `render_text` that changes during play: the turn order, UNITS, minerals,
+    /// THREATS, SIGNS and the map.
+    fn play_text(&self) -> String {
+        let active = self.outcome.is_none().then(|| self.active_unit());
+        let mut out = String::new();
         out += &self.turn_order_text();
         out += "\n";
 
-        out += "UNITS\n";
+        out += &format!("UNITS ({SPEED_RULE})\n");
         for e in self.units.iter().filter(|e| self.in_sight(**e)) {
             let u = self.unit(*e);
             let s = self.stats(*e);
@@ -2559,13 +2714,19 @@ fn spawn(world: &mut World, id: u32, name: &str, faction: Faction, pos: Hex, sta
 /// Start hexes for `count` enemies, drawn with the seeded `rng` after the map and before the decks.
 ///
 /// Candidates are passable, not in `occupied`, reachable from (0, 0) by BFS over passable hexes,
-/// and at distance >= `Game::ENEMY_MIN_DISTANCE` from (0, 0). They are sorted by `Hex` order;
-/// each pick is `rng.below(len)` (one draw per enemy), and then the pick and every candidate
-/// closer than `Game::ENEMY_SPACING` to it are removed from the list. If there are too few
-/// candidates, the farthest free reachable hexes fill up the rest, without the spacing rule and
-/// without rng draws. (On a map that is nearly all rock, the farthest free passable hexes anywhere
-/// come last, so this never fails.)
+/// and at a distance from `Game::ENEMY_MIN_DISTANCE` to `Game::ENEMY_MAX_DISTANCE` from (0, 0).
+/// They are sorted by `Hex` order; each pick is `rng.below(len)` (one draw per enemy), and then
+/// the pick and every candidate closer than `Game::ENEMY_SPACING` to it are removed from the
+/// list. If there are too few candidates, the farthest free reachable hexes fill up the rest,
+/// without the spacing rule and without rng draws. (On a map that is nearly all rock, the
+/// farthest free passable hexes anywhere come last, so this never fails.)
 fn pick_enemy_hexes(map: &HexMap, occupied: &[Hex], count: usize, rng: &mut Rng) -> Vec<Hex> {
+    pick_enemy_hexes_within(map, occupied, count, Game::ENEMY_MAX_DISTANCE, rng)
+}
+
+/// `pick_enemy_hexes` with the first candidate pass limited to `max_distance` from (0, 0).
+/// `Game::MAP_RADIUS` gives the spawn rule of slice 3 and before (used for measurements).
+fn pick_enemy_hexes_within(map: &HexMap, occupied: &[Hex], count: usize, max_distance: i32, rng: &mut Rng) -> Vec<Hex> {
     let origin = Hex::new(0, 0);
     let reachable = map.bfs(origin, |h| map.is_passable(h));
     let free = |h: &Hex| map.is_passable(*h) && !occupied.contains(h);
@@ -2574,7 +2735,7 @@ fn pick_enemy_hexes(map: &HexMap, occupied: &[Hex], count: usize, rng: &mut Rng)
     let mut candidates: Vec<Hex> = reachable
         .keys()
         .copied()
-        .filter(|h| free(h) && h.distance(origin) >= Game::ENEMY_MIN_DISTANCE)
+        .filter(|h| free(h) && (Game::ENEMY_MIN_DISTANCE..=max_distance).contains(&h.distance(origin)))
         .collect();
     let mut picks = Vec::new();
     while picks.len() < count && !candidates.is_empty() {
@@ -2704,7 +2865,7 @@ impl Game {
         self.active = self.order.iter().position(|x| *x == e).expect("a unit in the turn order");
         let max_ap = self.stats(e).max_ap;
         self.world.get_mut::<Vitals>(e).expect("vitals").ap = max_ap;
-        self.enemy_at_turn_start = self.enemy_in_sight();
+        self.awake_enemy_at_turn_start = self.awake_enemy_in_sight();
     }
 
     /// Sets the blight level outside the normal clock.
@@ -2713,8 +2874,8 @@ impl Game {
     }
 
     /// Sets whether an enemy was in sight at the start of the active unit's turn.
-    pub(crate) fn test_set_enemy_at_turn_start(&mut self, seen: bool) {
-        self.enemy_at_turn_start = seen;
+    pub(crate) fn test_set_awake_enemy_at_turn_start(&mut self, seen: bool) {
+        self.awake_enemy_at_turn_start = seen;
     }
 
     /// The error text of a rejected action. Panics if the action is accepted.
@@ -2809,12 +2970,22 @@ mod tests {
     }
 
     /// Makes the map plain and puts Blightling f [9] at (-5, 0): in sight of Ada at (0, 0), but
-    /// outside `ALERT_RANGE` of the squad on its start hexes, so it stays dormant. With an enemy in
-    /// sight, unplayed cards are discarded at the end of a turn.
-    fn enemy_in_sight_far(g: &mut Game) {
+    /// outside `ALERT_RANGE` of the squad on its start hexes, so it stays dormant. A dormant enemy
+    /// does not make a unit discard its hand (see `enemy_in_sight_far`).
+    fn dormant_enemy_in_sight_far(g: &mut Game) {
         g.test_clear_map();
         g.test_place(9, Hex::new(-5, 0));
         assert!(g.enemy_in_sight() && g.is_dormant(g.test_entity(9)));
+        assert!(!g.awake_enemy_in_sight());
+    }
+
+    /// `dormant_enemy_in_sight_far`, then Blightling f wakes (it hunts on its turn, the last of
+    /// the round). With an awake enemy in sight, unplayed cards are discarded at the end of a turn.
+    /// The flag of the active unit's turn start is not changed.
+    fn enemy_in_sight_far(g: &mut Game) {
+        dormant_enemy_in_sight_far(g);
+        g.test_wake(9);
+        assert!(g.awake_enemy_in_sight());
     }
 
     /// The turn-order line of a text view.
@@ -2846,7 +3017,7 @@ mod tests {
 
     #[test]
     fn six_enemies_spawn_far_apart_and_deterministically() {
-        for seed in 1..=20 {
+        for seed in 1..=50 {
             let a = Game::new(seed);
             let b = Game::new(seed);
             // Positions at spawn: every enemy is dormant, so nobody has moved yet.
@@ -2871,6 +3042,8 @@ mod tests {
                 assert!(map.is_passable(*h), "seed {seed}: {h} not passable");
                 assert!(reachable.contains_key(h), "seed {seed}: {h} not reachable");
                 assert!(h.distance(ORIGIN) >= Game::ENEMY_MIN_DISTANCE, "seed {seed}: {h} too close");
+                // Every seed 1-50 has enough spaced candidates at distance 8-10 (no fallback).
+                assert!(h.distance(ORIGIN) <= Game::ENEMY_MAX_DISTANCE, "seed {seed}: {h} too far");
                 for other in &spots[..i] {
                     assert!(h.distance(*other) >= Game::ENEMY_SPACING, "seed {seed}: {h} too close to {other}");
                 }
@@ -2883,7 +3056,7 @@ mod tests {
             let ada = a.test_deck(1);
             assert_eq!([ada.hand.as_slice(), ada.draw.as_slice()].concat(), deck.draw, "seed {seed}");
         }
-        assert_eq!((Game::ENEMY_MIN_DISTANCE, Game::ENEMY_SPACING), (8, 3));
+        assert_eq!((Game::ENEMY_MIN_DISTANCE, Game::ENEMY_MAX_DISTANCE, Game::ENEMY_SPACING), (8, 10, 3));
 
         // Names, speeds and glyphs a-f.
         let g = Game::new(1);
@@ -3399,14 +3572,15 @@ mod tests {
         assert!(
             rules.contains(
                 "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn; \
-                 at the end of it the unit discards all unplayed cards if an enemy is in sight, otherwise it keeps \
-                 them;"
+                 at the end of it the unit discards all unplayed cards if an awake enemy is in sight (a dormant \
+                 enemy does not count), otherwise it keeps them;"
             ),
             "{rules}"
         );
         assert!(
             rules.ends_with(
-                "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0."
+                "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
+                 speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn."
             ),
             "{rules}"
         );
@@ -4477,7 +4651,7 @@ mod tests {
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
         assert!(rules.contains("card = 1 AP, play with 'play <card> [target]'"), "{rules}");
         assert!(rules.contains("a unit draws up to 2 cards at the start of its turn"), "{rules}");
-        assert!(rules.ends_with("a squad unit's turn ends automatically when its AP reaches 0."), "{rules}");
+        assert!(rules.ends_with(&format!("a squad unit's turn ends automatically when its AP reaches 0; {SPEED_RULE}.")), "{rules}");
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         for c in Card::ALL {
             assert!(cards_line.contains(&c.rules_text()), "{cards_line}");
@@ -4503,8 +4677,8 @@ mod tests {
         assert_eq!(
             lines[0],
             format!(
-                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0/3 | BLIGHT 0/12 (rises \
-                 by 1 each round from round 4)",
+                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0/3 | BLIGHT 0/12 (limit \
+                 in 14 rounds; at the limit each unit loses 1 HP per turn)",
                 d.draw.len()
             )
         );
@@ -4878,10 +5052,11 @@ mod tests {
         assert!(cards_line.contains("discard pile is shuffled into a new draw pile"), "{cards_line}");
         assert!(
             cards_line.ends_with(
-                "At the end of its turn a unit discards all unplayed cards if an enemy is in sight; with no enemy in \
-                 sight it keeps them and next turn only draws up to the hand size. It also keeps them when an enemy \
-                 came into sight during its turn and too few AP are left for an attack. A played card goes to the \
-                 discard pile. When the draw pile is empty, the discard pile is shuffled into a new draw pile."
+                "At the end of its turn a unit discards all unplayed cards if an awake enemy is in sight (a dormant \
+                 enemy does not count); with no awake enemy in sight it keeps them and next turn only draws up to the \
+                 hand size. It also keeps them when an enemy came into sight or woke during its turn and too few AP \
+                 are left for an attack. A played card goes to the discard pile. When the draw pile is empty, the \
+                 discard pile is shuffled into a new draw pile."
             ),
             "{cards_line}"
         );
@@ -5449,7 +5624,7 @@ mod tests {
             .position(|l| *l == "SQUAD MINERALS: 0 (collected by mining; no use in this fight yet)")
             .expect("a SQUAD MINERALS line");
         // After the UNITS list, before the map.
-        let units = lines.iter().position(|l| *l == "UNITS").expect("UNITS");
+        let units = lines.iter().position(|l| l.starts_with("UNITS (")).expect("UNITS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(units < minerals && minerals < map, "{text}");
         let snap = g.snapshot();
@@ -5636,7 +5811,7 @@ mod tests {
         g.test_set_hand(1, &[Card::Brace]);
         assert_eq!(
             end_turn(&g),
-            "End the turn of the active unit (1 AP unused, lost; no enemy in sight, unplayed cards kept: brace)."
+            "End the turn of the active unit (1 AP unused, lost; no awake enemy in sight, unplayed cards kept: brace)."
         );
 
         // An enemy came into sight during the turn and 1 AP is left: the hand is kept.
@@ -5650,7 +5825,7 @@ mod tests {
         );
 
         // An enemy in sight since the turn start: AP left and cards in hand.
-        g.test_set_enemy_at_turn_start(true);
+        g.test_set_awake_enemy_at_turn_start(true);
         assert_eq!(end_turn(&g), "End the turn of the active unit (1 AP unused, lost; unplayed cards discarded: brace).");
 
         // 0 AP and cards in hand.
@@ -5672,14 +5847,14 @@ mod tests {
         assert!(
             rules.contains(&format!(
                 "a unit draws up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all \
-                 unplayed cards if an enemy is in sight, otherwise it keeps them;"
+                 unplayed cards if an awake enemy is in sight (a dormant enemy does not count), otherwise it keeps them;"
             )),
             "{rules}"
         );
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         assert!(cards_line.contains(DECK_CYCLE_TEXT), "{cards_line}");
         assert!(
-            cards_line.contains("At the end of its turn a unit discards all unplayed cards if an enemy is in sight;"),
+            cards_line.contains("At the end of its turn a unit discards all unplayed cards if an awake enemy is in sight"),
             "{cards_line}"
         );
         assert!(!cards_line.contains("stay in the hand"), "{cards_line}");
@@ -6325,7 +6500,7 @@ mod tests {
         assert_eq!(texts[0], msg);
         assert_eq!(texts[1], format!("{name} ends the turn (all AP used)."));
         // No enemy is in sight: the hand is kept, and no discard is logged.
-        assert_eq!(texts[2], format!("{name} keeps the unplayed hand (no enemy in sight): {hand}."));
+        assert_eq!(texts[2], format!("{name} keeps the unplayed hand (no awake enemy in sight): {hand}."));
         assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
         assert_eq!(texts[3], format!("Round {round}: {next_name}'s turn (3 AP)."));
         assert_ne!(g.active_unit(), x);
@@ -6805,7 +6980,7 @@ mod tests {
         let first = g.events().len();
         g.test_act("end_turn");
         let texts = &g.test_event_texts()[first..];
-        assert_eq!(texts[..2], ["Ada ends the turn (2 AP unused, lost).", "Ada keeps the unplayed hand (no enemy in sight): jab."]);
+        assert_eq!(texts[..2], ["Ada ends the turn (2 AP unused, lost).", "Ada keeps the unplayed hand (no awake enemy in sight): jab."]);
         assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
         let d = g.test_deck(1);
         assert_eq!((d.hand.as_slice(), d.aimed), ([Jab].as_slice(), false), "aim still ends with the turn");
@@ -6967,22 +7142,44 @@ mod tests {
             let first = text.lines().next().unwrap();
             assert!(first.contains("| piles: draw "), "{first}");
             assert!(first.contains(" | KILLS 0/3 | "), "{first}");
-            assert!(first.contains(&format!("BLIGHT {level}/12 (rises by 1 each round from round 4")), "{first}");
+            // The real number of rounds until the limit (round 15).
+            let left = 15u32.saturating_sub(g.round());
+            assert_eq!(g.blight_rounds_left(), left, "round {}", g.round());
+            if level > 0 {
+                assert_eq!(left, 12 - level);
+            }
+            if level < limit {
+                let s = if left == 1 { "" } else { "s" };
+                let header = format!("BLIGHT {level}/12 (limit in {left} round{s}; at the limit each unit loses 1 HP per turn)");
+                assert!(first.ends_with(&header), "{first}");
+            } else {
+                assert!(first.ends_with("BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)"), "{first}");
+            }
             let json = g.snapshot();
-            assert_eq!(json["blight"], serde_json::json!({ "level": level, "limit": 12 }));
+            assert_eq!(json["blight"], serde_json::json!({ "level": level, "limit": 12, "rounds_left": left }));
             g.test_act("end_turn");
         }
         assert_eq!(g.blight(), (12, 12));
+        assert_eq!(g.snapshot()["blight"]["rounds_left"], 0);
         let texts = g.test_event_texts();
-        assert!(texts.contains(&"The blight grows: BLIGHT 1/12 (rises by 1 each round from round 4)."), "{texts:?}");
+        assert!(
+            texts.contains(&"The blight grows: BLIGHT 1/12 (limit in 11 rounds; at the limit each unit loses 1 HP per turn)."),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&"The blight grows: BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)."));
         assert_eq!(texts.iter().filter(|t| t.starts_with("The blight grows: ")).count(), 12);
         assert!(texts.iter().any(|t| t.starts_with("The squad is overrun by the blight")));
         // The rule is in the text, and no new fixed text names a single Blightling.
         let text = g.render_text();
         assert!(text.contains("\nBLIGHT: a squad-wide level"), "{text}");
-        assert!(text.contains("at the limit: -1 HP to each squad unit at its turn start"), "{text}");
+        assert!(text.contains("that rises by 1 at the start of each round from round 4"), "{text}");
         for t in texts.iter().filter(|t| t.contains("blight")) {
             assert!(!t.contains("Blightling"), "{t}");
+        }
+        // An outside level (tests only): rounds_left is 12 - level.
+        for level in 1..=12 {
+            g.test_set_blight(level);
+            assert_eq!(g.snapshot()["blight"]["rounds_left"], 12 - level);
         }
     }
 
@@ -7078,7 +7275,7 @@ mod tests {
         // An enemy in sight since the turn start (5 hexes away, so jab cannot reach it).
         let mut g = Game::new(1);
         enemy_in_sight_far(&mut g);
-        g.test_set_enemy_at_turn_start(true);
+        g.test_set_awake_enemy_at_turn_start(true);
         g.test_set_hand(1, &[Aim, Jab]);
         assert_eq!(
             g.action_notes(),
@@ -7097,7 +7294,7 @@ mod tests {
         use Card::{Aim, Jab};
         let mut g = Game::new(1);
         enemy_in_sight_far(&mut g);
-        g.test_set_enemy_at_turn_start(true);
+        g.test_set_awake_enemy_at_turn_start(true);
         g.test_set_hand(1, &[Jab, Aim]);
         // 2 AP: an attack fits, no NOTE.
         g.test_set_ap(1, 2);
@@ -7125,6 +7322,10 @@ mod tests {
         g.test_act("go -5 0");
         assert_eq!((active_name(&g), g.vitals(g.test_entity(1)).ap), ("Ada", 1));
         assert!(g.enemy_in_sight());
+        // Still dormant: no note at all. Awake (for example after an attack): the rule below.
+        assert!(g.action_notes().is_empty());
+        g.test_wake(4);
+        assert!(g.awake_enemy_in_sight());
         // Nothing would be lost, so no HAND NOTE; the NOTE says the hand is kept.
         let notes = g.action_notes();
         assert_eq!(
@@ -7150,7 +7351,7 @@ mod tests {
         assert_eq!(d.hand, [Aim, Jab]);
         assert!(d.hand.len() <= HAND_SIZE);
         // The enemy was in sight at this turn start: the old discard rule applies again.
-        assert!(g.enemy_at_turn_start);
+        assert!(g.awake_enemy_at_turn_start);
         g.test_set_ap(1, 1);
         g.test_act("end_turn");
         assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: aim, jab."));
@@ -7165,7 +7366,7 @@ mod tests {
         while active_name(&g) != "Ada" || g.round() < 2 {
             g.test_act("end_turn");
         }
-        assert!(g.enemy_at_turn_start);
+        assert!(g.awake_enemy_at_turn_start);
         g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
         // Spend AP down to 1 with no card played: the hand is still discarded.
         g.test_set_ap(1, 1);
@@ -7223,5 +7424,303 @@ mod tests {
         assert!(with_sign.len() < 20, "{with_sign:?}");
         assert_eq!(blight_for_round(8), 5);
         assert_eq!((1..).find(|r| blight_for_round(*r) == MUTATION_LIMIT), Some(15));
+    }
+
+    // ----- Expedition slice 4: dormant enemies keep hands, closer spawns, wake marks, compact text -----
+
+    #[test]
+    fn dormant_enemy_in_sight_keeps_the_hand() {
+        use Card::{Aim, Brace, Jab};
+        // Blightling f dormant 5 hexes west of Ada, in sight; no awake enemy.
+        let mut g = Game::new(1);
+        dormant_enemy_in_sight_far(&mut g);
+        g.test_make_active(1);
+        assert!(!g.awake_enemy_at_turn_start);
+        g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
+        // No HAND NOTE and no 1-AP NOTE with only a dormant enemy in sight.
+        assert!(g.action_notes().is_empty());
+        g.test_set_ap(1, 1);
+        assert!(g.action_notes().is_empty());
+        let first = g.events().len();
+        g.test_act("end_turn");
+        let texts = &g.test_event_texts()[first..];
+        assert_eq!(
+            texts[..2],
+            ["Ada ends the turn (1 AP unused, lost).", "Ada keeps the unplayed hand (no awake enemy in sight): aim, jab."]
+        );
+        assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
+        assert!(g.is_dormant(g.test_entity(9)));
+        // Next turn: the hand is full and never above HAND_SIZE.
+        while active_name(&g) != "Ada" {
+            g.test_act("end_turn");
+        }
+        let d = g.test_deck(1);
+        assert_eq!(d.hand, [Aim, Jab]);
+        assert!(d.hand.len() <= HAND_SIZE);
+        assert_eq!(pile_sizes(&g, 1), (HAND_SIZE, 2, 0));
+    }
+
+    #[test]
+    fn awake_enemy_in_sight_at_turn_start_still_discards() {
+        use Card::{Aim, Brace, Jab};
+        let mut g = Game::new(1);
+        enemy_in_sight_far(&mut g);
+        g.test_make_active(1);
+        assert!(g.awake_enemy_at_turn_start);
+        g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
+        g.test_act("end_turn");
+        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: aim, jab."));
+        assert!(!g.test_event_texts().iter().any(|t| t.starts_with("Ada keeps")));
+    }
+
+    #[test]
+    fn attack_wakes_a_dormant_enemy_and_the_hand_is_kept() {
+        use Card::{Aim, Brace, Jab};
+        // Blightling f dormant 2 hexes west of Ada (set dormant by the test), in sight.
+        let mut g = Game::new(1);
+        g.test_clear_map();
+        g.test_place(9, Hex::new(-2, 0));
+        g.test_set_dormant(9);
+        g.test_make_active(1);
+        assert!(!g.awake_enemy_at_turn_start && !g.awake_enemy_in_sight());
+        g.test_set_piles(1, &[Jab, Brace], &[Aim, Brace], &[]);
+        g.test_force_rolls(&[0]);
+        g.test_act("attack 9");
+        // It woke; Ada has 1 AP left.
+        assert!(!g.is_dormant(g.test_entity(9)));
+        assert_eq!((active_name(&g), g.vitals(g.test_entity(1)).ap), ("Ada", 1));
+        let notes = g.action_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].ends_with("Ending the turn now keeps the hand (an enemy came into sight during the turn)."), "{notes:?}");
+        let first = g.events().len();
+        g.test_act("end_turn");
+        let texts = &g.test_event_texts()[first..];
+        assert_eq!(texts[1], "Ada keeps the unplayed hand (an enemy came into sight during the turn): aim, brace.");
+        // Ada's next turn: an awake enemy is in sight at its start, the hand is not above HAND_SIZE.
+        while g.outcome().is_none() && active_name(&g) != "Ada" {
+            g.test_act("end_turn");
+        }
+        assert!(g.test_deck(1).hand.len() <= HAND_SIZE);
+        assert_eq!(g.test_deck(1).hand, [Aim, Brace]);
+        assert!(g.awake_enemy_at_turn_start);
+    }
+
+    #[test]
+    fn replay_gives_the_same_hands() {
+        for seed in [1, 3, 7] {
+            let (_, script) = sign_walk(seed, 10);
+            let run = || {
+                let mut g = Game::new(seed);
+                for action in &script {
+                    g.act(action).unwrap();
+                }
+                g
+            };
+            let (a, b) = (run(), run());
+            for id in (1..=3).filter(|id| a.entity_by_id(*id).is_some()) {
+                let (da, db) = (a.test_deck(id), b.test_deck(id));
+                assert_eq!((&da.hand, &da.draw, &da.discard), (&db.hand, &db.draw, &db.discard), "seed {seed}");
+            }
+            assert_eq!(a.events(), b.events());
+            assert_eq!(a.awake_enemy_at_turn_start, b.awake_enemy_at_turn_start);
+            assert_eq!(a.rng.clone().next_u64(), b.rng.clone().next_u64());
+        }
+    }
+
+    #[test]
+    fn enemies_spawn_8_to_10_hexes_out_on_the_same_map() {
+        for seed in 1..=50 {
+            let g = Game::new(seed);
+            let map = Game::generate_map(&mut Rng::new(seed));
+            assert_eq!(g.map.iter().collect::<Vec<_>>(), map.iter().collect::<Vec<_>>(), "seed {seed}");
+            let reachable = map.bfs(ORIGIN, |h| map.is_passable(h));
+            let spots: Vec<Hex> = (4..=9).map(|id| g.pos(g.test_entity(id))).collect();
+            for (i, h) in spots.iter().enumerate() {
+                assert!((8..=10).contains(&h.distance(ORIGIN)), "seed {seed}: {h}");
+                assert!(reachable.contains_key(h) && map.is_passable(*h), "seed {seed}: {h}");
+                assert!(spots[..i].iter().all(|o| o.distance(*h) >= 3), "seed {seed}: {h}");
+            }
+            assert_eq!(g.test_dormant_ids(), [4, 5, 6, 7, 8, 9], "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn moves_into_the_alert_range_of_a_dormant_enemy_carry_a_wake_mark() {
+        // Blightling a dormant at (-5, 0): in sight of Ada, 5 hexes away.
+        let mut g = open_game();
+        g.test_place(4, Hex::new(-5, 0));
+        assert!(g.in_sight(g.test_entity(4)) && g.is_dormant(g.test_entity(4)));
+        let wake = info_for(&g, "move -1 0").description;
+        assert!(wake.ends_with(" [wakes Blightling a]"), "{wake}");
+        let calm = info_for(&g, "move 0 -1").description;
+        assert!(!calm.contains("[wakes"), "{calm}");
+        // An awake enemy gets no mark.
+        g.test_wake(4);
+        assert!(!info_for(&g, "move -1 0").description.contains("[wakes"));
+
+        // A climb onto a ridge in the range carries it too: Blightling c at (-3, -2), 5 hexes from
+        // Ada, 4 from the ridge at (0, -1).
+        let mut g = open_game();
+        g.test_place(6, Hex::new(-3, -2));
+        g.test_set_terrain(Hex::new(0, -1), Terrain::Ridge);
+        assert!(g.in_sight(g.test_entity(6)) && g.is_dormant(g.test_entity(6)));
+        let climb = info_for(&g, "climb 0 -1").description;
+        assert!(climb.ends_with(" [wakes Blightling c]"), "{climb}");
+
+        // A dormant enemy out of sight (behind a rock) is never named, even in its range.
+        let mut g = open_game();
+        g.test_place(5, Hex::new(0, -5));
+        g.test_set_terrain(Hex::new(0, -3), Terrain::Rock);
+        assert!(!g.in_sight(g.test_entity(5)) && g.is_dormant(g.test_entity(5)));
+        assert_eq!(Hex::new(0, -1).distance(Hex::new(0, -5)), Game::ALERT_RANGE);
+        for a in g.legal_actions() {
+            assert!(!a.description.contains("[wakes") && !a.description.contains("Blightling"), "{}", a.description);
+        }
+    }
+
+    #[test]
+    fn compact_text_has_the_state_without_the_rules() {
+        let mut g = open_game();
+        g.test_place(4, Hex::new(-7, 0));
+        g.test_act("go -1 0");
+        let (full, compact) = (g.render_text(), g.render_text_compact());
+        assert!(compact.contains("\nSIGNS: "), "{compact}");
+        let rules = ["RULES:", "HIT CHANCE:", "CARDS:", "VISION:", "DORMANT:", "SENSING:", "BLIGHT:", "Goal:"];
+        for prefix in rules {
+            assert!(full.lines().any(|l| l.starts_with(prefix)), "{prefix} in full");
+            assert!(!compact.lines().any(|l| l.starts_with(prefix)), "{prefix} in compact");
+        }
+        assert_eq!(compact.lines().next(), full.lines().next());
+        assert!(compact.starts_with("ROUND 1 | active unit: "), "{compact}");
+        for part in ["\nENEMIES: ", "\nUNITS (", "\nTHREATS (", "\nMAP (", "\n  r=  0 | ", "\nTurn order "] {
+            assert!(compact.contains(part) && full.contains(part), "{part}");
+        }
+        assert!(compact.ends_with("\nRules: call observe.\n"), "{compact}");
+        // All other lines are the same as in the full text, in the same order.
+        let kept: Vec<&str> = full.lines().filter(|l| !rules.iter().any(|p| l.starts_with(p))).collect();
+        let mut compact_lines: Vec<&str> = compact.lines().collect();
+        assert_eq!(compact_lines.pop(), Some("Rules: call observe."));
+        assert_eq!(compact_lines, kept);
+        assert!(compact.len() < full.len());
+    }
+
+    #[test]
+    fn units_header_and_rules_explain_speed_and_sectors() {
+        let text = Game::new(1).render_text();
+        assert!(text.contains(&format!("\nUNITS ({SPEED_RULE})\n")), "{text}");
+        let sensing = text.lines().find(|l| l.starts_with("SENSING: ")).unwrap();
+        assert!(sensing.contains("one of 6 sectors of 60 degrees around the squad unit"), "{sensing}");
+        assert!(sensing.contains("E (q+1, r), NE (q+1, r-1), NW (q, r-1), W (q-1, r), SW (q-1, r+1), SE (q, r+1)"));
+        // The sector rule is the one of `vision::direction`: centred on the neighbour directions,
+        // a border hex counts for the next sector counter-clockwise.
+        for (d, name) in crate::hex::DIRECTIONS.iter().zip(vision::DIRECTION_NAMES) {
+            assert_eq!(vision::direction(ORIGIN, *d), Some(name));
+        }
+        assert_eq!(vision::direction(ORIGIN, Hex::new(2, -1)), Some("NE"));
+        assert_eq!(vision::direction(ORIGIN, Hex::new(1, 1)), Some("E"));
+        // No fixed text names a single Blightling ("Blightling a" and so on).
+        for l in text.lines().filter(|l| l.starts_with("SENSING") || l.starts_with("UNITS") || l.starts_with("RULES")) {
+            for c in 'a'..='f' {
+                assert!(!l.contains(&format!("Blightling {c}")), "{l}");
+            }
+        }
+    }
+
+    /// Plays `sign_policy` in calls of up to 3 actions, the way a player batches one `go` per
+    /// unit: a call stops early when `batch_stop_reason` says so. Returns the call of the first
+    /// wake (any enemy) and of the first kill, within `max_calls`.
+    fn batched_sign_walk(seed: u64, max_calls: u32) -> (Option<u32>, Option<u32>) {
+        let mut g = Game::new(seed);
+        let (mut wake, mut kill) = (None, None);
+        for call in 1..=max_calls {
+            for _ in 0..3 {
+                if g.outcome().is_some() {
+                    break;
+                }
+                let watch = g.batch_watch();
+                let action = sign_policy(&g);
+                g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: {action}: {e}"));
+                if wake.is_none() && g.test_dormant_ids().len() < Game::ENEMIES.len() {
+                    wake = Some(call);
+                }
+                if kill.is_none() && g.kills() > 0 {
+                    kill = Some(call);
+                }
+                if g.batch_stop_reason(&watch).is_some() {
+                    break;
+                }
+            }
+            if kill.is_some() || g.outcome().is_some() {
+                break;
+            }
+        }
+        (wake, kill)
+    }
+
+    /// `(min, median, max)` of a list (the upper median for an even length).
+    fn spread(mut v: Vec<i32>) -> (i32, i32, i32) {
+        v.sort_unstable();
+        (v[0], v[v.len() / 2], v[v.len() - 1])
+    }
+
+    /// Slice 4 numbers for seeds 1-20 (run with `--nocapture` to see them).
+    #[test]
+    fn slice4_measurements() {
+        // 1. Spawn distances before (8 to the map edge) and after (8-10).
+        for (label, max) in [("before (8..12)", Game::MAP_RADIUS), ("after (8..10)", Game::ENEMY_MAX_DISTANCE)] {
+            let (mut nearest, mut all, mut medians) = (Vec::new(), Vec::new(), Vec::new());
+            for seed in 1..=20 {
+                let mut rng = Rng::new(seed);
+                let map = Game::generate_map(&mut rng);
+                let spots = pick_enemy_hexes_within(&map, &Game::SQUAD_START, 6, max, &mut rng);
+                let d: Vec<i32> = spots.iter().map(|h| h.distance(ORIGIN)).collect();
+                nearest.push(*d.iter().min().unwrap());
+                medians.push(spread(d.clone()).1);
+                all.extend(d);
+            }
+            println!(
+                "{label}: nearest enemy {:?}, all 6 enemies {:?}, per-seed median {:?} (min, median, max)",
+                spread(nearest),
+                spread(all),
+                spread(medians)
+            );
+        }
+
+        // 2. Three walkers from (0, 0), 3 hexes per round straight out in 3 directions 120 degrees
+        //    apart (terrain and fog ignored): the round in which one of them is first within
+        //    SENSE_RANGE of an enemy (a sign, or the enemy in sight).
+        for (label, dirs) in [("E, NW, SW", [0, 2, 4]), ("NE, W, SE", [1, 3, 5])] {
+            let mut within3 = 0;
+            let mut rounds = Vec::new();
+            for seed in 1..=20 {
+                let g = Game::new(seed);
+                let first = dirs.iter().filter_map(|i| rounds_to_first_sign(&g, crate::hex::DIRECTIONS[*i])).min();
+                if first.is_some_and(|r| r <= 3) {
+                    within3 += 1;
+                }
+                rounds.push(first);
+            }
+            println!("walkers {label}: a sign within 3 rounds in {within3} of 20 seeds; first round per seed {rounds:?}");
+        }
+
+        // 3. sign_policy in batched calls (up to 3 actions per call).
+        let (mut wakes, mut kills, mut within50) = (Vec::new(), Vec::new(), 0);
+        let mut per_seed = Vec::new();
+        for seed in 1..=20 {
+            let (wake, kill) = batched_sign_walk(seed, 200);
+            wakes.extend(wake.map(|c| c as i32));
+            kills.extend(kill.map(|c| c as i32));
+            within50 += usize::from(kill.is_some_and(|c| c <= 50));
+            per_seed.push((seed, wake, kill));
+        }
+        println!(
+            "batched sign_policy: calls to the first wake {:?} in {} seeds, to the first kill {:?} in {} seeds; \
+             first kill within 50 calls in {within50} of 20 seeds; per seed {per_seed:?}",
+            (!wakes.is_empty()).then(|| spread(wakes.clone())),
+            wakes.len(),
+            (!kills.is_empty()).then(|| spread(kills.clone())),
+            kills.len()
+        );
+        assert!(wakes.len() >= 15, "{per_seed:?}");
     }
 }

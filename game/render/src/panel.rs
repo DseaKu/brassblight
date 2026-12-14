@@ -242,6 +242,12 @@ mod tests {
         let minerals = t.iter().position(|l| l.starts_with("Squad minerals: ")).unwrap();
         assert_eq!(t[minerals + 1], "Blight 0/12");
         assert_eq!(View::from_game(&s.game).blight.limit, 12);
+        assert_eq!(View::from_game(&s.game).blight.rounds_left, 14);
+        // An older JSON state without `rounds_left` still reads.
+        let mut json = s.game.snapshot();
+        json["blight"].as_object_mut().unwrap().remove("rounds_left");
+        let view: View = serde_json::from_value(json).unwrap();
+        assert_eq!((view.blight.level, view.blight.limit, view.blight.rounds_left), (0, 12, 0));
         // An older JSON state without `blight` still reads (no Blight line then).
         let mut json = s.game.snapshot();
         json.as_object_mut().unwrap().remove("blight");

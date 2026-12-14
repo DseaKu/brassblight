@@ -1,115 +1,96 @@
-# Next step: Slice 4: dormant enemies keep hands, shorter contact distance, batched `act`, compact `act` output
+# Next step: Slice 5: safe batches, wake-tag check, clearer `go` errors, aim warning, text fixes
 
 ## Why
-- Cycle 19 played slice 3. No session ended: 0 Victory, 0 Defeat, 0 Retreat. The sessions stopped at round 7–10 after 27–47 actions. Kills were 1, 1, 2 and 0 of 3 required. After 19 cycles, no run has reached the end of an expedition.
-- The slice 3 changes work. The logs and reports agree:
-  - Signs: p1 saw a SW 4-6 sign in round 8. p4 saw the sign change from NE to E as Cog moved.
-  - Merged signs, the `piles:` header, the BLIGHT line and the `KILLS k/3` header caused no complaints.
-  - The HAND NOTE was praised (p1, p3, p4). The kept-hand event text works (p1).
-- **Real problem 1: a dormant enemy in sight causes discards (all 4 players).**
-  - `hand_fate` (`game/core/src/game.rs:935`) and `enemy_in_sight` (`game.rs:992`) count a dormant enemy as "enemy in sight".
-  - A dormant enemy does nothing on its turn. So the squad loses cards while it only scouts.
-  - p1: Ada lost jab and aim in round 3. p2: Cog lost aim and jab. p3: Brask lost jab, jab. p4: Ada and Cog lost cards in round 7.
-  - p4 says this makes the card system punish the player for scouting. The discard rule is meant to pressure players in a fight, not during scouting.
-- **Real problem 2: contact is too slow, so games cannot finish.**
-  - p2 found 1 of 6 enemies in 10 rounds and saw no SIGNS line at all. p4 found 1 enemy in 6 rounds. p1 found 2 enemies in 9 rounds.
-  - Enemies spawn anywhere from distance 8 to the map edge (`ENEMY_MIN_DISTANCE = 8`, `MAP_RADIUS = 12`, `pick_enemy_hexes` at `game.rs:2568`). That is about 300 hexes at distance 8–12. The usual enemy is 10–12 hexes out.
-  - Each unit walks 3 hexes per round. Vision is 5, sense range is 6 and alert range is 4.
-  - A win needs 3 kills (about 3 rounds each) and a return. The 50-call budget ends at round 7–10.
-- **Real problem 3: each round costs too many tool calls.**
-  - p4 used 27 actions for 7 rounds. Scouting needs one `go` per unit, so 3 calls per round.
-  - p2 and p3 also say scouting calls are the main cost. p1, p2, p3, p4 call rounds 1–6 "boring" because they have no decisions.
-  - A batch of `go` commands in one `act` call removes the empty calls. It does not change any rule.
-- **Real problem 4: every `act` result repeats the full rules block (p4).**
-  - `game/headless/src/main.rs:167` appends `self.game.render_text()` to each `act` result. That text holds RULES, HIT CHANCE, CARDS, SENSING and BLIGHT.
-  - This costs a lot of context on every call. The rules belong in `observe` only.
-- Small text gaps that two or more reports name:
-  - Enemy "speed 2" looks like a movement value, but an enemy moved 3 hexes (p2). The engine uses speed only for turn order, and all units have 3 AP.
-  - A move that wakes a dormant enemy gives no warning (p1, p2). The wake range is 4 and the enemy is already visible, so a warning leaks nothing.
-  - The blight header does not say how many rounds are left (p1, p3).
+- Cycle 20 played slice 4. No session ended: 0 Victory, 0 Defeat, 0 Retreat. All 4 sessions reached round 11 after 52–70 actions.
+- Slice 4 works.
+  - Kills were 3 of 3 (p1, p3), 2 (p4) and 1 (p2). Two sessions reached all 3 kills for the first time.
+  - p3 killed the third enemy in round 9. By round 10 the whole squad stood at or next to the landing zone. The tool-call budget ended the session before `extract`.
+  - Batches, the `[wakes ...]` warning, the compact `act` output and the blight countdown all got praise.
+  - Dormant enemies no longer cost cards. The log shows `keeps the unplayed hand (no awake enemy in sight)`.
+- **Real problem 1: an extra `end_turn` in a batch ends the next unit's turn (all 4 players).**
+  - p1, p2, p3 and p4 each lost at least one full turn, and p2 lost two. Each time a unit used its last AP, so its turn ended by itself. The next `end_turn` in the batch then ended the next unit's turn.
+  - Example from `runs/cycle-0020/sessions/p3/log.jsonl`, lines 40–41. `play brace; end_turn` made Brask end his turn automatically. Then `end_turn` gave "Ada ends the turn (3 AP unused, lost)" and Ada discarded `aim, jab`.
+  - p3 reads this as "no action sent for Ada" (problem 2). The log shows it is the same bug.
+  - p1 shows a second form. `go 0 -1; go 0 -2; play aim` played the aim card on the next unit (Brask), not on Cog. The text does not warn the player.
+  - The batch code is in `game/headless/src/main.rs`, `act_batch`. `Game::batch_stop_reason` in `game/core/src/game.rs` does not check the active unit.
+- **Real problem 2: the budget ends the game, not the rules.**
+  - Players need about 50 tool calls. Each lost turn, each rejected input and each single `go` costs calls.
+  - p3 spent 3 calls on one return round (log lines 56–58) with three separate `go` calls. One batch can do this. No text tells players about it.
+- **Real problem 3: wake tag and event disagree (p4, unconfirmed).**
+  - p4 reports that a `move` to a hex 4 from Blightling a had the tag `[wakes Blightling a]`, but no wake event followed.
+  - The log (`p4`, lines 32–38) shows no `notices the squad` event. Enemy a attacked from round 9.
+  - `refresh` (`game.rs:738`) wakes every dormant enemy within `ALERT_RANGE`, and `wake` logs only when the enemy is in sight. The cause is not clear. The test below checks the property for all seeds.
+- Smaller gaps that the reports name:
+  - A `play aim` card is wasted when the attack is not affordable (p3, round 3). Ada played aim and moved, 1 AP was left, and `attack` was rejected. The aim card was lost.
+  - The `go` error "no known free path" gives no reason (p2).
+  - SIGNS names an enemy that is already in sight (p3, round 1).
+  - The ENEMIES line says "5 remain" while the list shows "4 more enemies out of sight" (p4). The two numbers differ by the enemy in sight.
+  - The turn-order line `(done: ...)` does not show who still acts (p2, p4).
+  - Players do not know that a return trip is one batch.
 - Unconfirmed or balance, so not acted on:
-  - Jab is weak, aim is strong, Blightling HP is high (p3), and the Blightling is too strong for the squad (p3).
-  - Minerals have no use (all four reports). This stays a counter until the Ship layer.
-  - The map text has gaps (p4). A coordinate ruler is not in this step.
-  - The enemy letter changes (p2).
-  - Ridge height was never used (p3).
-  - The sign direction rule is unclear (p4). The SENSING line already gives the sectors. Check the rules text in task 8 only.
+  - Blightlings are strong: 12 HP, 75% to hit, 3 damage (all 4 players). Jab is weak. Aim is the best card. Brace is weak.
+  - Cards are lost often when an awake enemy is in sight. That is the rule.
+  - Minerals have no use. Hidden enemy HP is not shown. Enemy reach is not shown (p2).
+  - p3 says Blightling c did not move for 2 rounds while "hunting". The log does not show it clearly.
+  - Wait for a finished game before any balance change.
 
 ## Tasks
-1. **Dormant enemies do not discard hands** (`game/core/src/game.rs`: `hand_fate`, `end_turn`, `enemy_at_turn_start`, `action_notes`, `HandFate::reason`):
-   - Add `fn awake_enemy_in_sight(&self) -> bool`: a living enemy that is in sight and not dormant.
-   - `hand_fate` uses `awake_enemy_in_sight` instead of `enemy_in_sight`. The `KeepNewSight` condition stays the same, with "awake" in place of "in sight".
-   - The state flag `enemy_at_turn_start` is set from `awake_enemy_in_sight` at the start of a unit's turn. Rename it to `awake_enemy_at_turn_start`. Both places that set it (`game.rs:862`, `game.rs:2707`) change.
-   - `action_notes` (HAND NOTE and the 1-AP NOTE) use `awake_enemy_in_sight`. With only dormant enemies in sight, they print nothing.
-   - `HandFate::KeepNoEnemy` event text becomes `Ada keeps the unplayed hand (no awake enemy in sight): ...`. Update the rules text: "discards all unplayed cards if an awake enemy is in sight (a dormant enemy does not count)".
-   - An attack on a dormant enemy wakes it. This is the normal case "awake enemy appeared during the turn". The existing `KeepNewSight` rule applies when fewer than 2 AP are left. Do not add a special case.
-   - Check that the replay state stays deterministic.
-2. **Enemies spawn closer** (`game.rs`: `pick_enemy_hexes`, constants):
-   - Add `pub const ENEMY_MAX_DISTANCE: i32 = 10`. The first candidate pass uses `ENEMY_MIN_DISTANCE <= distance <= ENEMY_MAX_DISTANCE`. The spacing rule (3) stays.
-   - The existing fallback stays for maps where fewer than 6 hexes fit. Keep the draw order of the rng the same (map first, then enemies, then decks).
-   - Update the tests that assume the old spawn area. Update the text "6 Blightlings lurk somewhere on the map" only if it names a distance.
-3. **Batched actions in `act`** (`game/headless/src/main.rs`; the tool name `act` and the argument `action` stay):
-   - `action` may hold several actions separated by `;`, for example `go 0 5; go 1 4; go -1 3`. The maximum is 6 per call. Extra actions give an error before any action runs.
-   - The server runs the actions in order. It does the same as separate `act` calls. Each sub-action writes its own `act` line in `log.jsonl`, with the same fields as before. A single action behaves as before.
-   - The batch stops after a sub-action when one of these is true: the action is rejected, the game is over, an enemy woke, an awake enemy came into sight, a squad unit lost HP or died, or an enemy died. A missed attack alone does not stop the batch.
-   - The result text lists the sub-actions: `1) RESULT: ...`, `2) RESULT: ...`. After that it prints the combined EVENTS, one state, and one LEGAL ACTIONS list.
-   - If the batch stops early, print `BATCH STOPPED after 2 of 3: <reason>. Not run: go -1 3`. If an action is rejected, print `ERROR` for it. The executed actions stay done.
-   - Each sub-action counts toward `max_actions`. A batch counts as one tool call in `calls`.
-   - Update the MCP instruction text, the `act` tool description, and the first line of LEGAL ACTIONS (`ALSO ALWAYS AVAILABLE: ...`). Add: `Several actions in one call: act "go 0 5; go 1 4" (max 6, stops when something important happens)`.
-4. **Compact `act` output** (`game.rs`: add `render_text_compact()`; `game/headless/src/main.rs`):
-   - `observe` keeps the full `render_text()`. It includes the rules, as now.
-   - A successful `act` prints RESULT, EVENTS, and the compact state: the first line, the ENEMIES line, the map, UNITS, THREATS, SIGNS, and everything that changes during play. It does not print the RULES, HIT CHANCE rules, CARDS rules, SENSING rules and BLIGHT rules lines.
-   - Add the line `Rules: call observe.` at the end of the compact state.
-   - The error text and the LEGAL ACTIONS list stay as they are.
-   - Check what `render_text` prints in the middle and keep all changing information. Do not hide the hit-chance breakdown of the attack actions.
-5. **Wake warning in the actions list** (`game.rs`, `legal_actions_text` in headless or the action description in core):
-   - If a `move`, `climb` or `flank` target hex is within `ALERT_RANGE` of a dormant enemy that is in sight, append `[wakes Blightling f]` to that action line. Use the name the game already uses for visible enemies. Never name an enemy that is not in sight.
-   - Do not add a warning to `go`. Its result already says "enemy woke".
-6. **Blight countdown** (`game.rs`: `blight_text`, JSON `blight`):
-   - The header becomes `BLIGHT 5/12 (limit in 7 rounds; at the limit each unit loses 1 HP per turn)`. At the limit it says `BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)`. The rule "rises by 1 each round from round 4" stays in the BLIGHT rules line.
-   - Add `rounds_left: u32` to the JSON `blight` object with `#[serde(default)]` in the render crate. It is 0 at the limit.
-7. **Speed text** (`game.rs`: rules text, UNITS text, MCP instructions): add one sentence: "speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn".
-8. **Sign rule text** (`game.rs`: SENSING rules line): say how the direction is made: "direction = one of 6 sectors of 60 degrees around the squad unit; the sector is taken from the map axes in the table E, NE, NW, W, SW, SE". Keep the text correct. Read `vision::direction` first. Do not change the code.
-9. **Render crate** (`game/render`): it must compile and run with `rounds_left`. Show `Blight 5/12` as before. Add no sprites. Run the single-command screenshot smoke test only if render code changed, and Read the PNG.
-10. **Docs:** only the in-game rules text, the MCP instruction text and `game/render/README.md`. Do not edit `docs/DESIGN.md`. Keep all new fixed text free of the words "Blightling a" followed by a letter (fog tests check this).
+1. **Batch safety for the active unit** (`game/headless/src/main.rs` `act_batch`; `game/core/src/game.rs` if a helper is needed):
+   - Keep the id of the active unit before each sub-action. A turn change is when the active unit differs from the unit that ran the previous sub-action.
+   - After a turn change, the batch must not run `end_turn` or `play ...` as the next sub-action. The batch stops before it.
+   - Print `BATCH STOPPED after N of M: the turn of Ada ended; Cog is now active. Not run: end_turn; ...`. The sentence must name the new active unit.
+   - Other sub-actions (`go`, `move`, `climb`, `flank`, `attack`, `mine`) still run after a turn change. This keeps `go 0 5; go 1 4; go -1 3` and `attack 5; attack 5; attack 5` (focus fire) valid.
+   - Every `RESULT` line of a sub-action already names its unit. Keep that. Do not change the log fields.
+   - Update the `act` tool description and the MCP instructions with one sentence: "A turn ends by itself when AP are 0. Do not add end_turn after such an action."
+2. **Wake tag consistency** (`game.rs`, tests only unless a bug shows):
+   - Add a test over seeds 1..20. In each seed, play the `sign_policy` script. For every legal `move`, `climb` and `flank` that carries `[wakes ...]`, clone the game, apply that action, and compare. The set of enemies that woke must equal the set named in the tag.
+   - Do the same for every action with no tag: no enemy in sight wakes.
+   - If the test fails, fix `wake_note` (around `game.rs:1804`) or `refresh`. Report the cause in the commit message.
+   - Also write down for p4's case, in a code comment on the test, why the move to distance 4 gave no wake event.
+3. **Aim warning** (`legal_actions_text` in headless or the action description in core):
+   - When a `play aim` or `play brace`-like card leaves fewer AP than the cost of an `attack` or `jab`, and the card says "next attack", append `[AP after this card: N; attack costs M]`. Use real values from the game rules.
+   - Show it only for `aim` and other cards that need a later attack. Do not show it for `brace`.
+4. **`go` error reasons** (`game.rs`, `go` handling):
+   - Replace "no known free path" with the real reason when it is known: the target is rock, a unit stands on it, the target is not known on the map, or a ridge blocks the route. Keep the old text when no reason fits.
+   - Keep error messages short: one sentence, at most 25 words.
+5. **SIGNS and ENEMIES text** (`game.rs`: SIGNS builder, ENEMIES line):
+   - Do not print a sign for an enemy that is in sight.
+   - The ENEMIES line says `k remain: n in sight, m out of sight` when both numbers are above 0. Keep the old text when n is 0.
+6. **Turn-order line** (`game.rs`: the order text):
+   - Change `(done: ...)` to `(acted: ...; still to act: ...)`. List only squad and enemy units by label. Keep the order the same. Print nothing if the lists are empty.
+7. **Return hint** (`game/headless/src/main.rs` or `game.rs`):
+   - When kills are 3 of 3 and the squad has not extracted, add one line to LEGAL ACTIONS: `RETURN: nearest landing hex (x, y); send one call: go x y; go x y; go x y`. Use the real nearest hex for each unit.
+8. **Docs:** only the in-game rules text, the MCP instruction text and `game/render/README.md` if the render output changes. Do not edit `docs/DESIGN.md`. Keep all new fixed text free of "Blightling a" followed by a letter (fog tests check this).
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
-- Unit tests the builder must add (core):
-  - Dormant hand:
-    - A unit ends its turn with a dormant enemy in sight and no awake enemy. It keeps the hand. The event reads `keeps the unplayed hand (no awake enemy in sight)`.
-    - There is no HAND NOTE and no 1-AP NOTE with only a dormant enemy in sight.
-    - With an awake enemy in sight at the start of the turn, the hand is still discarded (old test stays, text unchanged).
-    - A unit attacks a dormant enemy from distance 2. It wakes, the unit has 1 AP left, and the unit keeps the hand (`an enemy came into sight during the turn`).
-    - The hand never exceeds `HAND_SIZE` after the next draw.
-    - A replay with the same actions gives the same hands.
-  - Spawn:
-    - For seeds 1..50, every enemy is at distance 8 to 10 from (0, 0) when the map allows. The spacing is at least 3. The map is the same as before for each seed.
-    - Every enemy starts dormant and on a reachable hex.
-  - Wake warning:
-    - A `move` into the alert range of a dormant enemy in sight carries the `[wakes ...]` mark. A `move` outside the range has no mark.
-    - An enemy out of sight is never named in the actions list.
-  - Blight text: the header shows `limit in N rounds`. `rounds_left` in the JSON is 12 − level and 0 at the limit.
-  - Compact state: `render_text_compact()` has no `RULES:` line and no `CARDS:` line. It has the map, UNITS, ENEMIES and the first line. `render_text()` is unchanged in these respects.
-- Unit tests the builder must add (headless):
-  - A batch of three `go` actions runs three actions and one `act` call. The log has three `act` lines.
-  - A batch stops after an action that wakes an enemy. The text contains `BATCH STOPPED after`. The remaining actions do not run.
-  - A batch stops after a rejected action. The earlier actions stay done.
-  - A batch with 7 actions gives an error and runs nothing.
-  - A single action behaves as before. The scripted session from slice 2 (`go` out and back, then `extract`) still passes.
-  - An `act` result has no `RULES:` line. `observe` still has it. The tool names `observe`, `actions`, `act`, `log` are unchanged.
-  - A batch counts each sub-action for `max_actions` and one call for `max_calls`.
-- Render: the panel test still shows `Blight` and the `x2` count. `rounds_left` is optional in old JSON.
-- Measured numbers to report (core test API, seeds 1..20, no new agent session):
-  1. The distance to the nearest enemy and the median distance of all 6 enemies, before and after task 2 (min, median, max).
-  2. The number of seeds with a sign within 3 rounds when all three units walk 3 hexes per round straight out in the 3 directions that are 120 degrees apart. Describe the script.
-  3. With the slice 3 `sign_policy` script and batching: the number of `act` calls (3 units per call) until the first wake, and until the first kill. Report min, median, max. State if the first kill happens within 50 calls in how many seeds.
-  4. The size of one `act` result in characters before and after task 4, for a typical round 3 state.
+- Headless tests the builder must add:
+  - `go 0 5; end_turn` where the `go` uses all AP: the batch stops before `end_turn`. The text contains `BATCH STOPPED after 1 of 2` and names the new active unit. The next unit keeps all AP.
+  - `play brace; end_turn` for a unit that has 1 AP after the card: the batch stops before `end_turn`. The same holds for the p3 case (log lines 40–41).
+  - `go ...; play aim` after a turn change: the batch stops before `play aim`.
+  - `go a; go b; go c` for three units still runs all three and gives no stop for the turn change.
+  - `attack 5; attack 5; attack 5` across a turn change still runs all three (when no other stop reason applies).
+  - A batch with no turn change and `end_turn` last (for example `play jab 5; end_turn` with AP left) still runs both.
+  - The slice 4 tests for batches (three `go`, wake stop, rejected action, seven actions, action limit) still pass.
+- Core tests the builder must add:
+  - The wake tag test of task 2 for seeds 1..20.
+  - `play aim` with 1 AP left after the card carries the AP warning. With 2 AP left it has none. `play brace` never has it.
+  - The `go` errors for rock target, unit on target and unknown hex each give a different reason text.
+  - SIGNS has no line for an enemy in sight. SIGNS still lists an enemy out of sight.
+  - The ENEMIES line shows `n in sight, m out of sight` when both are above 0.
+  - The turn-order line lists `still to act` with the right units in a 3-unit state.
+  - The RETURN line appears at 3 of 3 kills. It names a landing hex for the active unit. It does not appear before 3 kills.
+- Existing tests that check the old texts (`(done:`, "5 remain", "no known free path") are updated to the new texts.
+- Measured numbers to report in the commit message:
+  1. The number of seeds (1..20) in which the wake tag test finds a mismatch before any fix.
+  2. For the `sign_policy` script with batching, the number of `act` calls until the first kill. Report min, median and max.
+  3. The `go` error text length in characters, before and after task 4, for the rock case.
 
 ## Out of scope
-- Any change to hit chance, damage, HP, AP, deck contents, card effects, flank, ridge bonus or range. Jab, aim and Blightling HP wait until games finish.
-- Real mutation: levels, the choice of 1 of 3, a unit becoming an enemy, bonuses from the blight. The blight effect at the limit does not change.
-- The apex monster, other resources, points of interest, traps and other threats.
-- A use for minerals, healing, extract confirmation, auto end of turn, a squad-wide `go` command, a `discard` action, a coordinate ruler on the map, enemy names instead of letters, a change of the win condition (3 kills).
-- A change of `SENSE_RANGE`, `ALERT_RANGE`, `VISION_RANGE` or `MAP_RADIUS`.
+- Any change to hit chance, damage, HP, AP, deck contents, card effects, spawn, flank, ridge bonus or range. Wait for a finished game first.
+- Changes to the discard rule or to the dormant rule.
+- A squad-wide `go` command, auto end of turn, a `discard` action, unit prefixes in batch actions, and a batch longer than 6.
+- A path preview for `go`, enemy reach display, hidden enemy HP display, a coordinate ruler, enemy names.
+- Use for minerals, healing, extract confirmation, mutation, levels, an apex monster, other threats.
+- Changes to `SENSE_RANGE`, `ALERT_RANGE`, `VISION_RANGE` or `MAP_RADIUS`.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`, new sprites, sound, menus, save games.
