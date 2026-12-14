@@ -2,7 +2,7 @@
 
 _Updated 2026-12-14 14:47 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0020, commit (since 14:47, 0 min)
+🔴 **STOPPED** at 2026-12-14 14:47: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 5: safe batches, wake-tag check, clearer `go` errors, aim warning, text fixes
 
