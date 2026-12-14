@@ -35,7 +35,7 @@ lead_model = "opus"
 lead_effort = "high"
 
 [limits]
-max_agent_turns = 50          # tool calls for each player agent session
+max_agent_turns = 80          # tool calls for each player agent session
 stop_after_no_progress = 2    # stop when N cycles in a row change no game code
 agent_timeout_minutes = 30    # kill an agent session after this time
 
