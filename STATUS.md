@@ -2,7 +2,7 @@
 
 _Updated 2026-12-14 19:39 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0021, commit (since 19:39, 0 min)
+🔴 **STOPPED** at 2026-12-14 19:39: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text
 
