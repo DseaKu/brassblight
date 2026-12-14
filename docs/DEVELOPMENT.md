@@ -109,9 +109,9 @@ failed and has no data.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
     y-axis "USD" 0 --> 9
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -122,6 +122,7 @@ Cycle 0019 tested the builder at effort `medium`. The builder cost 4.28 USD
 instead of approximately 7.25 USD (41% less). The gate passed on the first
 attempt.
 Cycle 0020 used the same setting. The builder cost 5.20 USD.
+Cycle 0021: builder 4.34 USD, cycle total 5.98 USD.
 
 ## 6. Where you find the resources
 
