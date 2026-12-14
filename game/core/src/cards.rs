@@ -82,6 +82,12 @@ impl Card {
         matches!(self, Card::Jab)
     }
 
+    /// True for a card whose effect needs a later attack or jab of the unit in the same turn
+    /// (Aim). Brace and Jab do not.
+    pub fn needs_later_attack(self) -> bool {
+        matches!(self, Card::Aim)
+    }
+
     /// One line: key, AP cost and effect.
     pub fn rules_text(self) -> String {
         let cost = self.ap_cost();

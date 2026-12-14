@@ -1,96 +1,97 @@
-# Next step: Slice 5: safe batches, wake-tag check, clearer `go` errors, aim warning, text fixes
+# Next step: Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text
 
 ## Why
-- Cycle 20 played slice 4. No session ended: 0 Victory, 0 Defeat, 0 Retreat. All 4 sessions reached round 11 after 52–70 actions.
-- Slice 4 works.
-  - Kills were 3 of 3 (p1, p3), 2 (p4) and 1 (p2). Two sessions reached all 3 kills for the first time.
-  - p3 killed the third enemy in round 9. By round 10 the whole squad stood at or next to the landing zone. The tool-call budget ended the session before `extract`.
-  - Batches, the `[wakes ...]` warning, the compact `act` output and the blight countdown all got praise.
-  - Dormant enemies no longer cost cards. The log shows `keeps the unplayed hand (no awake enemy in sight)`.
-- **Real problem 1: an extra `end_turn` in a batch ends the next unit's turn (all 4 players).**
-  - p1, p2, p3 and p4 each lost at least one full turn, and p2 lost two. Each time a unit used its last AP, so its turn ended by itself. The next `end_turn` in the batch then ended the next unit's turn.
-  - Example from `runs/cycle-0020/sessions/p3/log.jsonl`, lines 40–41. `play brace; end_turn` made Brask end his turn automatically. Then `end_turn` gave "Ada ends the turn (3 AP unused, lost)" and Ada discarded `aim, jab`.
-  - p3 reads this as "no action sent for Ada" (problem 2). The log shows it is the same bug.
-  - p1 shows a second form. `go 0 -1; go 0 -2; play aim` played the aim card on the next unit (Brask), not on Cog. The text does not warn the player.
-  - The batch code is in `game/headless/src/main.rs`, `act_batch`. `Game::batch_stop_reason` in `game/core/src/game.rs` does not check the active unit.
-- **Real problem 2: the budget ends the game, not the rules.**
-  - Players need about 50 tool calls. Each lost turn, each rejected input and each single `go` costs calls.
-  - p3 spent 3 calls on one return round (log lines 56–58) with three separate `go` calls. One batch can do this. No text tells players about it.
-- **Real problem 3: wake tag and event disagree (p4, unconfirmed).**
-  - p4 reports that a `move` to a hex 4 from Blightling a had the tag `[wakes Blightling a]`, but no wake event followed.
-  - The log (`p4`, lines 32–38) shows no `notices the squad` event. Enemy a attacked from round 9.
-  - `refresh` (`game.rs:738`) wakes every dormant enemy within `ALERT_RANGE`, and `wake` logs only when the enemy is in sight. The cause is not clear. The test below checks the property for all seeds.
+- Cycle 21 is the first cycle with finished games. The log of each session agrees with its report.
+  - p1 won in round 15. The blight killed Ada in round 15.
+  - p2 won in round 19. The blight killed Cog in round 18 with 1 HP.
+  - p3 retreated in round 17 with 2 of 3 kills. All three units extracted.
+  - p4 stopped in round 11 with 1 kill. The agent used 37 of its turns, so the tool-call budget did not end it.
+- The slice 5 fixes work. Rejected inputs fell to 2, 2, 7 and 2. The reports no longer mention lost turns from `end_turn` in a batch.
+- **Real problem 1: the search after the first fight is blind.**
+  - p2, p3 and p4 all call rounds 7–15 the most boring part. p1 calls the long walks boring.
+  - Players say the SIGNS line is empty for many rounds. Enemies start 8–10 hexes from the landing zone. `SENSE_RANGE` is 6, so nothing shows.
+  - p4 found 1 of 6 enemies in 11 rounds. p3 found 2 of 6 and searched from round 7 to round 14 with no contact.
+  - Design section 3.2 says that knowledge of enemy locations is valuable (tracks, signs, sensors).
+  - The log shows the effect. In p3 and p4 the `go` and `move` calls of rounds 7–14 produce no event except unit moves.
+  - The logs do not store the SIGNS line. The reports are the only source for "SIGNS empty".
+- **Real problem 2: the blight kills without warning (p1, p2, p3).**
+  - `BLIGHT 12/12` makes each unit lose 1 HP per turn. The state shows the HP and the level, but not the death round.
+  - The log of p2 shows `The blight burns` events in rounds 15–18. Cog died on the way home.
+  - The RETURN line names the route, but not whether the unit can arrive in time.
+- **Real problem 3: minerals look useless (all 4 players).**
+  - The state says "no use in this fight yet". The design says minerals are the permanent reward carried to the ship (section 3.2) and a measured result (section 6).
+  - The game does not say that minerals are kept when the squad extracts. This is a text gap, not a balance change.
 - Smaller gaps that the reports name:
-  - A `play aim` card is wasted when the attack is not affordable (p3, round 3). Ada played aim and moved, 1 AP was left, and `attack` was rejected. The aim card was lost.
-  - The `go` error "no known free path" gives no reason (p2).
-  - SIGNS names an enemy that is already in sight (p3, round 1).
-  - The ENEMIES line says "5 remain" while the list shows "4 more enemies out of sight" (p4). The two numbers differ by the enemy in sight.
-  - The turn-order line `(done: ...)` does not show who still acts (p2, p4).
-  - Players do not know that a return trip is one batch.
-- Unconfirmed or balance, so not acted on:
-  - Blightlings are strong: 12 HP, 75% to hit, 3 damage (all 4 players). Jab is weak. Aim is the best card. Brace is weak.
-  - Cards are lost often when an awake enemy is in sight. That is the rule.
-  - Minerals have no use. Hidden enemy HP is not shown. Enemy reach is not shown (p2).
-  - p3 says Blightling c did not move for 2 rounds while "hunting". The log does not show it clearly.
-  - Wait for a finished game before any balance change.
+  - A unit on the landing zone hides the `L` on the map (p3).
+  - `play aim` is accepted with no target in range, and the card is lost (p4, p1).
+  - After `go` uses the last AP, the discard of cards is easy to miss in the result (p1).
+- Checked in the log and not a bug (p4, round 3): the HAND NOTE and the event differ because the AP differ.
+  - The note is for the current AP. Cog had 2 AP at the note and 1 AP at `end_turn`. `hand_fate` gives Discard at 2 AP and Keep at 1 AP.
+  - Only a short text line is needed.
+- Not acted on, because the reports disagree or the data is thin:
+  - p1 says the Blightling is too strong. p3 says the squad is too strong. Three finished games are not enough for a balance change.
+  - No healing. The blight time limit. Jab strength. Ada's range of 4.
+  - The `go` route choice (p2).
 
 ## Tasks
-1. **Batch safety for the active unit** (`game/headless/src/main.rs` `act_batch`; `game/core/src/game.rs` if a helper is needed):
-   - Keep the id of the active unit before each sub-action. A turn change is when the active unit differs from the unit that ran the previous sub-action.
-   - After a turn change, the batch must not run `end_turn` or `play ...` as the next sub-action. The batch stops before it.
-   - Print `BATCH STOPPED after N of M: the turn of Ada ended; Cog is now active. Not run: end_turn; ...`. The sentence must name the new active unit.
-   - Other sub-actions (`go`, `move`, `climb`, `flank`, `attack`, `mine`) still run after a turn change. This keeps `go 0 5; go 1 4; go -1 3` and `attack 5; attack 5; attack 5` (focus fire) valid.
-   - Every `RESULT` line of a sub-action already names its unit. Keep that. Do not change the log fields.
-   - Update the `act` tool description and the MCP instructions with one sentence: "A turn ends by itself when AP are 0. Do not add end_turn after such an action."
-2. **Wake tag consistency** (`game.rs`, tests only unless a bug shows):
-   - Add a test over seeds 1..20. In each seed, play the `sign_policy` script. For every legal `move`, `climb` and `flank` that carries `[wakes ...]`, clone the game, apply that action, and compare. The set of enemies that woke must equal the set named in the tag.
-   - Do the same for every action with no tag: no enemy in sight wakes.
-   - If the test fails, fix `wake_note` (around `game.rs:1804`) or `refresh`. Report the cause in the commit message.
-   - Also write down for p4's case, in a code comment on the test, why the move to distance 4 gave no wake event.
-3. **Aim warning** (`legal_actions_text` in headless or the action description in core):
-   - When a `play aim` or `play brace`-like card leaves fewer AP than the cost of an `attack` or `jab`, and the card says "next attack", append `[AP after this card: N; attack costs M]`. Use real values from the game rules.
-   - Show it only for `aim` and other cards that need a later attack. Do not show it for `brace`.
-4. **`go` error reasons** (`game.rs`, `go` handling):
-   - Replace "no known free path" with the real reason when it is known: the target is rock, a unit stands on it, the target is not known on the map, or a ridge blocks the route. Keep the old text when no reason fits.
-   - Keep error messages short: one sentence, at most 25 words.
-5. **SIGNS and ENEMIES text** (`game.rs`: SIGNS builder, ENEMIES line):
-   - Do not print a sign for an enemy that is in sight.
-   - The ENEMIES line says `k remain: n in sight, m out of sight` when both numbers are above 0. Keep the old text when n is 0.
-6. **Turn-order line** (`game.rs`: the order text):
-   - Change `(done: ...)` to `(acted: ...; still to act: ...)`. List only squad and enemy units by label. Keep the order the same. Print nothing if the lists are empty.
-7. **Return hint** (`game/headless/src/main.rs` or `game.rs`):
-   - When kills are 3 of 3 and the squad has not extracted, add one line to LEGAL ACTIONS: `RETURN: nearest landing hex (x, y); send one call: go x y; go x y; go x y`. Use the real nearest hex for each unit.
-8. **Docs:** only the in-game rules text, the MCP instruction text and `game/render/README.md` if the render output changes. Do not edit `docs/DESIGN.md`. Keep all new fixed text free of "Blightling a" followed by a letter (fog tests check this).
+1. **Far sign after the first kill** (`game/core/src/vision.rs`, `game/core/src/game.rs` `signs`, `signs_text`):
+   - Add `FAR_BANDS`: `7-9`, `10-12`, `13+`. Add `vision::far_band(d)`. Keep `SENSE_RANGE` and `distance_band` unchanged.
+   - Condition: kills are 1 or more, no normal sign exists for the whole squad, and at least 1 enemy is alive and out of sight.
+   - Content: one sign for the enemy that is nearest to any living squad unit. A tie goes to the lowest unit id, then the lowest enemy id.
+   - Text: a separate line `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away` with a newline. Use `vision::direction` for the direction.
+   - Do not name the enemy and do not print coordinates. Do not use "Blightling a" followed by a letter in the fixed text (fog tests check this).
+   - Add the sign to the JSON state as `far_sign` (null when absent), next to the existing signs field. Keep the existing signs field unchanged.
+   - Add one sentence to the rules text and the MCP instructions: "After the first kill, if no sign shows, a far sign shows the nearest hidden enemy."
+2. **Blight death warning** (`game.rs`, state text and JSON):
+   - First burn round `b` for a unit is the later of round 15 (the round at which the blight reaches 12) and the current round when its turn is still to come. If the unit already had its turn this round, use the next round.
+   - A unit with `h` HP dies at the start of its turn in round `b + h - 1`. Use the real constants `MUTATION_LIMIT`, `MUTATION_PER_ROUND_AFTER` and `BLIGHT_BURN`. Do not write 15 in the code.
+   - Arrival round: the number of rounds the unit needs to reach the nearest landing hex, with the same path rule as `go`. Include the AP of each turn and the terrain cost.
+   - Print `BLIGHT WARNING: Cog [3] 2 HP dies in round 18; needs 3 turns to reach the landing zone (round 19)`. One line for each unit that is on the map and whose arrival round is later than its death round.
+   - Also print the line when the unit dies in the current round or the next round, even if it can arrive.
+   - Add `blight_warnings` to the JSON state: unit id, HP, death round and arrival round. The list is empty when there is no warning.
+   - The text must not name the unit's pronoun. Use the unit label only.
+3. **Landing hexes on the map** (`game.rs` text map header, `game/render/README.md` if the render output changes):
+   - Add one line under the map: `LANDING ZONE: (0, 0) (1, 0) (0, 1)`. Use the real landing hexes from the game.
+   - Add a unit list to this line when a unit stands on one: `LANDING ZONE: ...; Ada [1] stands on (0, 0)`.
+4. **Aim with no target** (`legal_actions_text`, action description in core):
+   - When `play aim` is legal and no enemy in sight is within the attack range from the unit's hex now, append `[no target in range now: aim ends with this turn]`.
+   - Do not append it when an enemy (awake or dormant) in sight is in range. Slice 5 already warns about AP. Use one note at most per action. The AP warning has priority.
+5. **Discard in the `act` result** (`game/headless/src/main.rs` `act` output):
+   - When an action ends the turn by itself (AP are 0) and the unit discards cards, the compact `act` output must show the line `<unit> discards the unplayed hand: <cards>` after the RESULT line. Check first if the line is already there. If it is, add only the test.
+   - Add one sentence to the HAND NOTE: `(with fewer than 2 AP left, the cards are kept when no awake enemy was in sight at the start of the turn)`. Show it only when `hand_fate` would give Keep at fewer AP. Use `Action::ATTACK_AP`, not the number 2.
+6. **Minerals text** (`game.rs` state text, outcome text):
+   - Change "no use in this fight yet" to `kept if the squad extracts: they go to the ship (not used in this fight)`.
+   - Add `Minerals carried home: N` to the Victory and Retreat outcome text. Add a `minerals` field to the outcome JSON. A Defeat shows `Minerals lost: N`.
+7. **Docs:** only the in-game rules text, the MCP instruction text and `game/render/README.md`. Do not edit `docs/DESIGN.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
-- Headless tests the builder must add:
-  - `go 0 5; end_turn` where the `go` uses all AP: the batch stops before `end_turn`. The text contains `BATCH STOPPED after 1 of 2` and names the new active unit. The next unit keeps all AP.
-  - `play brace; end_turn` for a unit that has 1 AP after the card: the batch stops before `end_turn`. The same holds for the p3 case (log lines 40–41).
-  - `go ...; play aim` after a turn change: the batch stops before `play aim`.
-  - `go a; go b; go c` for three units still runs all three and gives no stop for the turn change.
-  - `attack 5; attack 5; attack 5` across a turn change still runs all three (when no other stop reason applies).
-  - A batch with no turn change and `end_turn` last (for example `play jab 5; end_turn` with AP left) still runs both.
-  - The slice 4 tests for batches (three `go`, wake stop, rejected action, seven actions, action limit) still pass.
 - Core tests the builder must add:
-  - The wake tag test of task 2 for seeds 1..20.
-  - `play aim` with 1 AP left after the card carries the AP warning. With 2 AP left it has none. `play brace` never has it.
-  - The `go` errors for rock target, unit on target and unknown hex each give a different reason text.
-  - SIGNS has no line for an enemy in sight. SIGNS still lists an enemy out of sight.
-  - The ENEMIES line shows `n in sight, m out of sight` when both are above 0.
-  - The turn-order line lists `still to act` with the right units in a 3-unit state.
-  - The RETURN line appears at 3 of 3 kills. It names a landing hex for the active unit. It does not appear before 3 kills.
-- Existing tests that check the old texts (`(done:`, "5 remain", "no known free path") are updated to the new texts.
+  - No far sign at 0 kills, even with no normal sign.
+  - After 1 kill with no normal sign, the far sign names the nearest hidden enemy: the right unit, direction and band.
+  - With a normal sign present, there is no far sign.
+  - The far sign text has no coordinates and no enemy name. The `far_sign` JSON is null when absent.
+  - Far band edges: distance 7 and 9 give `7-9`. Distance 10 and 12 give `10-12`. Distance 13 gives `13+`. Distance 6 gives none.
+  - Blight warning in a 3-unit state at blight 12 and round 16: a unit with 1 HP shows a warning, with the correct death round.
+  - A unit with 5 HP and 2 turns from the landing zone shows no warning.
+  - A unit that already had its turn this round has a death round one round later than a unit that has not.
+  - Blight 8 gives no warning for a healthy unit. The JSON list matches the text lines.
+  - The LANDING ZONE line lists the real landing hexes. It names a unit that stands on one.
+  - `play aim` with no enemy in range has the target note. With a dormant enemy in range it has none. With 1 AP left after the card, it has the AP warning only.
+  - The Victory and Retreat text contains `Minerals carried home: N` with the real number.
+  - The HAND NOTE contains the keep sentence only when `hand_fate` at fewer AP gives Keep.
+- Headless test: after `go` uses the last AP with 2 unplayed cards in hand and an awake enemy in sight, the `act` output contains the discard line.
+- The slice 5 tests still pass. Existing tests that check the old minerals text are updated.
 - Measured numbers to report in the commit message:
-  1. The number of seeds (1..20) in which the wake tag test finds a mismatch before any fix.
-  2. For the `sign_policy` script with batching, the number of `act` calls until the first kill. Report min, median and max.
-  3. The `go` error text length in characters, before and after task 4, for the rock case.
+  1. For seeds 1..20, with the `sign_policy` script: the number of seeds in which the far sign shows right after the first kill.
+  2. For the same seeds, the number of rounds between the first kill and the first sight of a second enemy, with and without the far sign. Use a script that walks toward the sign. Report min, median and max.
+  3. The number of BLIGHT WARNING lines in a scripted game that reaches round 18 with one unit left far from the landing zone.
 
 ## Out of scope
-- Any change to hit chance, damage, HP, AP, deck contents, card effects, spawn, flank, ridge bonus or range. Wait for a finished game first.
-- Changes to the discard rule or to the dormant rule.
-- A squad-wide `go` command, auto end of turn, a `discard` action, unit prefixes in batch actions, and a batch longer than 6.
-- A path preview for `go`, enemy reach display, hidden enemy HP display, a coordinate ruler, enemy names.
-- Use for minerals, healing, extract confirmation, mutation, levels, an apex monster, other threats.
+- Any change to hit chance, damage, HP, AP, deck contents, card effects, spawn, flank, ridge bonus, range or the blight constants. Wait for more finished games.
+- Healing, a use for minerals in the fight, mutation, levels, an apex monster, other threats.
+- A trail or memory of old signs, a map of signs, a scouting item or sensor card.
 - Changes to `SENSE_RANGE`, `ALERT_RANGE`, `VISION_RANGE` or `MAP_RADIUS`.
+- Changes to the discard rule, the dormant rule, jab targeting or the batch rules.
+- A squad-wide `go`, an automatic return, a path preview, enemy reach display, hidden enemy HP display.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`, new sprites, sound, menus, save games.

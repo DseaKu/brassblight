@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. Enemies start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows KILLS k/3 and the BLIGHT counter with the rounds left until the limit ('BLIGHT 5/12 (limit in 7 rounds; ...)'): it rises by 1 at the start of each round from round 4 (round 4 = 1) up to 12; at 12 each squad unit loses 1 HP at the start of each of its turns, so do not stay on the planet too long. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes. go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy does not count; with no awake enemy in sight the unit keeps them and only tops up to 2; it also keeps them when no awake enemy was in sight at the start of its turn and it has fewer than 2 AP left (an enemy came into sight or woke during the turn); a card costs 1 AP (aim, brace, jab).'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, a squad unit loses HP or dies, or an enemy dies; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. In the actions list, a move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. Speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. Enemies start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows KILLS k/3 and the BLIGHT counter with the rounds left until the limit ('BLIGHT 5/12 (limit in 7 rounds; ...)'): it rises by 1 at the start of each round from round 4 (round 4 = 1) up to 12; at 12 each squad unit loses 1 HP at the start of each of its turns, so do not stay on the planet too long. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes. go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy does not count; with no awake enemy in sight the unit keeps them and only tops up to 2; it also keeps them when no awake enemy was in sight at the start of its turn and it has fewer than 2 AP left (an enemy came into sight or woke during the turn); a card costs 1 AP (aim, brace, jab).'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral; scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, a squad unit loses HP or dies, or an enemy dies; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. A turn ends by itself when AP are 0. Do not add end_turn after such an action. The batch also stops before an end_turn or a play when the turn passed to another unit by itself since the previous action (not after an end_turn; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. After 3 kills, a RETURN line at the end of the actions list gives one call that brings the squad to the landing zone. In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]'. In the actions list, a move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. Speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
 
 /// The most actions in one `act` call (separated by `;`).
 const MAX_BATCH: usize = 6;
@@ -55,6 +55,10 @@ fn legal_actions_text(game: &Game) -> Option<String> {
     // Warnings about cards and AP that the end of the turn would waste.
     for note in game.action_notes() {
         text += &format!("{note}\n");
+    }
+    // After the kills: the way back to the landing zone as one batch.
+    if let Some(hint) = game.return_hint() {
+        text += &format!("{hint}\n");
     }
     Some(text)
 }
@@ -142,18 +146,36 @@ impl Session {
     /// line, own count toward `max_actions`). The batch stops after an action that is rejected,
     /// ends the game, wakes an enemy in sight, brings an awake enemy into sight, costs a squad
     /// unit HP or its life, or kills an enemy (`Game::batch_stop_reason`), and before an action
-    /// when the session's action limit is reached. Done actions stay done.
+    /// when the session's action limit is reached. It also stops before an `end_turn` or a
+    /// `play ...` when the active unit is not the unit that did the previous action (its turn
+    /// ended by itself at 0 AP, or it extracted): such an action was meant for the unit before.
+    /// After an explicit `end_turn` the next unit's turn is meant, so nothing stops there.
+    /// Other actions (`go`, `move`, `attack`, ...) still run after a turn change. Done actions
+    /// stay done.
     fn act_batch(&mut self, parts: &[&str]) -> (String, bool) {
         let first_event = self.game.events().len();
         let mut lines: Vec<String> = Vec::new();
         let mut stop: Option<(usize, String)> = None;
         let mut any_ok = false;
         let mut any_error = false;
+        // `(label, name)` of the unit that did the previous action, unless that action was an
+        // explicit `end_turn` (then the next unit's turn is meant: 'end_turn; end_turn' is fine).
+        let mut previous: Option<(String, String)> = None;
         for (i, part) in parts.iter().enumerate() {
             if self.actions >= self.max_actions {
                 stop = Some((i, "the action limit of this session is reached".to_string()));
                 break;
             }
+            let actor = self.game.active_label().zip(self.game.active_name());
+            let action = Action::parse(part);
+            if let (Some((was, was_name)), Some((now, now_name))) = (&previous, &actor)
+                && was != now
+                && matches!(action, Ok(Action::EndTurn | Action::Play { .. }))
+            {
+                stop = Some((i, format!("the turn of {was_name} ended; {now_name} is now active")));
+                break;
+            }
+            previous = if matches!(action, Ok(Action::EndTurn)) { None } else { actor };
             let watch = self.game.batch_watch();
             let (text, ok) = self.run_action(part);
             let n = i + 1;
@@ -291,7 +313,7 @@ fn tools() -> Value {
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit, or several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, a squad unit loses HP or dies, or an enemy dies, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done). Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract' or 'end_turn'. 'go <q> <r>' (not listed) repeats moves toward a known hex along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy is in sight), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit, or several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, a squad unit loses HP or dies, or an enemy dies, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done). A turn ends by itself when AP are 0. Do not add end_turn after such an action. The batch also stops before an end_turn or a play when the turn passed to another unit by itself since the previous action (not after an end_turn); other actions (go, move, attack, ...) run for the new active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'extract' or 'end_turn'. 'go <q> <r>' (not listed) repeats moves toward a known hex along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy is in sight), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "action": { "type": "string", "description": "Action text, or up to 6 action texts separated by ';' (e.g. 'go 0 5; go 1 4'): 'move <q> <r>' (absolute target hex), 'go <q> <r>' (absolute known hex; repeated moves up to the unit's AP),'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy), 'extract' (on a landing-zone hex) or 'end_turn'." } },
@@ -1273,6 +1295,200 @@ mod tests {
         assert!(tool_description("act").contains("several actions separated by ';'"));
         assert!(INSTRUCTIONS.contains("Several actions in one call: act \"go 0 5; go 1 4\" (max 6"));
         assert!(INSTRUCTIONS.to_lowercase().contains(&brassblight_core::SPEED_RULE.to_lowercase()));
+    }
+
+    // ----- Slice 5: batch safety for the active unit, RETURN line -----
+
+    /// The `BATCH STOPPED` line of an `act` result.
+    fn stop_line(text: &str) -> &str {
+        text.lines().find(|l| l.starts_with("BATCH STOPPED")).unwrap_or_else(|| panic!("no BATCH STOPPED line: {text}"))
+    }
+
+    /// A session (seeds 1-20, round 1) in which the active unit holds `card`, after `end_turn`s
+    /// of the units before it. Returns the session and the name of the active unit.
+    fn active_with_card(card: &str) -> (Session, String) {
+        for seed in 1..=20 {
+            let mut s = session(seed);
+            for _ in 0..3 {
+                if s.game.legal_actions().iter().any(|a| a.action == format!("play {card}")) {
+                    let name = s.game.active_name().unwrap();
+                    return (s, name);
+                }
+                act(&mut s, "end_turn");
+            }
+        }
+        panic!("no squad unit holds {card} in round 1 of seeds 1-20");
+    }
+
+    /// Two moves of the active unit (it has 1 AP left after them).
+    fn two_moves(s: &mut Session) {
+        for _ in 0..2 {
+            let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move").action;
+            assert!(!act(s, &mv).1, "{mv}");
+        }
+        assert_eq!(s.game.active_ap().unwrap().0, 1);
+    }
+
+    #[test]
+    fn batch_stops_before_end_turn_after_a_go_that_used_all_ap() {
+        let go = go_three_steps(1, &[]);
+        let (mut s, path) = session_with_log(1, "go-end-turn");
+        let (text, is_error) = act(&mut s, &format!("{go}; end_turn"));
+        assert!(!is_error, "{text}");
+        assert!(text.starts_with("1) RESULT: Ada goes toward "), "{text}");
+        assert!(!text.contains("\n2) "), "{text}");
+        assert_eq!(stop_line(&text), "BATCH STOPPED after 1 of 2: the turn of Ada ended; Cog is now active. Not run: end_turn");
+        // Cog keeps all AP: the list is for Cog with 3 AP, and no turn ended with AP lost.
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Cog [3], AP 3/3 "), "{text}");
+        assert!(!text.contains("] Cog ends the turn"), "{text}");
+        assert_eq!((s.calls, s.actions), (1, 1));
+        // The log has the go only, with the same fields as before.
+        let lines = act_lines(&path);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["action"], go.as_str());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn batch_stops_before_end_turn_after_a_card_that_used_the_last_ap() {
+        // The p3 case (cycle 20, log lines 40-41): 'play brace; end_turn' with 1 AP before the card.
+        let (mut s, name) = active_with_card("brace");
+        two_moves(&mut s);
+        let (text, is_error) = act(&mut s, "play brace; end_turn");
+        assert!(!is_error, "{text}");
+        assert!(text.starts_with(&format!("1) RESULT: {name} plays Brace: ")), "{text}");
+        let next = s.game.active_name().unwrap();
+        assert_ne!(next, name);
+        assert_eq!(
+            stop_line(&text),
+            format!("BATCH STOPPED after 1 of 2: the turn of {name} ended; {next} is now active. Not run: end_turn")
+        );
+        assert_eq!(s.game.active_ap().unwrap(), (3, 3), "the next unit keeps all AP");
+        assert!(!text.contains(&format!("] {next} ends the turn")), "{text}");
+    }
+
+    #[test]
+    fn batch_with_end_turn_last_and_no_turn_change_runs_both() {
+        // 'play brace; end_turn' with 3 AP: brace leaves 2 AP, so end_turn ends the same unit's turn.
+        let (mut s, name) = active_with_card("brace");
+        let (text, is_error) = act(&mut s, "play brace; end_turn");
+        assert!(!is_error, "{text}");
+        assert!(!text.contains("BATCH STOPPED"), "{text}");
+        assert!(text.contains(&format!("\n2) RESULT: {name} ends the turn (2 AP unused, lost).")), "{text}");
+        assert_eq!(s.actions, 2);
+    }
+
+    #[test]
+    fn batch_stops_before_a_card_after_a_turn_change() {
+        // p1's case: 'go ...; play aim' after the go used all AP would play the card of the next unit.
+        let go = go_three_steps(1, &[]);
+        let mut s = session(1);
+        let (text, _) = act(&mut s, &format!("{go}; play aim; end_turn"));
+        assert_eq!(
+            stop_line(&text),
+            "BATCH STOPPED after 1 of 3: the turn of Ada ended; Cog is now active. Not run: play aim; end_turn"
+        );
+        assert!(!text.contains("plays Aim"), "{text}");
+        assert_eq!(s.game.active_ap().unwrap(), (3, 3));
+        assert_eq!(s.actions, 1);
+    }
+
+    #[test]
+    fn batch_of_goes_for_three_units_has_no_turn_change_stop() {
+        let mut done: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let go = go_three_steps(1, &done);
+            done.push(go);
+        }
+        let mut s = session(1);
+        let (text, is_error) = act(&mut s, &done.join("; "));
+        assert!(!is_error, "{text}");
+        assert!(!text.contains("BATCH STOPPED"), "{text}");
+        for (n, name) in [(1, "Ada"), (2, "Cog"), (3, "Brask")] {
+            assert!(text.contains(&format!("{n}) RESULT: {name} goes toward ")), "{text}");
+        }
+        assert_eq!(s.actions, 3);
+    }
+
+    /// Plays seed `seed` with a simple script (attack when possible, else go next to an awake
+    /// enemy in sight, else go outward) and returns the actions of the first state in which the
+    /// active unit has exactly 2 AP and can attack an enemy, with that enemy's id.
+    fn first_attack_with_two_ap(seed: u64) -> Option<(Vec<String>, u64)> {
+        let mut s = session(seed);
+        let mut done: Vec<String> = Vec::new();
+        for _ in 0..200 {
+            if s.game.outcome().is_some() {
+                return None;
+            }
+            let attack = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("attack "));
+            let ap = s.game.active_ap()?.0;
+            let action = match attack {
+                Some(a) if ap == 2 => {
+                    let id = a.action["attack ".len()..].parse().unwrap();
+                    return Some((done, id));
+                }
+                Some(a) => a.action,
+                None => {
+                    let ((_, here), _) = active_and_taken(&s);
+                    let snap = s.game.snapshot();
+                    let foe = snap["units"].as_array().unwrap().iter().find(|u| u["faction"] == "enemy").map(|u| {
+                        Hex::new(u["pos"]["q"].as_i64().unwrap() as i32, u["pos"]["r"].as_i64().unwrap() as i32)
+                    });
+                    let mut options = go_candidates(&s, ap as i32);
+                    if let Some(foe) = foe {
+                        options.sort_by_key(|h| (h.distance(foe), h.distance(here), *h));
+                    }
+                    options.first().map_or("end_turn".to_string(), |to| format!("go {} {}", to.q, to.r))
+                }
+            };
+            let (_, is_error) = act(&mut s, &action);
+            if is_error {
+                act(&mut s, "end_turn");
+                done.push(action);
+                done.push("end_turn".to_string());
+                continue;
+            }
+            done.push(action);
+        }
+        None
+    }
+
+    #[test]
+    fn batch_of_attacks_runs_across_a_turn_change() {
+        // Focus fire: 'attack N; attack N; attack N' after the first attack used the last AP.
+        // The turn change alone never stops attacks.
+        let mut runs = 0;
+        for seed in 1..=30 {
+            let Some((done, id)) = first_attack_with_two_ap(seed) else { continue };
+            let mut s = session(seed);
+            for d in &done {
+                act(&mut s, d);
+            }
+            let first = s.game.active_name().unwrap();
+            let (text, _) = act(&mut s, &format!("attack {id}; attack {id}; attack {id}"));
+            assert!(text.starts_with(&format!("1) RESULT: {first} attacks ")), "{text}");
+            assert!(!text.contains(" is now active."), "a turn change stopped attacks: {text}");
+            if text.contains("\n2) ") {
+                // The second attack ran for another unit.
+                assert!(!text.contains(&format!("\n2) RESULT: {first} ")), "{text}");
+                runs += 1;
+                if !text.contains("BATCH STOPPED") {
+                    assert!(text.contains("\n3) "), "{text}");
+                    println!("seed {seed}: all three attacks ran");
+                }
+            }
+        }
+        assert!(runs > 0, "no seed ran a second attack after a turn change");
+    }
+
+    #[test]
+    fn texts_say_that_a_turn_ends_by_itself() {
+        let sentence = "A turn ends by itself when AP are 0. Do not add end_turn after such an action.";
+        assert!(INSTRUCTIONS.contains(sentence));
+        assert!(tool_description("act").contains(sentence));
+        assert!(INSTRUCTIONS.contains("RETURN line"));
+        let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["observe", "actions", "act", "log"]);
     }
 
     /// Slice 4 number: the size of an `act` result in round 3, with the full state (before) and
