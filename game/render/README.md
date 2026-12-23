@@ -53,11 +53,14 @@ Options:
   loses 1 HP at the start of each of its turns; the JSON state also has `rounds_left`, the rounds
   until the limit, which the panel does not show), threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
-  several hidden enemies share one sign; never a hex),
+  several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line after
+  the first kill, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
+  `far_sign` and `blight_warnings`; the panel does not show these),
   the legal actions with the click or key that does each one (`go q r` has no click: it is a
   text-mode action), the last 10 events, and the result of your
   last input. When the game is over, the panel shows VICTORY, RETREAT (extracted with fewer than 3
-  kills; not a win) or DEFEAT.
+  kills; not a win) or DEFEAT. The outcome event in the event list gives the minerals: carried home
+  after a VICTORY or RETREAT, lost after a DEFEAT.
 
 ## Controls
 

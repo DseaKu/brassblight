@@ -1,18 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-23 22:04 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-23 22:18 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-23 22:04: the harness is not running
+🟢 **RUNNING**: cycle 0022, commit (since 22:18, 0 min)
 
-**Next step:** Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text
+**Next step:** Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix
 
-**Today:** usage $0.00.  
-**Subscription:** session 5% (resets 2026-12-24 02:50, threshold 70%), week 28% (resets 2026-12-29 04:00, threshold 90%). Measured 22:04.
+**This run:** started 2026-12-23 22:04, 1 cycles finished, usage $5.66 of $40, time 15 min of 8 h.  
+**Today:** usage $5.66.  
+**Subscription:** session 26% (resets 2026-12-24 02:50, threshold 70%), week 30% (resets 2026-12-29 04:00, threshold 90%). Measured 22:18.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0022 | 2026-12-23 22:04 | 14 min | ok | $3.47 (1x) | $1.28 | $0.91 | **$5.66** | Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix |
 | 0021 | 2026-12-14 19:22 | 17 min | ok | $4.34 (1x) | $1.29 | $0.34 | **$5.98** | Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text |
 | 0020 | 2026-12-14 14:32 | 16 min | ok | $5.20 (1x) | $0.65 | $0.33 | **$6.18** | Slice 5: safe batches, wake-tag check, clearer `go` errors, aim warning, text fixes |
 | 0019 | 2026-12-13 18:36 | 14 min | ok | $4.28 (1x) | $1.14 | $0.36 | **$5.78** | Slice 4: dormant enemies keep hands, shorter contact distance, batched `act`, compact `act` output |
@@ -24,12 +26,12 @@ _Updated 2026-12-23 22:04 (local time on the dev PC). Written by the harness; do
 | 0013 | 2026-12-10 18:23 | 4 min | ok | - | $0.20 | $0.93 | **$1.13** | Blightlings get 12 HP and deal 3 damage |
 | 0012 | 2026-12-10 18:12 | 6 min | ok | - | $0.23 | $1.52 | **$1.75** | Enemies use their spare AP to step to a better attack, and THREATS shows the step |
 | 0011 | 2026-12-10 18:03 | 4 min | ok | - | $0.15 | $1.03 | **$1.18** | Enemy target choice uses hit chance (best odds first, then lowest HP) |
-| 0010 | 2026-12-10 17:56 | 4 min | ok | - | $0.23 | $1.05 | **$1.29** | THREATS — show each enemy's next attack (target and hit chance) in the state |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
+| 2026-12-23 | 1 | $5.66 | 20 min | - |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
 | 2026-12-12 | 2 | $16.20 | 39 min | - |
@@ -40,12 +42,14 @@ _Updated 2026-12-23 22:04 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | not recorded (before the ledger) | 3 | $21.75 | 37% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 24% | 11 min |
-| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 25% | 3 min |
+| builder | claude-opus-5-6 / medium | 1 | $3.47 | 5% | 10 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 34% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 22% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 1 | $0.91 | 1% | 2 min |
+| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 23% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 2% | 2 min |
-| player | haiku / low | 12 | $3.08 | 5% | 2 min |
-| player | not recorded (before the ledger) | 67 | $3.80 | 7% | 1 min |
+| player | haiku / low | 16 | $4.36 | 7% | 3 min |
+| player | not recorded (before the ledger) | 67 | $3.80 | 6% | 1 min |
 
 ---
 Usage values are the API-equivalent cost that Claude Code reports. With a subscription you do not pay them, but they show how fast the usage limit is used. ⚠ = the builder needed more than one attempt. Raw data: `runs/ledger.jsonl`. Limits: `[budget]` in `harness.toml`.

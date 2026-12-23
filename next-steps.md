@@ -1,97 +1,104 @@
-# Next step: Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text
+# Next step: Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix
 
 ## Why
-- Cycle 21 is the first cycle with finished games. The log of each session agrees with its report.
-  - p1 won in round 15. The blight killed Ada in round 15.
-  - p2 won in round 19. The blight killed Cog in round 18 with 1 HP.
-  - p3 retreated in round 17 with 2 of 3 kills. All three units extracted.
-  - p4 stopped in round 11 with 1 kill. The agent used 37 of its turns, so the tool-call budget did not end it.
-- The slice 5 fixes work. Rejected inputs fell to 2, 2, 7 and 2. The reports no longer mention lost turns from `end_turn` in a batch.
-- **Real problem 1: the search after the first fight is blind.**
-  - p2, p3 and p4 all call rounds 7–15 the most boring part. p1 calls the long walks boring.
-  - Players say the SIGNS line is empty for many rounds. Enemies start 8–10 hexes from the landing zone. `SENSE_RANGE` is 6, so nothing shows.
-  - p4 found 1 of 6 enemies in 11 rounds. p3 found 2 of 6 and searched from round 7 to round 14 with no contact.
-  - Design section 3.2 says that knowledge of enemy locations is valuable (tracks, signs, sensors).
-  - The log shows the effect. In p3 and p4 the `go` and `move` calls of rounds 7–14 produce no event except unit moves.
-  - The logs do not store the SIGNS line. The reports are the only source for "SIGNS empty".
-- **Real problem 2: the blight kills without warning (p1, p2, p3).**
-  - `BLIGHT 12/12` makes each unit lose 1 HP per turn. The state shows the HP and the level, but not the death round.
-  - The log of p2 shows `The blight burns` events in rounds 15–18. Cog died on the way home.
-  - The RETURN line names the route, but not whether the unit can arrive in time.
-- **Real problem 3: minerals look useless (all 4 players).**
-  - The state says "no use in this fight yet". The design says minerals are the permanent reward carried to the ship (section 3.2) and a measured result (section 6).
-  - The game does not say that minerals are kept when the squad extracts. This is a text gap, not a balance change.
-- Smaller gaps that the reports name:
-  - A unit on the landing zone hides the `L` on the map (p3).
-  - `play aim` is accepted with no target in range, and the card is lost (p4, p1).
-  - After `go` uses the last AP, the discard of cards is easy to miss in the result (p1).
-- Checked in the log and not a bug (p4, round 3): the HAND NOTE and the event differ because the AP differ.
-  - The note is for the current AP. Cog had 2 AP at the note and 1 AP at `end_turn`. `hand_fate` gives Discard at 2 AP and Keep at 1 AP.
-  - Only a short text line is needed.
-- Not acted on, because the reports disagree or the data is thin:
-  - p1 says the Blightling is too strong. p3 says the squad is too strong. Three finished games are not enough for a balance change.
-  - No healing. The blight time limit. Jab strength. Ada's range of 4.
-  - The `go` route choice (p2).
+- **The core loop works.** All 4 sessions of cycle 22 finish.
+  - p1 wins in round 11.
+  - p3 wins in round 15.
+  - p4 wins in round 16.
+  - p2 retreats in round 17 with 2 kills.
+- **MVP 2 is not complete.** Mutation bonuses and the apex monster are missing.
+  - Pillar 2 says "Grow before you hunt". Pillar 3 says "Mutation is power and danger".
+  - The blight clock gives danger only. A kill gives the squad no power and no choice.
+  - Growth must come before the apex. This step adds growth.
+- **Combat is not dangerous.** The logs show this.
+  - Squad combat damage is 6 (p1), 6 (p2), 9 (p3) and 9 (p4), from 30 HP.
+  - The squad destroys 11 Blightlings. No unit dies.
+  - p1 and p3 call the Blightlings too weak. p4 says they hit hard, but no unit of p4 is in real danger.
+  - The new bonuses make the squad stronger. Thus the Blightlings must also get stronger.
+- **Real bug: the blight warning can come too late.**
+  - A unit dies at the start of its turn.
+  - `blight_warnings` (`game.rs`, `too_late`) uses `arrival > death_round`. An arrival in the death round is also too late.
+  - The builder of slice 6 reports this problem in `runs/cycle-0022/build-attempt-1.md`.
+- **Smaller gap: `go` takes long routes without a reason.**
+  - p1 log line 6: Brask walks 3 steps to (-1, 3). The target (3, 2) is still 4 hexes away.
+  - p3 also reports a route that goes around rock.
 
 ## Tasks
-1. **Far sign after the first kill** (`game/core/src/vision.rs`, `game/core/src/game.rs` `signs`, `signs_text`):
-   - Add `FAR_BANDS`: `7-9`, `10-12`, `13+`. Add `vision::far_band(d)`. Keep `SENSE_RANGE` and `distance_band` unchanged.
-   - Condition: kills are 1 or more, no normal sign exists for the whole squad, and at least 1 enemy is alive and out of sight.
-   - Content: one sign for the enemy that is nearest to any living squad unit. A tie goes to the lowest unit id, then the lowest enemy id.
-   - Text: a separate line `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away` with a newline. Use `vision::direction` for the direction.
-   - Do not name the enemy and do not print coordinates. Do not use "Blightling a" followed by a letter in the fixed text (fog tests check this).
-   - Add the sign to the JSON state as `far_sign` (null when absent), next to the existing signs field. Keep the existing signs field unchanged.
-   - Add one sentence to the rules text and the MCP instructions: "After the first kill, if no sign shows, a far sign shows the nearest hidden enemy."
-2. **Blight death warning** (`game.rs`, state text and JSON):
-   - First burn round `b` for a unit is the later of round 15 (the round at which the blight reaches 12) and the current round when its turn is still to come. If the unit already had its turn this round, use the next round.
-   - A unit with `h` HP dies at the start of its turn in round `b + h - 1`. Use the real constants `MUTATION_LIMIT`, `MUTATION_PER_ROUND_AFTER` and `BLIGHT_BURN`. Do not write 15 in the code.
-   - Arrival round: the number of rounds the unit needs to reach the nearest landing hex, with the same path rule as `go`. Include the AP of each turn and the terrain cost.
-   - Print `BLIGHT WARNING: Cog [3] 2 HP dies in round 18; needs 3 turns to reach the landing zone (round 19)`. One line for each unit that is on the map and whose arrival round is later than its death round.
-   - Also print the line when the unit dies in the current round or the next round, even if it can arrive.
-   - Add `blight_warnings` to the JSON state: unit id, HP, death round and arrival round. The list is empty when there is no warning.
-   - The text must not name the unit's pronoun. Use the unit label only.
-3. **Landing hexes on the map** (`game.rs` text map header, `game/render/README.md` if the render output changes):
-   - Add one line under the map: `LANDING ZONE: (0, 0) (1, 0) (0, 1)`. Use the real landing hexes from the game.
-   - Add a unit list to this line when a unit stands on one: `LANDING ZONE: ...; Ada [1] stands on (0, 0)`.
-4. **Aim with no target** (`legal_actions_text`, action description in core):
-   - When `play aim` is legal and no enemy in sight is within the attack range from the unit's hex now, append `[no target in range now: aim ends with this turn]`.
-   - Do not append it when an enemy (awake or dormant) in sight is in range. Slice 5 already warns about AP. Use one note at most per action. The AP warning has priority.
-5. **Discard in the `act` result** (`game/headless/src/main.rs` `act` output):
-   - When an action ends the turn by itself (AP are 0) and the unit discards cards, the compact `act` output must show the line `<unit> discards the unplayed hand: <cards>` after the RESULT line. Check first if the line is already there. If it is, add only the test.
-   - Add one sentence to the HAND NOTE: `(with fewer than 2 AP left, the cards are kept when no awake enemy was in sight at the start of the turn)`. Show it only when `hand_fate` would give Keep at fewer AP. Use `Action::ATTACK_AP`, not the number 2.
-6. **Minerals text** (`game.rs` state text, outcome text):
-   - Change "no use in this fight yet" to `kept if the squad extracts: they go to the ship (not used in this fight)`.
-   - Add `Minerals carried home: N` to the Victory and Retreat outcome text. Add a `minerals` field to the outcome JSON. A Defeat shows `Minerals lost: N`.
-7. **Docs:** only the in-game rules text, the MCP instruction text and `game/render/README.md`. Do not edit `docs/DESIGN.md`.
+1. **Fix the blight warning** (`game/core/src/game.rs`, `blight_warnings`):
+   - A unit is too late when `arrival >= death_round`.
+   - The active unit that arrives in this round stays safe, because its burn of this round is done.
+2. **Personal mutation** (new module `game/core/src/mutation.rs`, `game.rs`):
+   - The mutation of a squad unit is `blight + KILL_MUTATION * own kills`. `KILL_MUTATION` is 2.
+   - The unit that does the last hit gets the kill. A jab kill counts.
+   - The blight burn starts for a unit when its mutation is `MUTATION_LIMIT` or more. It does not use the shared blight level alone.
+   - `blight_warnings` uses the burn round of each unit. Keep one helper for "rounds until the limit of this unit".
+   - `BLIGHT x/12` stays the shared time part.
+   - Display the value on each squad line in UNITS: `mutation 5/12 (level 1, next at 6)`.
+3. **Levels and offers:**
+   - `MUTATION_LEVELS` is `[3, 6, 9]`. Each level gives one choice.
+   - When a unit reaches a level, it gets an offer of 3 different bonuses that it does not have.
+   - Draw offers from a separate `Rng` that comes from the seed. Maps, spawns, decks and attack rolls must not change.
+   - If a unit reaches two levels, show one offer at a time.
+   - Log `Cog reaches mutation level 1. Choose: mutate hide, mutate claw, mutate eye.`
+4. **Six bonuses** (each unit can have each bonus one time):
+
+   | Key | Name | Effect |
+   |---|---|---|
+   | `hide` | Thick Hide | +4 max HP and +4 HP, at once |
+   | `claw` | Brass Claw | +1 damage on the basic attack (not on jab) |
+   | `eye` | Lens Eye | +10 to hit on attack and jab. Show it as `mutation +10` in the hit breakdown |
+   | `plates` | Scale Plates | each enemy hit does 1 less damage (minimum 1) |
+   | `heart` | Steam Heart | +1 max AP and -2 speed. It starts at the next turn or round |
+   | `regrow` | Regrowth | +1 HP at the start of each turn, up to max HP. It stops when the mutation of the unit is at the limit |
+
+5. **The `mutate <key>` action** (`Action`, `legal_actions`, `act`):
+   - It costs 0 AP. Only the active unit can use it, and only for a key in its offer.
+   - It does not block other actions. The offer stays until the unit chooses.
+   - List the `mutate` actions first in LEGAL ACTIONS, with the effect text. `end_turn` stays last.
+   - A rejected `mutate` gives the reason and the keys of the offer.
+   - Add a line at the end of the actions list: `MUTATION: Cog has a free bonus to choose (0 AP).`
+6. **Batch rules** (`batch_stop_reason`, `headless/src/main.rs` `act_batch`):
+   - A batch stops when a squad unit reaches a new mutation level.
+   - `mutate` does not run after an automatic turn change, the same as `play` and `end_turn`.
+7. **Balance:** set `ENEMY_DAMAGE` from 3 to 4. Make no other balance change to the enemies.
+8. **`go` route text** (`game.rs`, `go`):
+   - When the path is longer than the hex distance, add `Route: 7 steps (straight distance 4).`
+   - Put this sentence before `Stopped:`.
+9. **State, texts and docs:**
+   - JSON squad units get `mutation`, `mutation_level`, `mutations` and `mutation_offer`.
+   - Update the rules text, `SPEED_RULE` (a unit with Steam Heart has 4 AP), the MCP instructions and the tool descriptions.
+   - `game/render`: handle the new `Action` variant so that the crate builds. An `--actions` file must accept `mutate`.
+   - Update `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
-- Core tests the builder must add:
-  - No far sign at 0 kills, even with no normal sign.
-  - After 1 kill with no normal sign, the far sign names the nearest hidden enemy: the right unit, direction and band.
-  - With a normal sign present, there is no far sign.
-  - The far sign text has no coordinates and no enemy name. The `far_sign` JSON is null when absent.
-  - Far band edges: distance 7 and 9 give `7-9`. Distance 10 and 12 give `10-12`. Distance 13 gives `13+`. Distance 6 gives none.
-  - Blight warning in a 3-unit state at blight 12 and round 16: a unit with 1 HP shows a warning, with the correct death round.
-  - A unit with 5 HP and 2 turns from the landing zone shows no warning.
-  - A unit that already had its turn this round has a death round one round later than a unit that has not.
-  - Blight 8 gives no warning for a healthy unit. The JSON list matches the text lines.
-  - The LANDING ZONE line lists the real landing hexes. It names a unit that stands on one.
-  - `play aim` with no enemy in range has the target note. With a dormant enemy in range it has none. With 1 AP left after the card, it has the AP warning only.
-  - The Victory and Retreat text contains `Minerals carried home: N` with the real number.
-  - The HAND NOTE contains the keep sentence only when `hand_fate` at fewer AP gives Keep.
-- Headless test: after `go` uses the last AP with 2 unplayed cards in hand and an awake enemy in sight, the `act` output contains the discard line.
-- The slice 5 tests still pass. Existing tests that check the old minerals text are updated.
-- Measured numbers to report in the commit message:
-  1. For seeds 1..20, with the `sign_policy` script: the number of seeds in which the far sign shows right after the first kill.
-  2. For the same seeds, the number of rounds between the first kill and the first sight of a second enemy, with and without the far sign. Use a script that walks toward the sign. Report min, median and max.
-  3. The number of BLIGHT WARNING lines in a scripted game that reaches round 18 with one unit left far from the landing zone.
+- The four tool names stay `observe`, `actions`, `act`, `log`.
+- Core tests that the builder must add:
+  - A unit with an arrival round equal to a death round of `round + 2` or later gets a warning. An earlier arrival gets no warning.
+  - A kill adds 2 mutation to the killer only.
+  - At mutation 3, 6 and 9 the unit gets an offer of 3 different bonuses that it does not have.
+  - The same seed and the same actions give the same offers. The map, spawns and hands of seeds 1..5 do not change.
+  - Each of the six bonuses has its effect. `regrow` stops at the limit and does not go above max HP.
+  - `mutate` with a key that is not in the offer is rejected. No AP changes.
+  - A unit with 2 kills burns 4 rounds before a unit with 0 kills. Its warning shows the correct death round.
+  - With 0 kills, the burn starts in the same round as before.
+  - The `go` route text shows only on a longer path.
+  - A Blightling hit does 4 damage, and 3 damage against `plates`.
+- Headless tests:
+  - A batch stops at a new mutation level.
+  - A `mutate` after an automatic turn change does not run.
+  - `observe` shows the offer as text and JSON.
+- Update the old tests that use an enemy damage of 3.
+- Measured numbers for the commit message, seeds 1..20, with a script that hunts, fights and takes the first offered bonus:
+  1. The round of the first mutation choice: min, median and max.
+  2. Squad HP lost in combat and squad deaths, with enemy damage 3 and with 4.
+  3. The number of victories, retreats and defeats, with enemy damage 4.
 
 ## Out of scope
-- Any change to hit chance, damage, HP, AP, deck contents, card effects, spawn, flank, ridge bonus, range or the blight constants. Wait for more finished games.
-- Healing, a use for minerals in the fight, mutation, levels, an apex monster, other threats.
-- A trail or memory of old signs, a map of signs, a scouting item or sensor card.
-- Changes to `SENSE_RANGE`, `ALERT_RANGE`, `VISION_RANGE` or `MAP_RADIUS`.
-- Changes to the discard rule, the dormant rule, jab targeting or the batch rules.
-- A squad-wide `go`, an automatic return, a path preview, enemy reach display, hidden enemy HP display.
-- Changes to `docs/`, `harness/`, `tools/`, `harness.toml`, new sprites, sound, menus, save games.
+- The apex monster, pack behavior, new enemy types, enemy mutation.
+- A pilot that mutates completely and becomes an enemy. The blight burn stays the only end state.
+- Changes to hit chance base values, aim, brace, jab, deck contents, the discard rule, the dormant rule, spawn, ranges or the blight constants.
+- Healing other than `hide` and `regrow`. A use for minerals.
+- Changes to sensing, signs or `go` path selection.
+- New keys or panel layout in the render mode, new sprites, sound, menus, save games.
+- Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

@@ -61,6 +61,20 @@ pub fn distance_band(d: i32) -> Option<&'static str> {
     }
 }
 
+/// The distance bands of a far sign: beyond `SENSE_RANGE`, 3 hexes each, the last one open.
+pub const FAR_BANDS: [&str; 3] = ["7-9", "10-12", "13+"];
+
+/// The distance band of a far sign (`FAR_BANDS`). `None` at `SENSE_RANGE` or closer (a normal sign
+/// covers these, see `distance_band`).
+pub fn far_band(d: i32) -> Option<&'static str> {
+    match d {
+        ..=SENSE_RANGE => None,
+        7..=9 => Some(FAR_BANDS[0]),
+        10..=12 => Some(FAR_BANDS[1]),
+        _ => Some(FAR_BANDS[2]),
+    }
+}
+
 /// The fog state of one hex, as the squad knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,6 +294,20 @@ mod tests {
         assert_eq!(bands[1..4], [Some("1-3"); 3]);
         assert_eq!(bands[4..7], [Some("4-6"); 3]);
         assert_eq!(bands[7..], [None; 4]);
+    }
+
+    #[test]
+    fn far_bands_start_beyond_the_sense_range() {
+        for d in 0..=SENSE_RANGE {
+            assert_eq!(far_band(d), None, "{d}");
+        }
+        for (d, band) in [(7, "7-9"), (9, "7-9"), (10, "10-12"), (12, "10-12"), (13, "13+"), (24, "13+")] {
+            assert_eq!(far_band(d), Some(band), "{d}");
+        }
+        // Each distance has exactly one kind of band.
+        for d in 1..=24 {
+            assert_ne!(distance_band(d).is_some(), far_band(d).is_some(), "{d}");
+        }
     }
 
     #[test]
