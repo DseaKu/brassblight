@@ -1,104 +1,104 @@
-# Next step: Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix
+# Next step: Slice 8: the apex monster "Brassback", and two extract and blight fixes
 
 ## Why
-- **The core loop works.** All 4 sessions of cycle 22 finish.
-  - p1 wins in round 11.
-  - p3 wins in round 15.
-  - p4 wins in round 16.
-  - p2 retreats in round 17 with 2 kills.
-- **MVP 2 is not complete.** Mutation bonuses and the apex monster are missing.
-  - Pillar 2 says "Grow before you hunt". Pillar 3 says "Mutation is power and danger".
-  - The blight clock gives danger only. A kill gives the squad no power and no choice.
-  - Growth must come before the apex. This step adds growth.
-- **Combat is not dangerous.** The logs show this.
-  - Squad combat damage is 6 (p1), 6 (p2), 9 (p3) and 9 (p4), from 30 HP.
-  - The squad destroys 11 Blightlings. No unit dies.
-  - p1 and p3 call the Blightlings too weak. p4 says they hit hard, but no unit of p4 is in real danger.
-  - The new bonuses make the squad stronger. Thus the Blightlings must also get stronger.
-- **Real bug: the blight warning can come too late.**
-  - A unit dies at the start of its turn.
-  - `blight_warnings` (`game.rs`, `too_late`) uses `arrival > death_round`. An arrival in the death round is also too late.
-  - The builder of slice 6 reports this problem in `runs/cycle-0022/build-attempt-1.md`.
-- **Smaller gap: `go` takes long routes without a reason.**
-  - p1 log line 6: Brask walks 3 steps to (-1, 3). The target (3, 2) is still 4 hexes away.
-  - p3 also reports a route that goes around rock.
+- **MVP 2 has no apex monster.** Pillar 1 says that the goal is to hunt one large apex. The goal now is 3 Blightling kills.
+- **Mutation exists, so the apex can come now.** All 4 sessions use `mutate`, 34 times in total.
+- **The current goal ends early.** All 4 sessions end in VICTORY, in rounds 11 to 15. One unit dies in total (Ada, p2).
+- **The squad has no strong target.** The logs show 11 enemy hits on squad units in 4 sessions. p1 says that the Blightlings are too weak.
+- **Long walks are boring.** All 4 players report this. A permanent apex sign gives each walk a target.
+- **Bug: a unit loses `extract` after its last AP.**
+  - `extract` costs 0 AP, but the turn ends automatically at 0 AP (`game.rs`, `act`).
+  - p3 log: Cog reaches the landing zone with the last AP. The next `extract` applies to Brask and fails.
+  - The builder of slice 7 reports the same limit for the blight warning.
+- **Bug: the BLIGHT line is wrong.**
+  - `blight_text` says `at the limit each unit loses 1 HP per turn`.
+  - A unit burns when its own mutation is 12. Kills change this round. p2 reports the problem.
 
 ## Tasks
-1. **Fix the blight warning** (`game/core/src/game.rs`, `blight_warnings`):
-   - A unit is too late when `arrival >= death_round`.
-   - The active unit that arrives in this round stays safe, because its burn of this round is done.
-2. **Personal mutation** (new module `game/core/src/mutation.rs`, `game.rs`):
-   - The mutation of a squad unit is `blight + KILL_MUTATION * own kills`. `KILL_MUTATION` is 2.
-   - The unit that does the last hit gets the kill. A jab kill counts.
-   - The blight burn starts for a unit when its mutation is `MUTATION_LIMIT` or more. It does not use the shared blight level alone.
-   - `blight_warnings` uses the burn round of each unit. Keep one helper for "rounds until the limit of this unit".
-   - `BLIGHT x/12` stays the shared time part.
-   - Display the value on each squad line in UNITS: `mutation 5/12 (level 1, next at 6)`.
-3. **Levels and offers:**
-   - `MUTATION_LEVELS` is `[3, 6, 9]`. Each level gives one choice.
-   - When a unit reaches a level, it gets an offer of 3 different bonuses that it does not have.
-   - Draw offers from a separate `Rng` that comes from the seed. Maps, spawns, decks and attack rolls must not change.
-   - If a unit reaches two levels, show one offer at a time.
-   - Log `Cog reaches mutation level 1. Choose: mutate hide, mutate claw, mutate eye.`
-4. **Six bonuses** (each unit can have each bonus one time):
-
-   | Key | Name | Effect |
-   |---|---|---|
-   | `hide` | Thick Hide | +4 max HP and +4 HP, at once |
-   | `claw` | Brass Claw | +1 damage on the basic attack (not on jab) |
-   | `eye` | Lens Eye | +10 to hit on attack and jab. Show it as `mutation +10` in the hit breakdown |
-   | `plates` | Scale Plates | each enemy hit does 1 less damage (minimum 1) |
-   | `heart` | Steam Heart | +1 max AP and -2 speed. It starts at the next turn or round |
-   | `regrow` | Regrowth | +1 HP at the start of each turn, up to max HP. It stops when the mutation of the unit is at the limit |
-
-5. **The `mutate <key>` action** (`Action`, `legal_actions`, `act`):
-   - It costs 0 AP. Only the active unit can use it, and only for a key in its offer.
-   - It does not block other actions. The offer stays until the unit chooses.
-   - List the `mutate` actions first in LEGAL ACTIONS, with the effect text. `end_turn` stays last.
-   - A rejected `mutate` gives the reason and the keys of the offer.
-   - Add a line at the end of the actions list: `MUTATION: Cog has a free bonus to choose (0 AP).`
-6. **Batch rules** (`batch_stop_reason`, `headless/src/main.rs` `act_batch`):
-   - A batch stops when a squad unit reaches a new mutation level.
-   - `mutate` does not run after an automatic turn change, the same as `play` and `end_turn`.
-7. **Balance:** set `ENEMY_DAMAGE` from 3 to 4. Make no other balance change to the enemies.
-8. **`go` route text** (`game.rs`, `go`):
-   - When the path is longer than the hex distance, add `Route: 7 steps (straight distance 4).`
-   - Put this sentence before `Stopped:`.
-9. **State, texts and docs:**
-   - JSON squad units get `mutation`, `mutation_level`, `mutations` and `mutation_offer`.
-   - Update the rules text, `SPEED_RULE` (a unit with Steam Heart has 4 AP), the MCP instructions and the tool descriptions.
-   - `game/render`: handle the new `Action` variant so that the crate builds. An `--actions` file must accept `mutate`.
+1. **Fix `extract` at 0 AP** (`game/core/src/game.rs`, `act`):
+   - Do not end the turn automatically at 0 AP when all these conditions are true:
+     - The active squad unit stands on a landing hex.
+     - The unit starts this turn outside the landing zone, or the apex is dead.
+   - LEGAL ACTIONS then shows `mutate` (if there is an offer), `extract` and `end_turn`.
+   - Keep the rule `arrival >= death_round` in `blight_warnings`.
+2. **Fix the BLIGHT line** (`blight_text`):
+   - Below 12: `BLIGHT 8/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2 per own kill)`.
+   - At 12, keep the current text.
+   - Use the constants in the format string.
+3. **Add the apex** (new module `game/core/src/apex.rs`):
+   - Name `Brassback`, id 10, map glyph `A`, faction enemy.
+   - `APEX_HP` 24, `APEX_DAMAGE` 5, speed 4, 3 AP, range 1.
+   - It spawns at distance 9 to 11 from (0, 0), on a free and reachable hex.
+   - Use a separate `Rng` from the seed. Maps, Blightling spawns, decks, offers and attack rolls must not change.
+4. **Roam and hunt:**
+   - At the start, the Brassback roams. On each of its turns, it moves 1 hex toward a waypoint.
+   - A waypoint is a passable hex at distance 6 to 11 from (0, 0). The apex `Rng` selects it.
+   - A roaming Brassback never enters a hex at distance less than 6 from (0, 0).
+   - It selects a new waypoint when it arrives or when no path exists.
+   - It starts to hunt when a squad unit is within `ALERT_RANGE`, or when it takes damage. It then hunts until the game ends.
+   - A hunting Brassback uses the current enemy AI (`ai.rs`).
+   - A roaming Brassback does not cause a card discard, the same as a dormant enemy.
+5. **Carapace (grow before you hunt):**
+   - `APEX_CARAPACE` is 2. Each squad hit on the Brassback does 2 less damage.
+   - Each mutation level of the attacker ignores 1 point of the carapace.
+   - The minimum damage is 1. The rule applies to `attack` and `play jab`.
+   - Show the result in the actions list and in the hit event, for example `HIT for 2 damage (carapace -1)`.
+6. **New goal:**
+   - VICTORY: the Brassback is dead, and at least 1 squad unit extracts.
+   - RETREAT: at least 1 unit extracts, and the Brassback is alive.
+   - DEFEAT: all squad units die.
+   - Remove `KILLS_REQUIRED`. Blightling kills stay optional and give mutation as before.
+   - Log `The Brassback is destroyed. Return to the landing zone.`
+   - Update the start event, the extract message, the outcome texts and `return_hint`.
+7. **Apex sign:**
+   - While the Brassback is alive and out of sight, always show this line:
+     `APEX SIGN: the Brassback is to the NE of Cog [3], 10-12 hexes away`.
+   - Use the nearest squad unit. Use the bands 1-3, 4-6, 7-9, 10-12 and 13+.
+   - Do not include the Brassback in `SIGNS` or `FAR SIGN`.
+8. **State, batch and texts:**
+   - Add a JSON object `apex` with `state` (`roaming`, `hunting`, `dead`), `sign`, and `hp` when in sight.
+   - Do not show the position of an apex that is out of sight.
+   - THREATS shows that a roaming Brassback does not attack. It also shows when the Brassback starts to hunt.
+   - A batch stops when the Brassback comes into sight.
+   - Update the rules text, the MCP instructions and the tool descriptions.
+9. **Render** (`game/render`):
+   - Show the Brassback with the glyph `A`. `UnitView::glyph` currently uses the last word of the name.
+   - Use the `blightling` sprite for now.
    - Update `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - Core tests that the builder must add:
-  - A unit with an arrival round equal to a death round of `round + 2` or later gets a warning. An earlier arrival gets no warning.
-  - A kill adds 2 mutation to the killer only.
-  - At mutation 3, 6 and 9 the unit gets an offer of 3 different bonuses that it does not have.
-  - The same seed and the same actions give the same offers. The map, spawns and hands of seeds 1..5 do not change.
-  - Each of the six bonuses has its effect. `regrow` stops at the limit and does not go above max HP.
-  - `mutate` with a key that is not in the offer is rejected. No AP changes.
-  - A unit with 2 kills burns 4 rounds before a unit with 0 kills. Its warning shows the correct death round.
-  - With 0 kills, the burn starts in the same round as before.
-  - The `go` route text shows only on a longer path.
-  - A Blightling hit does 4 damage, and 3 damage against `plates`.
+  - A unit that enters the landing zone with its last AP can `extract` in the same turn.
+  - A unit that starts in the landing zone and uses all AP ends its turn automatically, while the apex is alive.
+  - The BLIGHT line does not contain `each unit` below the limit.
+  - For seeds 1..5, the map, Blightling spawns and hands do not change.
+  - The same seed and the same actions give the same apex path.
+  - A roaming Brassback stays at distance 6 or more from (0, 0) for 40 turns.
+  - The Brassback starts to hunt at distance 4 and after damage.
+  - Attack damage at mutation levels 0, 1 and 2 is 1, 2 and 3. Level 0 with `claw` gives 2.
+  - A jab always does at least 1 damage.
+  - VICTORY, RETREAT and DEFEAT follow the new goal. Three Blightling kills alone do not give VICTORY.
+  - The apex sign shows the correct direction and band. The sign is absent when the apex is in sight or dead.
+  - The JSON state does not contain the position of a hidden apex.
 - Headless tests:
-  - A batch stops at a new mutation level.
-  - A `mutate` after an automatic turn change does not run.
-  - `observe` shows the offer as text and JSON.
-- Update the old tests that use an enemy damage of 3.
-- Measured numbers for the commit message, seeds 1..20, with a script that hunts, fights and takes the first offered bonus:
-  1. The round of the first mutation choice: min, median and max.
-  2. Squad HP lost in combat and squad deaths, with enemy damage 3 and with 4.
-  3. The number of victories, retreats and defeats, with enemy damage 4.
+  - A batch stops when the Brassback comes into sight.
+  - `observe` shows the apex sign as text and JSON.
+- **Measurement** for seeds 1..20, with two scripts:
+  - `rush` goes directly to the Brassback.
+  - `grow` kills 2 Blightlings first.
+  - Both scripts fight, take the first offered bonus and then extract.
+  - Target: `grow` wins 8 to 16 games, and `rush` wins fewer games than `grow`.
+  - To reach the target, you can set `APEX_HP` from 18 to 36 and `APEX_DAMAGE` from 4 to 6.
+  - Write these numbers in the commit message: victories, retreats, defeats, squad deaths and the median end round.
+  - If you cannot reach the target, report the best values and the reason.
 
 ## Out of scope
-- The apex monster, pack behavior, new enemy types, enemy mutation.
-- A pilot that mutates completely and becomes an enemy. The blight burn stays the only end state.
-- Changes to hit chance base values, aim, brace, jab, deck contents, the discard rule, the dormant rule, spawn, ranges or the blight constants.
-- Healing other than `hide` and `regrow`. A use for minerals.
-- Changes to sensing, signs or `go` path selection.
-- New keys or panel layout in the render mode, new sprites, sound, menus, save games.
+- Apex tracks, apex parts, materials and apex special attacks.
+- A second apex type, pack behavior and new Blightling types.
+- A pilot that mutates completely and becomes an enemy.
+- Changes to Blightling stats, blight constants, mutation levels, bonuses, cards, the discard rule or hit chance values.
+- A use for minerals.
+- New sprites, new keys or panel layout in the render mode, sound, menus and save games.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

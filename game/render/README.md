@@ -49,15 +49,18 @@ Options:
 - **Panel (right):** round, the enemy count (remaining, kills still needed, out of sight) and the
   number of extracted units, turn order (the active unit between `>` and `<`, enemies out of sight
   as `?`), the active unit with AP, hand and pile sizes, the units in sight, the squad minerals,
-  the blight counter (`Blight 2/12`: it rises by 1 each round from round 4; at 12 each squad unit
-  loses 1 HP at the start of each of its turns; the JSON state also has `rounds_left`, the rounds
-  until the limit, which the panel does not show), threats, a `Signs:` line when hidden enemies are
+  the blight counter (`Blight 2/12`: it rises by 1 each round from round 4; the personal
+  mutation of a squad unit is the blight + 2 for each of its own kills, and from 12 on the unit
+  loses 1 HP at the start of each of its turns; the panel does not show the mutation, but the JSON
+  state has `mutation`, `mutation_level`, `mutations` and `mutation_offer` for each squad unit and
+  `rounds_left`, the rounds until the shared blight limit), threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
   several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line after
   the first kill, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
   `far_sign` and `blight_warnings`; the panel does not show these),
-  the legal actions with the click or key that does each one (`go q r` has no click: it is a
-  text-mode action), the last 10 events, and the result of your
+  the legal actions with the click or key that does each one (`go q r` and
+  `mutate <key>`, the choice of a mutation bonus, have no click and no key: they are text-mode
+  actions, and an `--actions` file accepts them), the last 10 events, and the result of your
   last input. When the game is over, the panel shows VICTORY, RETREAT (extracted with fewer than 3
   kills; not a win) or DEFEAT. The outcome event in the event list gives the minerals: carried home
   after a VICTORY or RETREAT, lost after a DEFEAT.

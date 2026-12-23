@@ -1,0 +1,103 @@
+{
+  "cycle": 23,
+  "sessions": [
+    {
+      "action_kinds": {
+        "attack": 14,
+        "end_turn": 8,
+        "extract": 3,
+        "flank": 2,
+        "go": 17,
+        "move": 6,
+        "mutate": 7,
+        "play": 10
+      },
+      "actions": 67,
+      "agent_ok": true,
+      "agent_seconds": 124,
+      "agent_turns": 46,
+      "limit_reached": false,
+      "max_round": 13,
+      "player": 1,
+      "rejected": 1,
+      "seed": 960368249
+    },
+    {
+      "action_kinds": {
+        "attack": 14,
+        "climb": 1,
+        "end_turn": 4,
+        "extract": 2,
+        "flank": 3,
+        "go": 22,
+        "mine": 2,
+        "move": 9,
+        "mutate": 10,
+        "play": 9
+      },
+      "actions": 76,
+      "agent_ok": true,
+      "agent_seconds": 143,
+      "agent_turns": 57,
+      "limit_reached": false,
+      "max_round": 15,
+      "player": 2,
+      "rejected": 2,
+      "seed": 614803997
+    },
+    {
+      "action_kinds": {
+        "attack": 12,
+        "climb": 1,
+        "end_turn": 9,
+        "extract": 4,
+        "flank": 2,
+        "go": 16,
+        "jab": 1,
+        "mine": 1,
+        "move": 4,
+        "mutate": 8,
+        "play": 9
+      },
+      "actions": 67,
+      "agent_ok": true,
+      "agent_seconds": 123,
+      "agent_turns": 46,
+      "limit_reached": false,
+      "max_round": 11,
+      "player": 3,
+      "rejected": 4,
+      "seed": 269239745
+    },
+    {
+      "action_kinds": {
+        "attack": 15,
+        "climb": 2,
+        "end_turn": 15,
+        "extract": 3,
+        "go": 26,
+        "mine": 2,
+        "move": 11,
+        "mutate": 9,
+        "play": 18
+      },
+      "actions": 101,
+      "agent_ok": true,
+      "agent_seconds": 158,
+      "agent_turns": 58,
+      "limit_reached": false,
+      "max_round": 15,
+      "player": 4,
+      "rejected": 4,
+      "seed": 923675500
+    }
+  ],
+  "totals": {
+    "actions": 311,
+    "agents_ok": 4,
+    "limit_reached": 0,
+    "max_round": 15,
+    "rejected_actions": 11,
+    "sessions": 4
+  }
+}

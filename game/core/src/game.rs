@@ -3,13 +3,15 @@
 //! adjacent rock into scrub (squad only, +1 squad mineral), flank (squad only: dash exactly 2 hexes
 //! onto a free hex next to an enemy that another squad unit already stands next to), attack within
 //! the attacker's range with a hit chance (cover, flanking, height, distance, aim, brace), cards
-//! (see `cards`), end turn, death, extraction at the landing zone, and the outcome (victory,
-//! retreat or defeat). Enemy turns run automatically (see `ai`).
+//! (see `cards`), personal mutation with bonuses to choose (see `mutation`), end turn, death,
+//! extraction at the landing zone, and the outcome (victory, retreat or defeat). Enemy turns run
+//! automatically (see `ai`).
 
 use crate::ai;
 use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
+use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
 use crate::rng::Rng;
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
 use bevy_ecs::prelude::*;
@@ -77,10 +79,13 @@ pub struct HitChance {
     pub aim: i32,
     /// `BRACE_MODIFIER` when the target is braced, else 0.
     pub brace: i32,
+    /// `mutation::EYE_HIT` when the attacker has Lens Eye, else 0.
+    pub mutation: i32,
 }
 
 impl HitChance {
-    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`.
+    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`. The mutation part is 0 (see
+    /// `with_mutation`).
     pub fn new(base: i32, cover: i32, flank: i32, height: i32, distance: i32, aim: i32, brace: i32) -> Self {
         Self {
             chance: clamp_hit(base + cover + flank + height + distance + aim + brace),
@@ -91,11 +96,19 @@ impl HitChance {
             distance,
             aim,
             brace,
+            mutation: 0,
         }
     }
 
+    /// The same hit chance with the mutation part set to `mutation`, summed and clamped again.
+    pub fn with_mutation(self, mutation: i32) -> Self {
+        let raw =
+            self.base + self.cover + self.flank + self.height + self.distance + self.aim + self.brace + mutation;
+        Self { chance: clamp_hit(raw), mutation, ..self }
+    }
+
     /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero, in
-    /// the order base, cover, flank, height, distance, aim, brace.
+    /// the order base, cover, flank, height, distance, aim, brace, mutation.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("base {}", self.base)];
         let modifiers = [
@@ -105,6 +118,7 @@ impl HitChance {
             ("distance", self.distance),
             ("aim", self.aim),
             ("brace", self.brace),
+            ("mutation", self.mutation),
         ];
         for (name, value) in modifiers {
             if value != 0 {
@@ -194,6 +208,8 @@ pub enum Action {
     Attack { target: u32 },
     /// Play a card from the hand. Only Jab takes a `target` (a unit id).
     Play { card: Card, target: Option<u32> },
+    /// Squad only: choose this bonus from the unit's open mutation offer (0 AP).
+    Mutate { bonus: Bonus },
     /// Squad only, on a landing-zone hex: the unit leaves the map for good (0 AP).
     Extract,
     EndTurn,
@@ -209,6 +225,7 @@ impl Action {
     pub const FLANK_AP: u32 = 1;
     pub const ATTACK_AP: u32 = 2;
     pub const EXTRACT_AP: u32 = 0;
+    pub const MUTATE_AP: u32 = 0;
 
     pub fn ap_cost(&self) -> u32 {
         match self {
@@ -218,6 +235,7 @@ impl Action {
             Action::Flank { .. } => Self::FLANK_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
+            Action::Mutate { .. } => Self::MUTATE_AP,
             Action::Extract => Self::EXTRACT_AP,
             Action::EndTurn => 0,
             // Per step; a go takes as many steps as the AP allow.
@@ -226,7 +244,8 @@ impl Action {
     }
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
-    /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `extract` or `end_turn`.
+    /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `mutate <key>`,
+    /// `extract` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
@@ -245,6 +264,13 @@ impl Action {
             ["end_turn"] => Ok(Action::EndTurn),
             ["extract"] => Ok(Action::Extract),
             ["extract", ..] => Err(format!("'{s}': extract takes no arguments. Use 'extract' on a landing-zone hex (L).")),
+            ["mutate", key] => Bonus::from_key(key).map(|bonus| Action::Mutate { bonus }).ok_or_else(|| {
+                format!("unknown bonus '{key}'. Valid keys: {}. Use 'mutate <key>', e.g. 'mutate hide'.", Bonus::all_keys())
+            }),
+            ["mutate", ..] => Err(format!(
+                "'{s}' needs one bonus key. Valid keys: {}. Use 'mutate <key>', e.g. 'mutate hide'.",
+                Bonus::all_keys()
+            )),
             ["move", q, r] => Ok(Action::Move { to: coords(q, r)? }),
             ["climb", q, r] => Ok(Action::Climb { to: coords(q, r).map_err(|e| format!("{e}. {climb_help}"))? }),
             ["climb", ..] => Err(format!("'{s}' needs two coordinates. {climb_help}")),
@@ -276,10 +302,10 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, extract, end_turn. \
-                 Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', \
-                 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'extract' or 'end_turn', or 'go 3 -2' \
-                 to walk toward a known hex."
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, mutate, extract, \
+                 end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', \
+                 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'mutate hide', 'extract' or 'end_turn', or \
+                 'go 3 -2' to walk toward a known hex."
             )),
         }
     }
@@ -295,6 +321,7 @@ impl fmt::Display for Action {
             Action::Attack { target } => write!(f, "attack {target}"),
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
+            Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
             Action::EndTurn => write!(f, "end_turn"),
             Action::Go { to } => write!(f, "go {} {}", to.q, to.r),
@@ -303,9 +330,9 @@ impl fmt::Display for Action {
 }
 
 /// What `speed` means, for the rules text, the UNITS header and the MCP instructions. Every unit
-/// has 3 AP (`Stats::max_ap`) and a move costs 1 AP.
-pub const SPEED_RULE: &str =
-    "speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn";
+/// has 3 AP (`Stats::max_ap`; one more with Steam Heart) and a move costs 1 AP.
+pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) \
+                              and an enemy moves up to 3 hexes per turn";
 
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
@@ -367,6 +394,8 @@ pub struct BatchWatch {
     dormant_in_sight: Vec<u32>,
     /// (id, name, HP) of each squad unit on the map, by id.
     squad_hp: Vec<(u32, String, u32)>,
+    /// (id, mutation level) of each squad unit on the map, by id.
+    squad_levels: Vec<(u32, u32)>,
     /// Kills so far.
     kills: u32,
 }
@@ -397,10 +426,11 @@ impl HandFate {
 
 /// Squad-wide blight (the mutation clock): it rises by 1 at the start of each round after this one.
 pub const MUTATION_PER_ROUND_AFTER: u32 = 3;
-/// The highest blight level. At this level each squad unit loses `BLIGHT_BURN` HP at the start of
+/// The highest blight level, and the limit of the personal mutation: a squad unit whose mutation
+/// (blight plus own kills, `Game::mutation`) is this or more loses `BLIGHT_BURN` HP at the start of
 /// each of its turns.
 pub const MUTATION_LIMIT: u32 = 12;
-/// HP a squad unit loses at the start of its turn while the blight is at `MUTATION_LIMIT`.
+/// HP a squad unit loses at the start of its turn while its mutation is at `MUTATION_LIMIT`.
 pub const BLIGHT_BURN: u32 = 1;
 
 /// The blight level in round `round`: 0 up to round `MUTATION_PER_ROUND_AFTER`, then 1 more each
@@ -454,6 +484,14 @@ struct UnitView {
     cards: Option<CardsView>,
     /// Squad units: `aimed`, `braced`. Enemies: `dormant` or `hunting`.
     statuses: Vec<&'static str>,
+    /// The personal mutation (`Game::mutation`). `null` for enemies, like the next three fields.
+    mutation: Option<u32>,
+    /// 0 to 3.
+    mutation_level: Option<u32>,
+    /// The chosen bonuses, by key.
+    mutations: Option<Vec<Bonus>>,
+    /// The bonuses the unit can choose from now, by key. Empty when no choice is open.
+    mutation_offer: Option<Vec<Bonus>>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -572,6 +610,9 @@ pub struct Game {
     /// Seeded randomness: map, enemy spawns, deck shuffles (Ada, Brask, Cog), then attack rolls
     /// and reshuffles of discard piles, in the order they happen.
     rng: Rng,
+    /// Seeded randomness of the mutation offers only. It comes from the seed, but it is separate
+    /// from `rng`, so offers never change maps, spawns, decks or attack rolls.
+    offer_rng: Rng,
     map: HexMap,
     events: Vec<Event>,
     outcome: Option<Outcome>,
@@ -615,7 +656,7 @@ impl Game {
     /// Start hexes of Ada, Brask and Cog.
     pub const SQUAD_START: [Hex; 3] = [Hex::new(0, 0), Hex::new(1, 0), Hex::new(0, 1)];
     pub const SQUAD_DAMAGE: u32 = 3;
-    pub const ENEMY_DAMAGE: u32 = 3;
+    pub const ENEMY_DAMAGE: u32 = 4;
     /// Max HP of every Blightling: four squad attacks (3 damage each) to destroy one.
     pub const ENEMY_MAX_HP: u32 = 12;
     /// Range of Ada's basic attack, in hexes.
@@ -626,6 +667,9 @@ impl Game {
     pub const JAB_RANGE: u32 = 1;
     /// Squad minerals gained by mining one rock.
     pub const MINERALS_PER_ROCK: u32 = 1;
+    /// Mixed into the seed of `offer_rng` (the text "mutation" in ASCII), so that it does not
+    /// repeat the values of `rng`.
+    const OFFER_SEED: u64 = 0x6d75_7461_7469_6f6e;
     const FIRST_ENEMY_ID: u32 = 4;
     /// The enemies (name, speed), ids 4-9 in this order.
     const ENEMIES: [(&'static str, u32); 6] = [
@@ -691,7 +735,7 @@ impl Game {
         for (e, (_, _, _, _, cards)) in units.iter().zip(squad) {
             let mut deck = Deck::new(&cards);
             rng.shuffle(&mut deck.draw);
-            world.entity_mut(*e).insert(deck);
+            world.entity_mut(*e).insert((deck, Mutation::default()));
         }
 
         let mut game = Game {
@@ -702,6 +746,7 @@ impl Game {
             round: 0,
             seed,
             rng,
+            offer_rng: Rng::new(seed ^ Self::OFFER_SEED),
             map,
             events: Vec::new(),
             outcome: None,
@@ -838,12 +883,152 @@ impl Game {
     /// rounds 1 to `MUTATION_PER_ROUND_AFTER`) the rounds before the first rise are added, so the
     /// number is always the real count of rounds under the normal clock.
     pub fn blight_rounds_left(&self) -> u32 {
-        if self.blight >= MUTATION_LIMIT {
+        self.rounds_until_blight(MUTATION_LIMIT)
+    }
+
+    /// Rounds until the blight level is `level` or more (see `blight_rounds_left`).
+    fn rounds_until_blight(&self, level: u32) -> u32 {
+        if self.blight >= level {
             0
         } else if self.blight > 0 {
-            MUTATION_LIMIT - self.blight
+            level - self.blight
         } else {
-            (MUTATION_LIMIT + MUTATION_PER_ROUND_AFTER).saturating_sub(self.round).max(MUTATION_LIMIT)
+            (level + MUTATION_PER_ROUND_AFTER).saturating_sub(self.round).max(level)
+        }
+    }
+
+    /// The personal mutation of a squad unit: the blight level plus `KILL_MUTATION` for each enemy
+    /// the unit destroyed itself. `None` for enemies.
+    pub fn mutation(&self, e: Entity) -> Option<u32> {
+        self.world.get::<Mutation>(e).map(|m| self.blight + KILL_MUTATION * m.kills)
+    }
+
+    /// Rounds until the mutation of squad unit `e` is at `MUTATION_LIMIT` with the kills it has now;
+    /// 0 at the limit. Each kill brings the limit `KILL_MUTATION` rounds nearer.
+    fn rounds_until_limit(&self, e: Entity) -> u32 {
+        let kills = self.world.get::<Mutation>(e).map_or(0, |m| m.kills);
+        self.rounds_until_blight(MUTATION_LIMIT.saturating_sub(KILL_MUTATION * kills))
+    }
+
+    /// True when `e` is a squad unit with this bonus.
+    fn has_bonus(&self, e: Entity, bonus: Bonus) -> bool {
+        self.world.get::<Mutation>(e).is_some_and(|m| m.has(bonus))
+    }
+
+    /// The open mutation offer of `e`. Empty for enemies and when no choice is open.
+    fn offer(&self, e: Entity) -> &[Bonus] {
+        self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
+    }
+
+    /// `mutation 5/12 (level 1, next at 6)`, for the UNITS line of a squad unit. Empty for enemies.
+    fn mutation_text(&self, e: Entity) -> String {
+        let Some(value) = self.mutation(e) else {
+            return String::new();
+        };
+        let next = match mutation::next_level_at(value) {
+            Some(at) => format!("next at {at}"),
+            None if value >= MUTATION_LIMIT => format!("at the limit: loses {BLIGHT_BURN} HP per turn"),
+            None => "highest level".to_string(),
+        };
+        format!("mutation {value}/{MUTATION_LIMIT} (level {}, {next})", mutation::level_for(value))
+    }
+
+    /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
+    /// new level is logged; it opens an offer when none is open (one offer at a time).
+    fn update_mutation_level(&mut self, e: Entity) {
+        let reached = self.mutation(e).map_or(0, mutation::level_for);
+        while let Some(mut m) = self.world.get_mut::<Mutation>(e).filter(|m| m.level < reached) {
+            m.level += 1;
+            let text = if m.draw_offer(&mut self.offer_rng) {
+                format!("reaches mutation level {}. Choose: {}.", m.level, m.offer_actions())
+            } else {
+                let first = m.bonuses.len() + 1;
+                format!("reaches mutation level {}. Choose the bonus of level {first} first: {}.", m.level, m.offer_actions())
+            };
+            let name = self.unit(e).name.clone();
+            self.log(format!("{name} {text}"));
+        }
+    }
+
+    /// A kill of squad unit `e` (the last hit): +`KILL_MUTATION` mutation for this unit only.
+    fn count_kill(&mut self, e: Entity) {
+        let Some(mut m) = self.world.get_mut::<Mutation>(e) else {
+            return;
+        };
+        m.kills += 1;
+        let (name, value) = (self.unit(e).name.clone(), self.mutation(e).unwrap_or(0));
+        self.log(format!("{name} gets {KILL_MUTATION:+} mutation for the kill: mutation {value}/{MUTATION_LIMIT}."));
+        self.update_mutation_level(e);
+    }
+
+    /// The active unit takes `bonus` from its offer. Changes its stats, then opens the next offer
+    /// when another level is still unused. Returns the result text.
+    fn mutate(&mut self, bonus: Bonus) -> String {
+        let e = self.active_unit();
+        let name = self.unit(e).name.clone();
+        let mut m = self.world.get_mut::<Mutation>(e).expect("a squad unit");
+        m.bonuses.push(bonus);
+        m.offer.clear();
+        let mut s = self.world.get_mut::<Stats>(e).expect("stats");
+        match bonus {
+            Bonus::Hide => {
+                s.max_hp += mutation::HIDE_HP;
+                self.world.get_mut::<Vitals>(e).expect("vitals").hp += mutation::HIDE_HP;
+            }
+            Bonus::Claw => s.damage += mutation::CLAW_DAMAGE,
+            // The AP of this turn and the turn order of this round stay as they are.
+            Bonus::Heart => {
+                s.max_ap += mutation::HEART_AP;
+                s.speed = s.speed.saturating_sub(mutation::HEART_SPEED);
+            }
+            // Checked where they apply: `hit_chance_from`, `damage_on`, `begin_turn`.
+            Bonus::Eye | Bonus::Plates | Bonus::Regrow => {}
+        }
+        let msg = format!("{name} mutates: {} ({}).", bonus.name(), bonus.effect());
+        self.log(msg.clone());
+        let mut m = self.world.get_mut::<Mutation>(e).expect("a squad unit");
+        if m.draw_offer(&mut self.offer_rng) {
+            let level = m.bonuses.len() + 1;
+            let text = format!("{name} also has the bonus of mutation level {level}. Choose: {}.", m.offer_actions());
+            self.log(text);
+        }
+        msg
+    }
+
+    /// The offer of the active unit for a rejected `mutate`: `Offer of Cog: hide, claw, eye`, or
+    /// that the unit has no bonus to choose now. `None` when the game is over.
+    pub fn mutation_offer_text(&self) -> Option<String> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        let e = self.active_unit();
+        let name = &self.unit(e).name;
+        let offer = self.offer(e);
+        if !offer.is_empty() {
+            return Some(format!("Offer of {name}: {}", bonus_keys(offer)));
+        }
+        let value = self.mutation(e)?;
+        let next = mutation::next_level_at(value).map_or_else(String::new, |at| format!(", next at {at}"));
+        Some(format!("{name} has no bonus to choose now (mutation {value}{next})"))
+    }
+
+    /// `MUTATION: Cog has a free bonus to choose (0 AP).`, the last line of the LEGAL ACTIONS text.
+    /// `None` when the active unit has no open offer or the game is over.
+    pub fn mutation_note(&self) -> Option<String> {
+        if self.outcome.is_some() || self.offer(self.active_unit()).is_empty() {
+            return None;
+        }
+        let name = &self.unit(self.active_unit()).name;
+        Some(format!("MUTATION: {name} has a free bonus to choose ({} AP).", Action::MUTATE_AP))
+    }
+
+    /// The damage of a hit of `amount` on `target`: Scale Plates take `PLATES_BLOCK` off each enemy
+    /// hit, but it still does at least `MIN_ENEMY_HIT`.
+    fn damage_on(&self, target: Entity, amount: u32) -> u32 {
+        if self.has_bonus(target, Bonus::Plates) {
+            amount.saturating_sub(mutation::PLATES_BLOCK).max(mutation::MIN_ENEMY_HIT)
+        } else {
+            amount
         }
     }
 
@@ -887,25 +1072,33 @@ impl Game {
 
     /// A warning for each squad unit on the map, by id, that the blight kills in this round or the
     /// next one, or before the round in which it can reach the landing zone (no known route counts
-    /// as never). The first burn is in the round in which the blight reaches `MUTATION_LIMIT`, or
-    /// at the unit's next turn when that is later: this round when its turn is still to come, else
-    /// the next round. Each burn costs `BLIGHT_BURN` HP. Empty when the game is over.
+    /// as never). The unit dies at the start of its turn, so an arrival in the death round is too
+    /// late too. The first burn is in the round in which the mutation of the unit reaches
+    /// `MUTATION_LIMIT` (`rounds_until_limit`), or at the unit's next turn when that is later: this
+    /// round when its turn is still to come, else the next round. Each burn costs `BLIGHT_BURN` HP.
+    /// Regrowth heals at each turn start before the first burn. Empty when the game is over.
     pub fn blight_warnings(&self) -> Vec<BlightWarning> {
         if self.outcome.is_some() {
             return Vec::new();
         }
-        let limit_round = self.round + self.blight_rounds_left();
         let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
         squad
             .into_iter()
             .filter_map(|e| {
-                // The active unit's turn has started, so its burn of this round is done.
+                // The active unit's turn has started, so its burn of this round is done: its death
+                // round is a later round, and an arrival in this round is always in time.
                 let acted = self.order.iter().position(|x| *x == e).is_some_and(|i| i <= self.active);
-                let first_burn = limit_round.max(self.round + u32::from(acted));
+                let next_turn = self.round + u32::from(acted);
+                let first_burn = (self.round + self.rounds_until_limit(e)).max(next_turn);
                 let hp = self.vitals(e).hp;
-                let death_round = first_burn + hp.div_ceil(BLIGHT_BURN).saturating_sub(1);
+                let hp_at_burn = if self.has_bonus(e, Bonus::Regrow) {
+                    (hp + mutation::REGROW_HP * (first_burn - next_turn)).min(self.stats(e).max_hp)
+                } else {
+                    hp
+                };
+                let death_round = first_burn + hp_at_burn.div_ceil(BLIGHT_BURN).saturating_sub(1);
                 let walk = self.landing_walk(e, acted);
-                let too_late = walk.is_none_or(|(_, arrival)| arrival > death_round);
+                let too_late = walk.is_none_or(|(_, arrival)| arrival >= death_round);
                 (too_late || death_round <= self.round + 1).then(|| BlightWarning {
                     unit: self.unit(e).id,
                     hp,
@@ -1009,6 +1202,10 @@ impl Game {
                      of its turns. Extract to escape it."
                 ));
             }
+            // The blight is part of the mutation of each squad unit.
+            for e in self.units.clone() {
+                self.update_mutation_level(e);
+            }
         }
         let mut order: Vec<(usize, Entity)> = self.units.iter().copied().enumerate().collect();
         // Higher speed acts first. Ties: lower unit index first (so squad before enemies).
@@ -1018,8 +1215,9 @@ impl Game {
         self.begin_turn();
     }
 
-    /// Starts the active unit's turn: full AP, a log line, the blight burn (squad units, only at
-    /// `MUTATION_LIMIT`), the card draw. A dormant enemy gets nothing (no AP, no log): it does
+    /// Starts the active unit's turn: full AP, a log line, the blight burn (a squad unit whose
+    /// mutation is at `MUTATION_LIMIT`) or else the healing of Regrowth, then the card draw. A
+    /// dormant enemy gets nothing (no AP, no log): it does
     /// nothing on its turn. A hunting enemy out of sight gets its AP, but no log line. Remembers
     /// whether an awake enemy is in sight now (`awake_enemy_at_turn_start`). A squad unit that the blight
     /// destroys loses its turn, and the next unit's turn starts (unless the game is over).
@@ -1036,11 +1234,11 @@ impl Game {
             let round = self.round;
             self.log(format!("Round {round}: {name}'s turn ({max_ap} AP)."));
         }
-        if self.unit(e).faction == Faction::Squad && self.blight >= MUTATION_LIMIT {
+        if self.mutation(e).is_some_and(|m| m >= MUTATION_LIMIT) {
             let hp = self.damage(e, BLIGHT_BURN);
             self.log(format!("The blight burns {name}: -{BLIGHT_BURN} HP."));
             if hp == 0 {
-                self.destroy(e);
+                self.destroy(e, None);
                 if self.outcome.is_none() {
                     // `active` now points at the unit after the destroyed one.
                     self.continue_turns();
@@ -1048,6 +1246,13 @@ impl Game {
                     self.active = self.active.min(self.order.len().saturating_sub(1));
                 }
                 return;
+            }
+        } else if self.has_bonus(e, Bonus::Regrow) {
+            let (hp, max_hp) = (self.vitals(e).hp, self.stats(e).max_hp);
+            let healed = (hp + mutation::REGROW_HP).min(max_hp);
+            if healed > hp {
+                self.world.get_mut::<Vitals>(e).expect("vitals").hp = healed;
+                self.log(format!("{name} regrows: {:+} HP. {name} HP {healed}/{max_hp}.", healed - hp));
             }
         }
         self.start_turn_cards(e);
@@ -1183,11 +1388,12 @@ impl Game {
         v.hp
     }
 
-    /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill, updates
-    /// the fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
+    /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill (for the
+    /// squad, and for the mutation of the squad unit `killer` that did the last hit), updates the
+    /// fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
     /// acted yet this round loses its turn. Only the blight destroys the active unit (at the start
     /// of its turn); then `active` points at the next unit and the caller starts its turn.
-    fn destroy(&mut self, e: Entity) {
+    fn destroy(&mut self, e: Entity, killer: Option<Entity>) {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
         if let Some(i) = self.order.iter().position(|x| *x == e) {
@@ -1202,6 +1408,9 @@ impl Game {
             self.kills += 1;
         }
         self.log(format!("{name} is destroyed."));
+        if let Some(killer) = killer.filter(|_| enemy) {
+            self.count_kill(killer);
+        }
         self.refresh();
         self.check_outcome();
     }
@@ -1287,7 +1496,8 @@ impl Game {
     /// attacker stands on a ridge, `-HEIGHT_BONUS` when only the target does. Distance:
     /// `DISTANCE_PENALTY` for each hex beyond the first between attacker and target (0 when
     /// adjacent). Aim: the attacker played Aim this turn. Brace: the target played Brace and its
-    /// next turn has not started yet. All modifiers apply at any distance.
+    /// next turn has not started yet. Mutation: the attacker has Lens Eye. All modifiers apply at
+    /// any distance.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
         self.hit_chance_from(attacker, self.pos(attacker), target)
     }
@@ -1313,7 +1523,8 @@ impl Game {
         };
         let aim = if self.deck(attacker).is_some_and(|d| d.aimed) { AIM_BONUS } else { 0 };
         let brace = if self.deck(target).is_some_and(|d| d.braced) { BRACE_MODIFIER } else { 0 };
-        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace)
+        let mutation = if self.has_bonus(attacker, Bonus::Eye) { mutation::EYE_HIT } else { 0 };
+        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace).with_mutation(mutation)
     }
 
     /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
@@ -1488,6 +1699,17 @@ impl Game {
                     _ => {}
                 }
             }
+            Action::Mutate { bonus } => {
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot mutate");
+                }
+                if self.has_bonus(e, bonus) {
+                    reasons.push(format!("{name} already has '{bonus}' ({})", bonus.name()));
+                } else if !self.offer(e).is_empty() {
+                    reasons.push(format!("'{bonus}' is not in the offer"));
+                }
+                reasons.extend(self.mutation_offer_text());
+            }
             Action::Extract => {
                 if self.unit(e).faction != Faction::Squad {
                     return format!("{name} cannot extract");
@@ -1658,11 +1880,18 @@ impl Game {
     /// path step, each with its own event, fog update and wake-ups. Stops when the unit reaches
     /// `to`, has no AP left, a hostile that was not in sight before the step is in sight, an
     /// enemy in sight woke, or the next step is not possible. Logs and returns a summary that
-    /// names every reason for the stop.
+    /// names every reason for the stop. When the whole path is longer than the hex distance, the
+    /// summary has `Route: 7 steps (straight distance 4).` before the reasons.
     fn go(&mut self, to: Hex) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
         let path = self.go_path(to).expect("act checks the go path");
+        let (total, straight) = (path.len(), self.pos(e).distance(to));
+        let route = if total > straight as usize {
+            format!(" Route: {total} steps (straight distance {straight}).")
+        } else {
+            String::new()
+        };
         let mut steps = 0;
         let mut stops: Vec<String> = Vec::new();
         for step in path {
@@ -1702,7 +1931,7 @@ impl Game {
         }
         let s = if steps == 1 { "" } else { "s" };
         let msg = format!(
-            "{name} goes toward {to}: {steps} step{s}, now at {}, AP left: {}. Stopped: {}.",
+            "{name} goes toward {to}: {steps} step{s}, now at {}, AP left: {}.{route} Stopped: {}.",
             self.pos(e),
             self.vitals(e).ap,
             stops.join("; ")
@@ -1884,7 +2113,8 @@ impl Game {
         targets.join(" and ")
     }
 
-    /// Legal actions of the active unit (squad or enemy), in this order: moves, climbs, mines
+    /// Legal actions of the active unit (squad or enemy), in this order: mutations (squad only, the
+    /// open offer), moves, climbs, mines
     /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab
     /// by target id), `extract` (squad only, on the landing zone), `end_turn`. Moves, climbs and
     /// mines follow `Hex::neighbors` order. Squad attacks and jabs need an enemy in sight. Flanks go
@@ -1906,7 +2136,8 @@ impl Game {
         let here = self.pos(e);
         let high = self.map.is_high(here);
         let free = |n: Hex| self.map.is_passable(n) && self.unit_at(n).is_none();
-        let mut out = Vec::new();
+        // Enemies have no mutation, so they never get mutate actions.
+        let mut out: Vec<Action> = self.offer(e).iter().map(|bonus| Action::Mutate { bonus: *bonus }).collect();
         if ap >= Action::MOVE_AP {
             for n in here.neighbors() {
                 if free(n) && (high || !self.map.is_high(n)) {
@@ -2052,6 +2283,7 @@ impl Game {
                         }
                         text
                     }
+                    Action::Mutate { bonus } => format!("Choose the bonus {}: {}.", bonus.name(), bonus.effect()),
                     Action::Extract => {
                         let name = &self.unit(me).name;
                         let result = if self.kills >= Self::KILLS_REQUIRED { "VICTORY" } else { "RETREAT (not a win)" };
@@ -2278,13 +2510,14 @@ impl Game {
         let ids = |dormant: bool| -> Vec<u32> {
             enemies.iter().filter(|e| self.is_dormant(**e) == dormant).map(|e| self.unit(*e).id).collect()
         };
+        let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
         BatchWatch {
             awake_in_sight: ids(false),
             dormant_in_sight: ids(true),
-            squad_hp: self
-                .by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect())
-                .into_iter()
-                .map(|e| (self.unit(e).id, self.unit(e).name.clone(), self.vitals(e).hp))
+            squad_hp: squad.iter().map(|e| (self.unit(*e).id, self.unit(*e).name.clone(), self.vitals(*e).hp)).collect(),
+            squad_levels: squad
+                .iter()
+                .map(|e| (self.unit(*e).id, self.world.get::<Mutation>(*e).map_or(0, |m| m.level)))
                 .collect(),
             kills: self.kills,
         }
@@ -2292,7 +2525,8 @@ impl Game {
 
     /// Why a batch of actions stops after the actions since `before` (`batch_watch`): the game is
     /// over, an enemy in sight woke, an awake enemy came into sight, a squad unit lost HP or died,
-    /// or an enemy died. `None` when the batch goes on (a missed attack alone does not stop it).
+    /// an enemy died, or a squad unit reached a new mutation level. `None` when the batch goes on (a
+    /// missed attack alone does not stop it).
     /// Names only enemies in sight, so a stop never tells about a hidden enemy.
     pub fn batch_stop_reason(&self, before: &BatchWatch) -> Option<String> {
         let now = self.batch_watch();
@@ -2327,6 +2561,11 @@ impl Game {
         }
         if now.kills > before.kills {
             why.push("an enemy died".to_string());
+        }
+        for (id, level) in &now.squad_levels {
+            if before.squad_levels.iter().any(|(x, old)| x == id && old < level) {
+                why.push(format!("{} reached mutation level {level}", name(*id)));
+            }
         }
         (!why.is_empty()).then(|| why.join("; "))
     }
@@ -2425,13 +2664,15 @@ impl Game {
                     }
                 }
             }
+            Action::Mutate { bonus } => self.mutate(bonus),
             Action::Extract => self.extract(),
             Action::EndTurn => self.end_turn(),
             Action::Go { to } => self.go(to),
         }
     }
 
-    /// An attack or jab by `e` on `t` for `dmg` damage that costs `cost` AP, hit or miss.
+    /// An attack or jab by `e` on `t` for `dmg` damage (less on a unit with Scale Plates) that costs
+    /// `cost` AP, hit or miss.
     /// Uses up an Aim of `e`. Logs and returns the event, for example
     /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 0.`
     fn strike(&mut self, e: Entity, t: Entity, verb: &str, dmg: u32, cost: u32) -> String {
@@ -2449,12 +2690,13 @@ impl Game {
             self.log(msg.clone());
             return msg;
         }
+        let dmg = self.damage_on(t, dmg);
         let hp = self.damage(t, dmg);
         let max_hp = self.stats(t).max_hp;
         let msg = format!("{head}, HIT for {dmg} damage. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
         self.log(msg.clone());
         if hp == 0 {
-            self.destroy(t);
+            self.destroy(t, Some(e));
         } else {
             // Damage wakes a dormant enemy.
             self.wake(t, "is hit");
@@ -2546,7 +2788,7 @@ impl Game {
                 "{head}: {verb} {}: {}, {} damage",
                 self.label(target),
                 hit.describe(),
-                self.stats(t.enemy).damage
+                self.damage_on(target, self.stats(t.enemy).damage)
             );
             let others: Vec<String> = t
                 .in_range
@@ -2601,8 +2843,10 @@ impl Game {
              height {HEIGHT_BONUS:+} if the attacker stands on a ridge and the target does not, \
              -{HEIGHT_BONUS} if the target stands on a ridge and the attacker does not; \
              distance {DISTANCE_PENALTY} per hex beyond the first; \
-             aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; clamped to {MIN_HIT}..{MAX_HIT}; \
-             the same rules apply to enemy attacks on the squad (enemies flank for each other too)."
+             aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; mutation {:+} if the attacker has Lens Eye; \
+             clamped to {MIN_HIT}..{MAX_HIT}; \
+             the same rules apply to enemy attacks on the squad (enemies flank for each other too).",
+            mutation::EYE_HIT
         )
     }
 
@@ -2631,16 +2875,27 @@ impl Game {
         )
     }
 
-    /// `BLIGHT: ...`: the mutation clock rule, built from the constants.
+    /// `BLIGHT: ...` and `MUTATION: ...`: the mutation clock and the personal mutation, built from
+    /// the constants.
     fn blight_rules() -> String {
         format!(
             "BLIGHT: a squad-wide level (BLIGHT x/{MUTATION_LIMIT} in the first line) that rises by 1 at the start of \
-             each round from round {} (round {} = 1) up to {MUTATION_LIMIT}; no randomness. At {MUTATION_LIMIT} the \
-             squad is overrun by the blight: each squad unit loses {BLIGHT_BURN} HP at the start of each of its turns \
-             and is destroyed at 0 HP. Extracted units are safe. A BLIGHT WARNING line names a unit that the blight \
-             kills this round, next round, or before the unit can reach the landing zone.\n",
+             each round from round {} (round {} = 1) up to {MUTATION_LIMIT}; no randomness. It is the shared part of \
+             the mutation of each squad unit. A unit whose mutation is {MUTATION_LIMIT} or more loses {BLIGHT_BURN} HP \
+             at the start of each of its turns and is destroyed at 0 HP: at blight {MUTATION_LIMIT} this is every squad \
+             unit, and a unit with kills gets there earlier. Extracted units are safe. A BLIGHT WARNING line names a \
+             unit that the blight kills this round, next round, or before the unit can reach the landing zone.\n\
+             MUTATION: the mutation of a squad unit (see UNITS) = the blight level, and {KILL_MUTATION} more for each \
+             enemy that the unit destroyed itself (the last hit counts, also a jab). At mutation {} the unit reaches \
+             a mutation level. Each level gives one bonus: the unit gets an offer of {} different bonuses, and \
+             'mutate <key>' chooses one ({} AP, only for the active unit, only a key in its offer; the offer stays \
+             until the unit chooses). Each unit can have each bonus one time. Bonuses: {}.\n",
             MUTATION_PER_ROUND_AFTER + 1,
-            MUTATION_PER_ROUND_AFTER + 1
+            MUTATION_PER_ROUND_AFTER + 1,
+            MUTATION_LEVELS.map(|l| l.to_string()).join(", "),
+            mutation::OFFER_SIZE,
+            Action::MUTATE_AP,
+            Bonus::all_rules()
         )
     }
 
@@ -2698,6 +2953,10 @@ impl Game {
                         discard_pile: d.discard.len(),
                     }),
                     statuses: self.statuses(*e),
+                    mutation: self.mutation(*e),
+                    mutation_level: self.mutation(*e).map(mutation::level_for),
+                    mutations: self.world.get::<Mutation>(*e).map(|m| m.bonuses.clone()),
+                    mutation_offer: self.world.get::<Mutation>(*e).map(|m| m.offer.clone()),
                 }
             })
             .collect();
@@ -2783,7 +3042,7 @@ impl Game {
     }
 
     /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING,
-    /// BLIGHT and Goal lines), for the result of each action: the first line, the ENEMIES line,
+    /// BLIGHT, MUTATION and Goal lines), for the result of each action: the first line, the ENEMIES line,
     /// the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, the map and
     /// the LANDING ZONE line, then `Rules: call observe.`.
     /// Every line that changes during play is the same as in `render_text`.
@@ -2821,7 +3080,7 @@ impl Game {
     }
 
     /// The fixed rules lines of `render_text`: RULES, HIT CHANCE, CARDS, VISION, DORMANT,
-    /// SENSING, BLIGHT and Goal. They depend only on the constants.
+    /// SENSING, BLIGHT, MUTATION and Goal. They depend only on the constants.
     fn rules_text(&self) -> String {
         let mut out = String::new();
         out += &format!(
@@ -2840,6 +3099,7 @@ impl Game {
              enemy came into sight or woke during the turn); \
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
+             mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
              {SPEED_RULE}.\n",
@@ -2854,6 +3114,7 @@ impl Game {
             Action::ATTACK_AP,
             cards::CARD_AP,
             Action::ATTACK_AP,
+            Action::MUTATE_AP,
             Action::EXTRACT_AP
         );
         out += &Self::hit_chance_rules();
@@ -2885,8 +3146,8 @@ impl Game {
             let s = self.stats(*e);
             let v = self.vitals(*e);
             let mark = match u.faction {
-                Faction::Squad if Some(*e) == active => " <- active".to_string(),
-                Faction::Squad => String::new(),
+                Faction::Squad if Some(*e) == active => format!("  {} <- active", self.mutation_text(*e)),
+                Faction::Squad => format!("  {}", self.mutation_text(*e)),
                 Faction::Enemy => format!("  {}", self.statuses(*e).join(", ")),
             };
             // Padded columns: Faction (Debug) and Hex (Display) ignore width flags, so format them first.
@@ -2920,6 +3181,11 @@ impl Game {
                     d.draw.len(),
                     d.discard.len()
                 );
+            }
+            // The chosen bonuses and the open offer; no line when the unit has neither.
+            if let Some(m) = self.world.get::<Mutation>(*e).filter(|m| !m.bonuses.is_empty() || !m.offer.is_empty()) {
+                let offer = if m.offer.is_empty() { String::new() } else { format!(" | offer: {}", m.offer_actions()) };
+                out += &format!("      bonuses: {}{offer}\n", bonus_keys(&m.bonuses));
             }
         }
         let hidden = self.units.iter().filter(|e| !self.in_sight(**e)).count();
@@ -3159,7 +3425,7 @@ impl Game {
     pub(crate) fn test_damage(&mut self, id: u32, amount: u32) {
         let e = self.test_entity(id);
         if self.damage(e, amount) == 0 {
-            self.destroy(e);
+            self.destroy(e, None);
         }
     }
 
@@ -3253,6 +3519,9 @@ impl Game {
             if let Some(deck) = self.deck(*e) {
                 copy.insert(deck.clone());
             }
+            if let Some(mutation) = self.world.get::<Mutation>(*e) {
+                copy.insert(mutation.clone());
+            }
             if self.is_dormant(*e) {
                 copy.insert(Dormant);
             }
@@ -3267,6 +3536,7 @@ impl Game {
             round: self.round,
             seed: self.seed,
             rng: self.rng.clone(),
+            offer_rng: self.offer_rng.clone(),
             map: self.map.clone(),
             events: self.events.clone(),
             outcome: self.outcome,
@@ -3285,6 +3555,9 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Slice 7: mutation levels, bonuses, the late blight warning, the go route text.
+    mod mutation_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -3444,7 +3717,7 @@ mod tests {
         assert_eq!(enemies, expected);
         for id in 4..=9 {
             let s = g.stats(g.test_entity(id));
-            assert_eq!((s.max_hp, s.damage, s.range, s.max_ap), (Game::ENEMY_MAX_HP, 3, 1, 3));
+            assert_eq!((s.max_hp, s.damage, s.range, s.max_ap), (Game::ENEMY_MAX_HP, 4, 1, 3));
         }
     }
 
@@ -3615,7 +3888,7 @@ mod tests {
         g.test_place(4, Hex::new(-2, 0));
         g.test_place(5, Hex::new(0, -2));
         g.test_place(6, Hex::new(2, -2));
-        assert_eq!((Game::ENEMY_MAX_HP, Game::ENEMY_DAMAGE), (12, 3));
+        assert_eq!((Game::ENEMY_MAX_HP, Game::ENEMY_DAMAGE), (12, 4));
         let text = g.render_text();
         let unit_line = |id: u32| {
             let line = text.lines().find(|l| l.starts_with(&format!("  [{id}] ")));
@@ -3633,9 +3906,9 @@ mod tests {
             assert_eq!(g.vitals(e).hp, 12);
             let line = unit_line(id);
             assert!(line.contains("HP 12/12"), "{line}");
-            assert!(line.contains("  damage 3  range 1"), "{line}");
+            assert!(line.contains("  damage 4  range 1"), "{line}");
             let json = unit_json(id);
-            assert_eq!((json["hp"].as_u64(), json["max_hp"].as_u64(), json["damage"].as_u64()), (Some(12), Some(12), Some(3)));
+            assert_eq!((json["hp"].as_u64(), json["max_hp"].as_u64(), json["damage"].as_u64()), (Some(12), Some(12), Some(4)));
         }
         // Out of sight: same stats, but no line and no JSON entry.
         for id in [7, 8, 9] {
@@ -3717,7 +3990,17 @@ mod tests {
         let hit = g.hit_chance(g.test_entity(1), g.test_entity(4));
         assert_eq!(
             hit,
-            HitChance { chance: 75, base: BASE_HIT, cover: 0, flank: 0, height: 0, distance: 0, aim: 0, brace: 0 }
+            HitChance {
+                chance: 75,
+                base: BASE_HIT,
+                cover: 0,
+                flank: 0,
+                height: 0,
+                distance: 0,
+                aim: 0,
+                brace: 0,
+                mutation: 0
+            }
         );
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
         assert_eq!(info.hit_chance, Some(75));
@@ -3953,7 +4236,8 @@ mod tests {
         assert!(
             rules.ends_with(
                 "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
-                 speed only sets the turn order; every unit has 3 AP and an enemy moves up to 3 hexes per turn."
+                 speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy \
+                 moves up to 3 hexes per turn."
             ),
             "{rules}"
         );
@@ -4567,7 +4851,7 @@ mod tests {
         assert!(Action::parse("attack a").is_err());
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
-            assert!(err.contains("move, climb, mine, flank, go, attack, play, extract, end_turn"), "{err}");
+            assert!(err.contains("move, climb, mine, flank, go, attack, play, mutate, extract, end_turn"), "{err}");
             assert!(err.contains("'climb 1 -1'"), "{err}");
             assert!(err.contains("'mine 1 -1'"), "{err}");
         }
@@ -5304,6 +5588,7 @@ mod tests {
             Action::Play { .. } => 5,
             Action::Extract => 6,
             Action::EndTurn => 7,
+            Action::Mutate { .. } => unreachable!("no unit has an offer in round 1"),
             Action::Go { .. } => unreachable!("go is never listed"),
         };
         let ranks: Vec<u8> = g.legal_actions_raw().iter().map(rank).collect();
@@ -5413,8 +5698,8 @@ mod tests {
             "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +10 if another unit of the \
              attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
              does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
-             the first; aim +20; brace -20; clamped to 5..95; the same rules apply to enemy attacks on the squad \
-             (enemies flank for each other too)."
+             the first; aim +20; brace -20; mutation +10 if the attacker has Lens Eye; clamped to 5..95; the same \
+             rules apply to enemy attacks on the squad (enemies flank for each other too)."
         );
         assert!(
             lines[rules + 1].ends_with(
@@ -5711,7 +5996,7 @@ mod tests {
             assert!(unit_line(id).contains("  damage 3  range 1"), "{}", unit_line(id));
         }
         for id in [4, 5, 6] {
-            assert!(unit_line(id).contains("  damage 3  range 1"), "{}", unit_line(id));
+            assert!(unit_line(id).contains("  damage 4  range 1"), "{}", unit_line(id));
         }
 
         let rules = lines.iter().find(|l| l.starts_with("RULES:")).expect("a RULES line");
@@ -6306,7 +6591,7 @@ mod tests {
 
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
-        assert!(err.contains("Valid verbs: move, climb, mine, flank, go, attack, play, extract, end_turn."), "{err}");
+        assert!(err.contains("Valid verbs: move, climb, mine, flank, go, attack, play, mutate, extract, end_turn."), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
 
@@ -6634,7 +6919,7 @@ mod tests {
         let g = flank_setup();
         let text = g.render_text();
         let lines: Vec<&str> = text.lines().collect();
-        let a_line = "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 3 damage.";
+        let a_line = "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 4 damage.";
         // b and c are 5 hexes from Ada: in sight, but still dormant.
         let b_line = "  Blightling b [5] at (-5, 0): dormant, does nothing on its turn; it wakes when a squad unit comes \
                       within 4 hexes or when it is damaged.";
@@ -6700,14 +6985,14 @@ mod tests {
         assert_eq!(clamp_hit(BASE_HIT + FLANK_BONUS - HEIGHT_BONUS + BRACE_MODIFIER), on_brask);
         let a_base = format!(
             "  Blightling a [4] at (2, 0): will attack Ada [1]: {on_ada}% to hit (base 75, flank {FLANK_BONUS:+}, height \
-             -15), 3 damage; also in range: Brask [2] {on_brask}% to hit (base 75, cover -25)."
+             -15), 4 damage; also in range: Brask [2] {on_brask}% to hit (base 75, cover -25)."
         );
         let text = g.render_text();
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.contains(&a_base.as_str()), "{text}");
         let b_line = format!(
             "  Blightling b [5] at (1, 1): will attack Ada [1]: {on_ada}% to hit (base 75, flank {FLANK_BONUS:+}, height \
-             -15), 3 damage."
+             -15), 4 damage."
         );
         assert!(lines.contains(&b_line.as_str()), "{text}");
 
@@ -6737,7 +7022,7 @@ mod tests {
         assert_eq!(
             threat_line(&text, "Blightling a [4]"),
             format!(
-                "  Blightling a [4] at (2, 0): will attack Brask [2]: {on_brask}% to hit (base 75, cover -25), 3 damage; \
+                "  Blightling a [4] at (2, 0): will attack Brask [2]: {on_brask}% to hit (base 75, cover -25), 4 damage; \
                  also in range: Ada [1] {on_brask}% to hit (base 75, flank {FLANK_BONUS:+}, height -15, brace -20)."
             )
         );
@@ -6749,7 +7034,7 @@ mod tests {
             threat_line(&text, "Blightling b [5]"),
             format!(
                 "  Blightling b [5] at (1, 1): will move to (2, 1), then attack Brask [2]: {}% to hit (base 75, cover \
-                 -25, flank {FLANK_BONUS:+}), 3 damage.",
+                 -25, flank {FLANK_BONUS:+}), 4 damage.",
                 clamp_hit(BASE_HIT + COVER_SCRUB + FLANK_BONUS)
             )
         );
@@ -6768,11 +7053,11 @@ mod tests {
         let mut g = flank_setup();
         g.test_damage(5, 99);
         g.test_damage(6, 99);
-        g.test_set_hp(2, 4);
+        g.test_set_hp(2, 5);
         assert_eq!(g.outcome(), None);
         let line = threat_line(&g.render_text(), "Blightling a [4]");
         assert!(line.contains("will attack Brask [2]: 75% to hit (base 75)"), "{line}");
-        assert_eq!(line, "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 3 damage.");
+        assert_eq!(line, "  Blightling a [4] at (2, 0): will attack Brask [2]: 75% to hit (base 75), 4 damage.");
         assert_eq!(threat_json(&g, 4)["target"], 2);
 
         // Squad units only end their turns until a has acted (a is first in round 2).
@@ -6815,7 +7100,7 @@ mod tests {
         let spot = Hex::new(1, -1);
         // Blightling a is moved far away, so it cannot flank Brask. Then both stand on plain, unflanked: their hit chances are equal and HP decides.
         // (Ada HP, Brask HP, expected target id): the lowest HP, Brask; on an HP tie, the lowest id, Ada.
-        for (ada_hp, brask_hp, expected) in [(6, 4, 2), (5, 5, 1)] {
+        for (ada_hp, brask_hp, expected) in [(6, 5, 2), (5, 5, 1)] {
             let mut g = Game::new(1);
             g.test_place(4, Hex::new(0, -5));
             g.test_place(5, spot);
@@ -6840,7 +7125,7 @@ mod tests {
             g.act(&Action::EndTurn).unwrap(); // Ada; then Blightling b acts.
             let prefix = format!("Blightling b attacks {label}: ");
             assert!(g.test_event_texts().iter().any(|t| t.starts_with(&prefix)), "{:?}", g.test_event_texts());
-            assert_eq!(g.vitals(target).hp, hp - 3);
+            assert_eq!(g.vitals(target).hp, hp - Game::ENEMY_DAMAGE);
         }
     }
 
@@ -7122,7 +7407,13 @@ mod tests {
             block(&mut g);
             let first = g.events().len();
             let msg = g.test_act("go -2 0");
-            assert!(msg.contains(": 3 steps, now at (-2, 0), AP left: 0. Stopped: reached (-2, 0); out of AP."), "{what}: {msg}");
+            assert!(
+                msg.contains(
+                    ": 3 steps, now at (-2, 0), AP left: 0. Route: 3 steps (straight distance 2). Stopped: reached (-2, 0); \
+                     out of AP."
+                ),
+                "{what}: {msg}"
+            );
             let stepped_on_mid = g.events()[first..].iter().any(|e| e.text.starts_with(&format!("Ada moves to {mid}.")));
             assert!(!stepped_on_mid, "{what}: {:?}", &g.test_event_texts()[first..]);
         }
@@ -7969,7 +8260,7 @@ mod tests {
         g.test_act("go -1 0");
         let (full, compact) = (g.render_text(), g.render_text_compact());
         assert!(compact.contains("\nSIGNS: "), "{compact}");
-        let rules = ["RULES:", "HIT CHANCE:", "CARDS:", "VISION:", "DORMANT:", "SENSING:", "BLIGHT:", "Goal:"];
+        let rules = ["RULES:", "HIT CHANCE:", "CARDS:", "VISION:", "DORMANT:", "SENSING:", "BLIGHT:", "MUTATION:", "Goal:"];
         for prefix in rules {
             assert!(full.lines().any(|l| l.starts_with(prefix)), "{prefix} in full");
             assert!(!compact.lines().any(|l| l.starts_with(prefix)), "{prefix} in compact");

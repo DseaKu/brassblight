@@ -1,0 +1,621 @@
+//! Tests of slice 7: personal mutation, levels and offers, the six bonuses, `mutate`, the late
+//! blight warning and the `go` route text.
+
+use super::*;
+use crate::mutation::OFFER_SIZE;
+
+/// The mutation state of squad unit `id`.
+fn state(g: &Game, id: u32) -> &Mutation {
+    g.world.get::<Mutation>(g.test_entity(id)).expect("a squad unit")
+}
+
+fn state_mut(g: &mut Game, id: u32) -> Mut<'_, Mutation> {
+    let e = g.test_entity(id);
+    g.world.get_mut::<Mutation>(e).expect("a squad unit")
+}
+
+fn mutation_of(g: &Game, id: u32) -> u32 {
+    g.mutation(g.test_entity(id)).expect("a squad unit")
+}
+
+fn hp(g: &Game, id: u32) -> u32 {
+    g.vitals(g.test_entity(id)).hp
+}
+
+/// Makes squad unit `id` active and lets it take `bonus` with a real `mutate` action.
+fn give(g: &mut Game, id: u32, bonus: Bonus) -> String {
+    g.test_make_active(id);
+    let mut m = state_mut(g, id);
+    m.level = m.bonuses.len() as u32 + 1;
+    m.offer = vec![bonus];
+    g.test_act(&format!("mutate {bonus}"))
+}
+
+/// Ends turns until round `round` starts. No unit takes a bonus.
+fn wait_until(g: &mut Game, round: u32) {
+    while g.round() < round {
+        g.test_act("end_turn");
+    }
+}
+
+/// Map (FNV-1a hash of all hexes with their terrain), enemy spawns, hands with draw piles, and the
+/// next value of the game's rng for `seed`, as one text.
+fn setup_fingerprint(seed: u64) -> String {
+    let g = Game::new(seed);
+    let tiles: String = g.map.iter().map(|(h, t)| format!("{h}{}", t.name())).collect();
+    let hash = tiles.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let spawns: Vec<String> = (4..=9).map(|id| g.pos(g.test_entity(id)).to_string()).collect();
+    let hands: Vec<String> =
+        (1..=3).map(|id| format!("{} / {}", card_keys(&g.test_deck(id).hand), card_keys(&g.test_deck(id).draw))).collect();
+    format!("{hash:016x} | {} | {} | {:016x}", spawns.join(" "), hands.join(" ; "), g.rng.clone().next_u64())
+}
+
+/// The values are from the code before slice 7.
+#[test]
+fn setup_of_seeds_1_to_5_is_unchanged() {
+    let before = [
+        "ca4fb0d545e93f6d | (-4, 9) (7, -10) (-10, 4) (0, 8) (-9, 8) (0, -9) | jab, brace / aim, aim, jab, aim ; empty / \
+         brace, brace, aim, jab, brace, jab ; empty / aim, jab, jab, aim, brace, brace | c6c3fd0178c6ceff",
+        "362d1c4623a76d10 | (-10, 9) (-6, -2) (-3, 10) (2, -8) (-1, -9) (8, -7) | jab, aim / aim, aim, jab, brace ; empty \
+         / jab, brace, brace, brace, aim, jab ; empty / jab, jab, aim, brace, brace, aim | c1c33301112ec874",
+        "f96f86224024ac45 | (7, 1) (-1, 8) (8, -9) (-8, 5) (2, -10) (-2, -7) | aim, aim / jab, jab, brace, aim ; empty / \
+         jab, jab, brace, brace, aim, brace ; empty / brace, aim, brace, jab, aim, jab | c024c77f650b422c",
+        "d167f5d03d1adf63 | (-4, 9) (-10, 9) (10, -2) (3, -10) (-5, -3) (9, 1) | aim, jab / aim, jab, brace, aim ; empty / \
+         brace, brace, brace, aim, jab, jab ; empty / jab, aim, aim, jab, brace, brace | d653073e43f58edd",
+        "cf6f9b7a0cf350f0 | (7, 3) (-10, 8) (-5, 10) (-7, -3) (-8, 3) (-1, 10) | jab, jab / aim, brace, aim, aim ; empty / \
+         brace, brace, brace, jab, jab, aim ; empty / jab, aim, brace, aim, brace, jab | 1128f1f0c9bd57d1",
+    ];
+    for (seed, text) in (1..=5).zip(before) {
+        assert_eq!(setup_fingerprint(seed), text, "seed {seed}");
+    }
+}
+
+// ----- The late blight warning -----
+
+#[test]
+fn arrival_in_the_death_round_is_too_late() {
+    // Round 16 at the limit, Ada active: she dies in round 16 + HP. Known hexes to the west.
+    let far = |hp: u32, q: i32| {
+        let mut g = blight_game();
+        g.test_place(1, Hex::new(-6, 0));
+        g.test_place(1, Hex::new(q, 0));
+        g.test_set_hp(1, hp);
+        g
+    };
+    // (HP, q, arrival round, warning): the same round is too late, one round earlier is in time.
+    for (hp, q, arrival, late) in
+        [(2, -8, 18, true), (2, -7, 17, false), (3, -11, 19, true), (3, -8, 18, false), (2, -4, 16, false)]
+    {
+        let g = far(hp, q);
+        assert_eq!(g.landing_walk(g.test_entity(1), true).map(|(_, r)| r), Some(arrival), "q {q}");
+        let warnings = g.blight_warnings();
+        assert_eq!(warnings.iter().any(|w| w.unit == 1), late, "HP {hp}, q {q}: {warnings:?}");
+        if late {
+            assert_eq!((warnings[0].death_round, warnings[0].arrival_round), (arrival, Some(arrival)));
+            assert!(warnings[0].death_round >= g.round() + 2);
+        }
+    }
+}
+
+/// The death round in the warning is the real one, with and without kills and Regrowth.
+#[test]
+fn warning_shows_the_real_death_round() {
+    let mut rounds = Vec::new();
+    for (kills, regrow) in [(0, false), (1, false), (2, false), (3, false), (0, true), (2, true)] {
+        // Ridges around Ada: `go` knows no route, so she always has a warning.
+        let mut g = open_game();
+        let here = Hex::new(-4, 0);
+        g.test_place(1, here);
+        for n in here.neighbors() {
+            g.test_set_terrain(n, Terrain::Ridge);
+        }
+        state_mut(&mut g, 1).kills = kills;
+        g.test_set_hp(1, 3);
+        if regrow {
+            give(&mut g, 1, Bonus::Regrow);
+        }
+        let predicted = g.blight_warnings().iter().find(|w| w.unit == 1).expect("a warning").death_round;
+        while g.entity_by_id(1).is_some() {
+            g.test_act("end_turn");
+        }
+        assert_eq!(g.round(), predicted, "{kills} kills, regrow {regrow}");
+        rounds.push(predicted);
+    }
+    // 3 HP: three burns from round 15, 13, 11 and 9 on. With Regrowth she burns from 10 HP down.
+    assert_eq!(rounds, [17, 15, 13, 11, 24, 20]);
+}
+
+// ----- Personal mutation -----
+
+#[test]
+fn a_kill_adds_mutation_to_the_killer_only() {
+    let mut g = open_game();
+    g.test_place(4, Hex::new(-1, 0));
+    g.test_set_hp(4, 3);
+    g.test_force_rolls(&[0]);
+    g.test_act("attack 4");
+    assert_eq!([1, 2, 3].map(|id| mutation_of(&g, id)), [KILL_MUTATION, 0, 0]);
+    assert!(g.test_event_texts().contains(&"Ada gets +2 mutation for the kill: mutation 2/12."));
+    assert!(state(&g, 1).offer.is_empty(), "level 1 is at 3");
+
+    // A jab kill counts too, and here it brings level 1.
+    g.test_place(5, Hex::new(-1, 0));
+    g.test_set_hp(5, 1);
+    g.test_make_active(1);
+    g.test_set_hand(1, &[Card::Jab]);
+    g.test_force_rolls(&[0]);
+    g.test_act("play jab 5");
+    assert_eq!([1, 2, 3].map(|id| mutation_of(&g, id)), [4, 0, 0]);
+    assert_eq!((state(&g, 1).kills, state(&g, 1).level, state(&g, 1).offer.len()), (2, 1, OFFER_SIZE));
+    // A hit without a kill, and a death without a killer, change nothing.
+    g.test_damage(6, 99);
+    assert_eq!(([1, 2, 3].map(|id| mutation_of(&g, id)), g.kills()), ([4, 0, 0], 3));
+    // Enemies have no mutation.
+    assert_eq!(g.mutation(g.test_entity(7)), None);
+}
+
+#[test]
+fn two_kills_burn_four_rounds_earlier() {
+    let mut g = open_game();
+    state_mut(&mut g, 1).kills = 2;
+    // Round 10: Ada (1 HP) burns and dies in round 11; the warning says so.
+    wait_until(&mut g, 10);
+    g.test_set_hp(1, 1);
+    assert_eq!(
+        lines_with(&g, "BLIGHT WARNING"),
+        ["BLIGHT WARNING: Ada [1] 1 HP dies in round 11; stands on the landing zone"]
+    );
+    g.test_set_hp(1, 10);
+    wait_until(&mut g, 16);
+    let first_burn = |name: &str| {
+        let text = format!("The blight burns {name}: -1 HP.");
+        g.events().iter().find(|e| e.text == text).expect("a burn").round
+    };
+    // With 0 kills the burn starts in round 15, as before.
+    assert_eq!((first_burn("Ada"), first_burn("Brask"), first_burn("Cog")), (11, 15, 15));
+}
+
+// ----- Levels and offers -----
+
+#[test]
+fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
+    for seed in 1..=10 {
+        let mut g = Game::new(seed);
+        for (round, level) in [(6, 1), (9, 2), (12, 3)] {
+            wait_until(&mut g, round - 1);
+            assert!((1..=3).all(|id| state(&g, id).offer.is_empty()), "seed {seed}, round {}", g.round());
+            wait_until(&mut g, round);
+            for id in 1..=3 {
+                let m = state(&g, id).clone();
+                assert_eq!((mutation_of(&g, id), m.level), (3 * level, level));
+                assert_eq!(m.offer.len(), OFFER_SIZE);
+                assert!(m.offer.iter().enumerate().all(|(i, b)| !m.has(*b) && !m.offer[..i].contains(b)), "{m:?}");
+                let name = g.unit(g.test_entity(id)).name.clone();
+                let text = format!("{name} reaches mutation level {level}. Choose: {}.", m.offer_actions());
+                assert!(g.test_event_texts().contains(&text.as_str()), "{text}");
+                g.test_make_active(id);
+                g.test_act(&format!("mutate {}", m.offer[seed as usize % OFFER_SIZE]));
+                assert!(state(&g, id).offer.is_empty());
+            }
+        }
+        assert!((1..=3).all(|id| state(&g, id).bonuses.len() == 3));
+    }
+}
+
+#[test]
+fn two_open_levels_show_one_offer_at_a_time() {
+    let mut g = open_game();
+    wait_until(&mut g, 8);
+    let first = state(&g, 1).offer.clone();
+    wait_until(&mut g, 9);
+    // Level 2 is reached, and the offer of level 1 is still the same.
+    assert_eq!((state(&g, 1).level, &state(&g, 1).offer), (2, &first));
+    let text = format!("Ada reaches mutation level 2. Choose the bonus of level 1 first: {}.", state(&g, 1).offer_actions());
+    assert!(g.test_event_texts().contains(&text.as_str()), "{:?}", g.test_event_texts());
+    // The choice opens the second offer at once, without the chosen bonus.
+    g.test_act(&format!("mutate {}", first[0]));
+    let second = state(&g, 1).offer.clone();
+    assert_eq!(second.len(), OFFER_SIZE);
+    assert!(!second.contains(&first[0]));
+    let text = format!("Ada also has the bonus of mutation level 2. Choose: {}.", state(&g, 1).offer_actions());
+    assert_eq!(*g.test_event_texts().last().unwrap(), text);
+    g.test_act(&format!("mutate {}", second[2]));
+    assert!(state(&g, 1).offer.is_empty());
+    assert_eq!(state(&g, 1).bonuses, [first[0], second[2]]);
+    assert_eq!(active_name(&g), "Ada", "a mutate never ends the turn");
+}
+
+#[test]
+fn same_seed_and_actions_give_the_same_offers() {
+    let run = |seed: u64| {
+        let mut g = Game::new(seed);
+        let mut offers = Vec::new();
+        while g.round() < 13 && g.outcome().is_none() {
+            let action = g.legal_actions_raw().into_iter().find(|a| matches!(a, Action::Mutate { .. }));
+            if action.is_some() {
+                offers.push(g.offer(g.active_unit()).to_vec());
+            }
+            g.act(&action.unwrap_or(Action::EndTurn)).unwrap();
+        }
+        (offers, g)
+    };
+    let mut different = BTreeSet::new();
+    for seed in 1..=5 {
+        let ((a, ga), (b, gb)) = (run(seed), run(seed));
+        assert_eq!(a.len(), 9);
+        assert_eq!(a, b);
+        assert_eq!(ga.snapshot(), gb.snapshot());
+        assert_eq!(ga.events(), gb.events());
+        different.insert(format!("{a:?}"));
+    }
+    assert!(different.len() > 1, "the seed changes the offers");
+}
+
+#[test]
+fn offers_do_not_use_the_game_rng() {
+    let mut g = open_game();
+    wait_until(&mut g, 5);
+    let before = g.rng.clone().next_u64();
+    for e in [1, 2, 3].map(|id| g.test_entity(id)) {
+        for _ in 0..3 {
+            g.count_kill(e);
+        }
+    }
+    assert!((1..=3).all(|id| state(&g, id).offer.len() == OFFER_SIZE));
+    let first = state(&g, 1).offer[0];
+    g.test_act(&format!("mutate {first}"));
+    assert_eq!(g.rng.clone().next_u64(), before);
+}
+
+// ----- The mutate action -----
+
+#[test]
+fn parse_mutate() {
+    for bonus in Bonus::ALL {
+        let action = Action::Mutate { bonus };
+        assert_eq!(Action::parse(&action.to_string()), Ok(action.clone()));
+        assert_eq!(action.ap_cost(), 0);
+    }
+    let err = Action::parse("mutate wings").unwrap_err();
+    assert!(err.starts_with("unknown bonus 'wings'. Valid keys: hide, claw, eye, plates, heart, regrow."), "{err}");
+    let err = Action::parse("mutate").unwrap_err();
+    assert!(err.starts_with("'mutate' needs one bonus key. Valid keys: hide,"), "{err}");
+}
+
+#[test]
+fn mutate_outside_the_offer_is_rejected() {
+    let mut g = open_game();
+    assert_eq!(
+        g.test_rejection("mutate hide"),
+        "'mutate hide' is not a legal action now: Ada has no bonus to choose now (mutation 0, next at 3). Call the \
+         actions tool for the list."
+    );
+    give(&mut g, 1, Bonus::Claw);
+    let mut m = state_mut(&mut g, 1);
+    m.level = 2;
+    m.offer = vec![Bonus::Hide, Bonus::Eye, Bonus::Heart];
+    let before = g.snapshot();
+    assert_eq!(
+        g.test_rejection("mutate plates"),
+        "'mutate plates' is not a legal action now: 'plates' is not in the offer; Offer of Ada: hide, eye, heart. Call the \
+         actions tool for the list."
+    );
+    let err = g.test_rejection("mutate claw");
+    assert!(err.contains(": Ada already has 'claw' (Brass Claw); Offer of Ada: hide, eye, heart."), "{err}");
+    assert_eq!(g.snapshot(), before, "no AP and no other value changes");
+    // An offer of another unit does not count: only the active unit can choose.
+    let mut m = state_mut(&mut g, 3);
+    m.level = 1;
+    m.offer = vec![Bonus::Plates];
+    assert!(g.test_rejection("mutate plates").contains("not in the offer"));
+}
+
+#[test]
+fn mutate_is_listed_first_and_blocks_nothing() {
+    let mut g = open_game();
+    let before = action_texts(&g);
+    assert_eq!(g.mutation_note(), None);
+    let mut m = state_mut(&mut g, 1);
+    m.level = 1;
+    m.offer = vec![Bonus::Hide, Bonus::Claw, Bonus::Eye];
+    let with = action_texts(&g);
+    assert_eq!(with[..3], ["mutate hide", "mutate claw", "mutate eye"]);
+    assert_eq!(with[3..], before, "all other actions stay");
+    assert_eq!(with.last().unwrap(), "end_turn");
+    let info = info_for(&g, "mutate hide");
+    assert_eq!((info.ap_cost, info.hit_chance), (0, None));
+    assert_eq!(info.description, "Choose the bonus Thick Hide: +4 max HP and +4 HP, at once.");
+    assert_eq!(g.mutation_note().unwrap(), "MUTATION: Ada has a free bonus to choose (0 AP).");
+    // The offer stays after other actions and in the next turn.
+    g.test_act("move -1 0");
+    g.test_act("end_turn");
+    assert_eq!(g.mutation_note(), None, "Cog has no offer");
+    wait_until(&mut g, 2);
+    assert_eq!(action_texts(&g)[..3], ["mutate hide", "mutate claw", "mutate eye"]);
+    // The choice costs no AP.
+    let ap = g.active_ap();
+    g.test_act("mutate claw");
+    assert_eq!(g.active_ap(), ap);
+    assert_eq!(g.mutation_note(), None);
+}
+
+#[test]
+fn state_and_rules_show_the_mutation() {
+    let mut g = open_game();
+    let line = |g: &Game, id: u32| lines_with(g, &format!("  [{id}] ")).remove(0);
+    assert!(line(&g, 1).ends_with("  range 4  mutation 0/12 (level 0, next at 3) <- active"), "{}", line(&g, 1));
+    g.test_set_blight(1);
+    state_mut(&mut g, 3).kills = 2;
+    let cog = g.test_entity(3);
+    g.update_mutation_level(cog);
+    assert!(line(&g, 3).ends_with("  mutation 5/12 (level 1, next at 6)"), "{}", line(&g, 3));
+    let offer = state(&g, 3).offer.clone();
+    let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions());
+    assert!(g.render_text_compact().lines().any(|l| l == shown), "{shown}");
+    let json = |g: &Game, id: u32| g.snapshot()["units"].as_array().unwrap().iter().find(|u| u["id"] == id).unwrap().clone();
+    let unit = json(&g, 3);
+    assert_eq!((&unit["mutation"], &unit["mutation_level"]), (&serde_json::json!(5), &serde_json::json!(1)));
+    assert_eq!(unit["mutations"], serde_json::json!([]));
+    assert_eq!(unit["mutation_offer"], serde_json::json!(offer.iter().map(|b| b.key()).collect::<Vec<_>>()));
+    g.test_make_active(3);
+    g.test_act(&format!("mutate {}", offer[1]));
+    let unit = json(&g, 3);
+    assert_eq!(unit["mutations"], serde_json::json!([offer[1].key()]));
+    assert_eq!(unit["mutation_offer"], serde_json::json!([]));
+    // At the limit and above, and at the highest level.
+    g.test_set_blight(5);
+    assert!(line(&g, 3).contains("mutation 9/12 (level 3, highest level)"), "{}", line(&g, 3));
+    g.test_set_blight(9);
+    assert!(line(&g, 3).contains("mutation 13/12 (level 3, at the limit: loses 1 HP per turn)"), "{}", line(&g, 3));
+    // Enemies have no mutation.
+    g.test_place(4, Hex::new(-5, 0));
+    assert!(json(&g, 4)["mutation"].is_null() && json(&g, 4)["mutation_offer"].is_null());
+    assert!(!line(&g, 4).contains("mutation"), "{}", line(&g, 4));
+
+    let rule = lines_with(&g, "MUTATION: ").remove(0);
+    assert!(rule.contains("At mutation 3, 6, 9 the unit reaches a mutation level."), "{rule}");
+    for bonus in Bonus::ALL {
+        assert!(rule.contains(&format!("{bonus} = {}: {}", bonus.name(), bonus.effect())), "{rule}");
+    }
+}
+
+// ----- The six bonuses -----
+
+#[test]
+fn hide_adds_hp_at_once() {
+    let mut g = open_game();
+    g.test_set_hp(1, 5);
+    let msg = give(&mut g, 1, Bonus::Hide);
+    assert_eq!(msg, "Ada mutates: Thick Hide (+4 max HP and +4 HP, at once).");
+    assert_eq!((hp(&g, 1), g.stats(g.test_entity(1)).max_hp), (9, 14));
+}
+
+#[test]
+fn claw_adds_damage_to_the_attack_but_not_to_jab() {
+    let mut g = open_game();
+    g.test_place(4, Hex::new(-1, 0));
+    g.test_set_hand(1, &[Card::Jab]);
+    give(&mut g, 1, Bonus::Claw);
+    assert!(info_for(&g, "attack 4").description.contains(", 4 damage, "));
+    assert!(info_for(&g, "play jab 4").description.contains(", 1 damage, "));
+    g.test_force_rolls(&[0, 0]);
+    assert!(g.test_act("attack 4").contains("HIT for 4 damage. Blightling a HP 8/12."));
+    assert!(g.test_act("play jab 4").contains("HIT for 1 damage. Blightling a HP 7/12."));
+}
+
+#[test]
+fn eye_adds_hit_chance_to_attack_and_jab() {
+    let mut g = open_game();
+    g.test_place(4, Hex::new(-1, 0));
+    g.test_set_hand(1, &[Card::Jab]);
+    give(&mut g, 1, Bonus::Eye);
+    for action in ["attack 4", "play jab 4"] {
+        let info = info_for(&g, action);
+        assert_eq!(info.hit_chance, Some(85));
+        assert!(info.description.ends_with("85% to hit (base 75, mutation +10)."), "{}", info.description);
+    }
+    // The roll uses it: 84 hits.
+    g.test_force_rolls(&[84]);
+    assert!(g.test_act("attack 4").contains("HIT for 3 damage"));
+    // Attacks on Ada and attacks of other units do not get it.
+    assert_eq!(g.hit_chance(g.test_entity(4), g.test_entity(1)).mutation, 0);
+    // The sum is clamped after the mutation part.
+    let hit = HitChance::new(BASE_HIT, 0, 0, HEIGHT_BONUS, 0, 0, 0).with_mutation(10);
+    assert_eq!((hit.chance, hit.mutation), (MAX_HIT as u32, 10));
+    let hit = HitChance::new(BASE_HIT, COVER_SCRUB, 0, -HEIGHT_BONUS, -30, 0, BRACE_MODIFIER).with_mutation(10);
+    assert_eq!(hit.chance, clamp_hit(BASE_HIT + COVER_SCRUB - HEIGHT_BONUS - 30 + BRACE_MODIFIER + 10));
+}
+
+#[test]
+fn plates_take_one_damage_off_each_enemy_hit() {
+    for (plates, damage) in [(false, 4), (true, 3)] {
+        let mut g = open_game();
+        if plates {
+            give(&mut g, 1, Bonus::Plates);
+        }
+        // Blightling b acts right after Ada; only Ada is next to it.
+        g.test_place(5, Hex::new(-1, 0));
+        let line = threat_line(&g.render_text(), "Blightling b [5]");
+        assert!(line.contains("will attack Ada [1]") && line.contains(&format!(", {damage} damage")), "{line}");
+        g.test_force_rolls(&[0]);
+        g.test_act("end_turn");
+        assert_eq!(hp(&g, 1), 10 - damage);
+        assert!(g.test_event_texts().iter().any(|t| t.contains(&format!("HIT for {damage} damage. Ada HP {}/10", 10 - damage))));
+    }
+    // At least 1 damage.
+    let mut g = open_game();
+    give(&mut g, 1, Bonus::Plates);
+    assert_eq!([1, 2, 4].map(|n| g.damage_on(g.test_entity(1), n)), [1, 1, 3]);
+    assert_eq!(g.damage_on(g.test_entity(2), 4), 4);
+}
+
+#[test]
+fn heart_gives_ap_next_turn_and_less_speed_next_round() {
+    let mut g = open_game();
+    assert_eq!(names_in_order(&g).iter().filter(|n| !n.starts_with("Blightling")).count(), 3);
+    g.test_act("end_turn");
+    assert_eq!(active_name(&g), "Cog");
+    let order = g.order.clone();
+    give(&mut g, 3, Bonus::Heart);
+    // This turn: 3 AP and the same order.
+    assert_eq!(g.active_ap(), Some((3, 4)));
+    assert_eq!(g.order, order);
+    // Next round: Cog has speed 2 (4 before) and acts after Brask, with 4 AP.
+    wait_until(&mut g, 2);
+    let squad: Vec<&str> = names_in_order(&g).into_iter().filter(|n| !n.starts_with("Blightling")).collect();
+    assert_eq!(squad, ["Ada", "Brask", "Cog"]);
+    assert_eq!(g.stats(g.test_entity(3)).speed, 2);
+    while active_name(&g) != "Cog" {
+        g.test_act("end_turn");
+    }
+    assert_eq!(g.active_ap(), Some((4, 4)));
+    assert!(g.test_act("go 0 6").contains(": 4 steps"));
+}
+
+#[test]
+fn regrow_heals_up_to_max_hp_and_stops_at_the_limit() {
+    let mut g = open_game();
+    g.test_set_hp(1, 8);
+    give(&mut g, 1, Bonus::Regrow);
+    assert_eq!(hp(&g, 1), 8, "it starts at the next turn");
+    for (round, expected) in [(2, 9), (3, 10), (4, 10)] {
+        wait_until(&mut g, round);
+        assert_eq!((active_name(&g), hp(&g, 1)), ("Ada", expected));
+    }
+    let texts = g.test_event_texts();
+    assert!(texts.contains(&"Ada regrows: +1 HP. Ada HP 9/10."), "{texts:?}");
+    assert_eq!(texts.iter().filter(|t| t.contains(" regrows: ")).count(), 2, "no line at max HP");
+    // At the limit of the unit (here by kills) it burns and does not heal.
+    g.test_set_hp(1, 5);
+    state_mut(&mut g, 1).kills = 6;
+    wait_until(&mut g, 5);
+    assert_eq!(hp(&g, 1), 4);
+    assert_eq!(g.test_event_texts().iter().filter(|t| t.contains(" regrows: ")).count(), 2);
+}
+
+// ----- Batch stop and go route -----
+
+#[test]
+fn batch_stop_names_a_new_mutation_level() {
+    let mut g = open_game();
+    wait_until(&mut g, 5);
+    g.test_act("end_turn");
+    g.test_act("end_turn");
+    let watch = g.batch_watch();
+    g.test_act("end_turn");
+    assert_eq!(g.round(), 6);
+    assert_eq!(
+        g.batch_stop_reason(&watch).unwrap(),
+        "Ada [1] reached mutation level 1; Brask [2] reached mutation level 1; Cog [3] reached mutation level 1"
+    );
+    // The choice itself, and a round without a new level, do not stop a batch.
+    let watch = g.batch_watch();
+    let first = state(&g, 1).offer[0];
+    g.test_act(&format!("mutate {first}"));
+    assert_eq!(g.batch_stop_reason(&watch), None);
+    wait_until(&mut g, 7);
+    assert_eq!(g.batch_stop_reason(&watch), None);
+}
+
+#[test]
+fn go_shows_the_route_only_on_a_longer_path() {
+    // Straight: no route text.
+    let mut g = open_game();
+    assert_eq!(g.test_act("go -4 0"), "Ada goes toward (-4, 0): 3 steps, now at (-3, 0), AP left: 0. Stopped: out of AP.");
+    // A wall of rock at q = -2: the walk to (-4, 0) goes around it.
+    let mut g = open_game();
+    for r in -1..=3 {
+        g.test_set_terrain(Hex::new(-2, r), Terrain::Rock);
+    }
+    let path = g.go_path(Hex::new(-4, 0)).unwrap().len();
+    assert!(path > 4, "{path}");
+    let msg = g.test_act("go -4 0");
+    assert!(msg.contains(&format!(" AP left: 0. Route: {path} steps (straight distance 4). Stopped: out of AP.")), "{msg}");
+}
+
+// ----- Measurements -----
+
+/// A script that takes the first offered bonus, attacks when it can, walks to an enemy in sight,
+/// follows the signs, and goes home to extract after the kills, at a blight warning or from round 17
+/// on.
+fn hunt_policy(g: &Game) -> Action {
+    let legal = g.legal_actions_raw();
+    if matches!(legal[0], Action::Mutate { .. }) {
+        return legal[0].clone();
+    }
+    let me = g.active_unit();
+    let (here, ap) = (g.pos(me), g.vitals(me).ap);
+    let home = g.kills() >= Game::KILLS_REQUIRED || g.round() >= 17 || !g.blight_warnings().is_empty();
+    if home && legal.contains(&Action::Extract) {
+        return Action::Extract;
+    }
+    if let Some(a) = legal.iter().find(|a| matches!(a, Action::Attack { .. })) {
+        return a.clone();
+    }
+    let reach: Vec<(Hex, u32)> =
+        g.go_reachable().into_iter().filter(|(h, _)| *h != here).map(|(h, (steps, _))| (h, steps)).collect();
+    let now = || reach.iter().filter(|(_, steps)| *steps <= ap);
+    if home {
+        let landing = reach.iter().filter(|(h, _)| g.is_landing(*h)).min_by_key(|(h, steps)| (*steps, *h));
+        let nearer = || now().filter(|(h, _)| h.distance(ORIGIN) < here.distance(ORIGIN)).min_by_key(|(h, _)| (h.distance(ORIGIN), *h));
+        return landing.or_else(nearer).map_or(Action::EndTurn, |(to, _)| Action::Go { to: *to });
+    }
+    let foes: Vec<Hex> = g.enemies_in_sight().into_iter().map(|e| g.pos(e)).collect();
+    if foes.is_empty() {
+        return far_sign_policy(g);
+    }
+    // How many hexes `h` is too far away for an attack on the nearest enemy.
+    let gap = |h: Hex| foes.iter().map(|f| (f.distance(h) - g.stats(me).range as i32).max(0)).min().unwrap_or(0);
+    now()
+        .min_by_key(|(h, steps)| (gap(*h), *steps, *h))
+        .filter(|(h, _)| gap(*h) < gap(here))
+        .map_or(Action::EndTurn, |(to, _)| Action::Go { to: *to })
+}
+
+/// Slice 7 numbers for seeds 1-20 with this enemy damage (run with `--nocapture` to see them).
+fn measure(enemy_damage: u32) {
+    let (mut first_choice, mut lost, mut deaths, mut combat_deaths) = (Vec::new(), 0, 0, 0);
+    let mut outcomes = std::collections::BTreeMap::new();
+    for seed in 1..=20 {
+        let mut g = Game::new(seed);
+        for id in 4..=9 {
+            let e = g.test_entity(id);
+            g.world.get_mut::<Stats>(e).unwrap().damage = enemy_damage;
+        }
+        for _ in 0..1000 {
+            if g.outcome().is_some() {
+                break;
+            }
+            let action = hunt_policy(&g);
+            g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        }
+        let outcome = g.outcome().unwrap_or_else(|| panic!("seed {seed} does not end"));
+        *outcomes.entry(outcome.to_string()).or_insert(0) += 1;
+        first_choice.extend(g.events().iter().find(|e| e.text.contains(" mutates: ")).map(|e| e.round as i32));
+        deaths += 3 - g.extracted.len();
+        let texts = g.test_event_texts();
+        for (i, text) in texts.iter().enumerate().filter(|(_, t)| t.starts_with("Blightling")) {
+            if let Some((_, rest)) = text.split_once("HIT for ") {
+                lost += rest.split(' ').next().unwrap().parse::<u32>().unwrap();
+                combat_deaths += u32::from(texts.get(i + 1).is_some_and(|t| t.ends_with(" is destroyed.")));
+            }
+        }
+    }
+    println!(
+        "slice 7, enemy damage {enemy_damage}, seeds 1-20: first choice in round {:?} (min, median, max) in {} seeds; \
+         combat damage to the squad {lost}; squad deaths {deaths} ({combat_deaths} in combat); outcomes {outcomes:?}",
+        spread(first_choice.clone()),
+        first_choice.len()
+    );
+    assert!(first_choice.len() >= 15, "{first_choice:?}");
+}
+
+#[test]
+fn slice7_measurements_enemy_damage_3() {
+    measure(3);
+}
+
+#[test]
+fn slice7_measurements_enemy_damage_4() {
+    measure(Game::ENEMY_DAMAGE);
+}

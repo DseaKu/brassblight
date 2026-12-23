@@ -79,12 +79,17 @@ pub struct HitView {
     pub distance: i32,
     pub aim: i32,
     pub brace: i32,
+    /// Lens Eye of the attacker. 0 in older JSON states without it.
+    #[serde(default)]
+    pub mutation: i32,
 }
 
 impl HitView {
     /// The same text as the text mode, e.g. `55% to hit (base 75, cover -25)`.
     pub fn describe(&self) -> String {
-        HitChance::new(self.base, self.cover, self.flank, self.height, self.distance, self.aim, self.brace).describe()
+        HitChance::new(self.base, self.cover, self.flank, self.height, self.distance, self.aim, self.brace)
+            .with_mutation(self.mutation)
+            .describe()
     }
 }
 

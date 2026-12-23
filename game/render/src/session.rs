@@ -192,6 +192,25 @@ mod tests {
     }
 
     #[test]
+    fn actions_file_accepts_mutate() {
+        // Everybody waits until round 6: the blight gives each unit mutation 3 and an offer.
+        let mut s = Session::new(1);
+        while s.game.round() < 6 {
+            s.key(Key::EndTurn);
+        }
+        let offer = s.game.legal_actions()[0].action.clone();
+        assert!(offer.starts_with("mutate "), "{offer}");
+        let actions = parse_actions(&format!("# take a bonus\n{offer}\nend_turn\n")).unwrap();
+        assert!(matches!(actions[0], Action::Mutate { .. }));
+        s.apply_all(&actions[..1]).unwrap();
+        assert!(s.message.contains(" mutates: "), "{}", s.message);
+        // The panel lists the action; it has no click or key.
+        s.apply_all(&actions[1..]).unwrap();
+        let lines = crate::panel::panel_lines(&s);
+        assert!(lines.iter().any(|l| l.text.starts_with("no click") && l.text.contains("mutate ")), "{lines:?}");
+    }
+
+    #[test]
     fn click_moves_the_active_unit() {
         let mut s = Session::new(1);
         let to = legal_actions(&s.game)
