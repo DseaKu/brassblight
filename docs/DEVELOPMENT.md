@@ -94,6 +94,10 @@ timeline
                : Flow diagrams, status and usage commands
                : Cycle 0019 - test, builder Opus 5.5 at medium effort - Expedition slice 3 rules
     2026-12-14 : Cycle 0020 - Expedition slice 4 - first sessions with 3 of 3 kills
+               : Cycle 0021 - slice 5, player call limit 80 - first finished expeditions (2 wins, 1 retreat)
+    2026-12-23 : Models - Opus 5.6 and Sonnet 5.6
+               : Harness - waits for the session reset when a full cycle does not fit
+               : Cycle 0022 - slice 6 - all 4 expeditions finished (3 wins, 1 retreat)
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -109,9 +113,9 @@ failed and has no data.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
     y-axis "USD" 0 --> 9
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -123,6 +127,7 @@ instead of approximately 7.25 USD (41% less). The gate passed on the first
 attempt.
 Cycle 0020 used the same setting. The builder cost 5.20 USD.
 Cycle 0021: builder 4.34 USD, cycle total 5.98 USD.
+Cycle 0022 (Opus 5.6): builder 3.47 USD, cycle total 5.66 USD.
 
 ## 6. Where you find the resources
 
