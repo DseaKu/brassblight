@@ -2,7 +2,7 @@
 
 _Updated 2026-12-23 22:49 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0023, commit (since 22:49, 0 min)
+🔴 **STOPPED** at 2026-12-23 22:49: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 8: the apex monster "Brassback", and two extract and blight fixes
 
