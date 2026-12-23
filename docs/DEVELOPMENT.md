@@ -49,10 +49,10 @@ flowchart TB
 |---|---|---|---|
 | Owner (human) | - | `harness.toml`, `docs/DESIGN.md`, `next-steps.md` | - |
 | Claude Code (interactive) | the model of the session | `harness/`, `docs/`, configuration, on request | game code during a run |
-| Director | Opus, xhigh | `runs/<cycle>/director.md` | code |
-| Builder | Opus, medium (test since 2026-12-13) | `game/`, `assets/` | protected paths |
-| Player agents ×4 | Haiku, low | one report each | files (game tools only) |
-| Logic lead | Sonnet, high | `next-steps.md` | code |
+| Director | Opus 5.6, xhigh | `runs/<cycle>/director.md` | code |
+| Builder | Opus 5.6, medium (Opus 5.5 until 2026-12-23) | `game/`, `assets/` | protected paths |
+| Player agents ×4 | Haiku 5.5, low | one report each | files (game tools only) |
+| Logic lead | Sonnet 5.6, high | `next-steps.md` | code |
 
 Protected paths: `harness/`, `harness.toml`, `docs/`, `next-steps.md`, `tools/`.
 The harness reverts changes to these paths after the builder.

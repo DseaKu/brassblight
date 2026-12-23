@@ -7,12 +7,12 @@ human_gate_every = 10     # stop for the human after N cycles
 push = true               # git push the commit and tag after each cycle
 
 [builder]
-model = "opus"            # test 2026-12-13: Opus 5.5 at medium
+model = "claude-opus-5-6" # 2026-12-23: Opus 5.6 (the alias "opus" still selects 5.5)
 effort = "medium"
 max_retries = 3
 
 [director]
-model = "opus"
+model = "claude-opus-5-6"
 effort = "xhigh"
 
 [logic]
@@ -21,7 +21,7 @@ max_turns_per_session = 200   # game actions (act calls) per session
 seeds = "random"              # or a fixed list, e.g. [1, 2, 3]
 player_model = "haiku"
 player_effort = "low"
-lead_model = "sonnet"
+lead_model = "claude-sonnet-5-6"
 lead_effort = "high"
 
 [assets]
@@ -31,7 +31,7 @@ artist_model = "haiku"
 artist_effort = "low"
 reviewer_model = "haiku"
 reviewer_effort = "low"
-lead_model = "opus"
+lead_model = "claude-opus-5-6"
 lead_effort = "high"
 
 [limits]
