@@ -2,7 +2,7 @@
 
 _Updated 2026-12-23 22:18 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0022, commit (since 22:18, 0 min)
+🔴 **STOPPED** at 2026-12-23 22:18: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix
 
