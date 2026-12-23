@@ -43,6 +43,36 @@ pub fn is_usage_limit(text: &str) -> bool {
     t.contains("hit your") && t.contains("limit")
 }
 
+/// Waits until the usage reset. Checks the clock each minute, so a sleep of the computer does not extend the wait.
+fn wait_for_reset(label: &str, why: &str, reset: u64) {
+    let start = ledger::now();
+    // Without a reset time in the future, measure again after LIMIT_WAIT.
+    let until = if reset > start { reset + 120 } else { start + LIMIT_WAIT.as_secs() };
+    eprintln!("  [{label}] {why} - waiting until {}", ledger::fmt_time(until));
+    ledger::limit_wait(label, until - start, why);
+    ledger::set_phase("WAITING", &format!("{why}; waiting until {}", ledger::fmt_time(until)));
+    while ledger::now() < until {
+        std::thread::sleep(Duration::from_secs(60.min(until.saturating_sub(ledger::now()))));
+    }
+    ledger::clear_rate();
+}
+
+/// Before a cycle: measures the usage and waits when a full cycle does not fit below the threshold.
+/// Err(reason) when `on_usage_limit = "stop"`.
+pub fn wait_for_cycle_room(cwd: &std::path::Path) -> Result<(), String> {
+    loop {
+        if let Err(e) = probe_usage(cwd) {
+            eprintln!("  usage check failed, the cycle starts without it: {e}");
+            return Ok(());
+        }
+        let Some((why, reset)) = ledger::no_room_for_cycle() else { return Ok(()) };
+        if ledger::stop_on_limit() {
+            return Err(why);
+        }
+        wait_for_reset("cycle-start", &why, reset);
+    }
+}
+
 /// Runs the agent and records it in the ledger.
 /// At the usage limit: with `on_usage_limit = "stop"` it marks the limit and returns at once;
 /// otherwise it waits and runs the agent again.
@@ -54,12 +84,7 @@ pub fn run(a: &AgentRun) -> AgentResult {
             ledger::limit_wait(&a.label, 0, &why);
             return AgentResult { text: format!("STOPPED: {why}"), ..Default::default() };
         }
-        let secs = reset.saturating_sub(ledger::now()) + 120;
-        eprintln!("  [{}] {why} - waiting {} min until the reset", a.label, secs / 60);
-        ledger::limit_wait(&a.label, secs, &why);
-        ledger::set_phase("WAITING", &format!("{why}; waiting until {}", ledger::fmt_time(reset)));
-        std::thread::sleep(Duration::from_secs(secs));
-        ledger::clear_rate();
+        wait_for_reset(&a.label, &why, reset);
         ledger::set_phase("RUNNING", &a.label);
     }
     let start = ledger::now();

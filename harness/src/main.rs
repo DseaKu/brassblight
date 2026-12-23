@@ -61,7 +61,10 @@ fn main() {
                     println!("week (7 d):    {:.0}%  resets {}", r.week_util * 100.0, ledger::fmt_time(r.week_reset));
                     match ledger::over_threshold() {
                         Some((why, reset)) => println!("THRESHOLD REACHED: {why}. A run would wait until {}.", ledger::fmt_time(reset)),
-                        None => println!("Below the thresholds: a run would start now."),
+                        None => match ledger::no_room_for_cycle() {
+                            Some((why, reset)) => println!("NO ROOM FOR A CYCLE: {why}. A run would wait until {}.", ledger::fmt_time(reset)),
+                            None => println!("A full cycle fits: a run would start now."),
+                        },
                     }
                 }
                 Err(e) => {
@@ -102,6 +105,11 @@ fn main() {
             break;
         }
         let cycle = next_cycle_number(&root);
+        ledger::announce_cycle(cycle);
+        if let Err(reason) = agent::wait_for_cycle_room(&root) {
+            stop_reason = reason;
+            break;
+        }
         ledger::set_cycle(cycle);
         ledger::set_phase("RUNNING", "starting");
         eprintln!("\n=== cycle {cycle:04} ({i}/{}) ===", cfg.run.max_cycles);

@@ -1,14 +1,13 @@
 # Brassblight harness status
 
-_Updated 2026-12-14 19:39 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-23 22:04 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-14 19:39: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🔴 **STOPPED** at 2026-12-23 22:04: the harness is not running
 
 **Next step:** Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text
 
-**This run:** started 2026-12-14 19:22, 1 cycles finished, usage $5.98 of $40, time 17 min of 8 h.  
-**Today:** usage $12.16.  
-**Subscription:** session 45% (resets 2026-12-15 00:20, threshold 70%), week 79% (resets 2026-12-15 04:00, threshold 90%). Measured 19:39.
+**Today:** usage $0.00.  
+**Subscription:** session 5% (resets 2026-12-24 02:50, threshold 70%), week 28% (resets 2026-12-29 04:00, threshold 90%). Measured 22:04.
 
 ## Last cycles
 

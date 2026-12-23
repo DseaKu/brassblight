@@ -96,6 +96,11 @@ pub fn set_cycle(c: u32) {
     record(json!({ "type": "cycle_start" }));
 }
 
+/// Sets the cycle number for entries that belong to a cycle that has not started yet.
+pub fn announce_cycle(c: u32) {
+    CYCLE.store(c, Ordering::SeqCst);
+}
+
 pub fn stop_on_limit() -> bool {
     STOP_ON_LIMIT.load(Ordering::SeqCst)
 }
@@ -136,6 +141,53 @@ pub fn over_threshold() -> Option<(String, u64)> {
         return Some((format!("session usage {:.0}% >= threshold {max:.0}%", r.session_util * 100.0), r.session_reset));
     }
     None
+}
+
+/// Session percent to reserve for a cycle when the ledger has no measured cycle.
+const DEFAULT_CYCLE_PERCENT: f64 = 50.0;
+/// A session below this percent counts as fresh: a cycle always starts.
+const FRESH_SESSION_PERCENT: f64 = 5.0;
+
+/// The largest session usage (percent) of the last 3 measured cycles.
+fn expected_cycle_percent(entries: &[Value]) -> f64 {
+    let mut growth: Vec<f64> = Vec::new();
+    for done in entries.iter().rev().filter(|e| s(e, "type") == "cycle" && s(e, "result") == "ok") {
+        let (start, end) = (u(done, "start"), u(done, "end"));
+        let last = entries
+            .iter()
+            .rev()
+            .find(|e| s(e, "type") == "agent" && u(e, "cycle") == u(done, "cycle") && e.get("session_pct").is_some_and(Value::is_number));
+        let Some(last) = last.map(|e| f(e, "session_pct")) else { continue };
+        // The usage before the cycle counts only when it is from the same 5-hour window.
+        let before = entries
+            .iter()
+            .rev()
+            .find(|e| s(e, "type") == "usage" && u(e, "ts") <= start)
+            .filter(|e| u(e, "session_reset") >= end)
+            .map_or(0.0, |e| f(e, "session_util") * 100.0);
+        growth.push(if before <= last { last - before } else { last });
+        if growth.len() == 3 {
+            break;
+        }
+    }
+    growth.into_iter().reduce(f64::max).unwrap_or(DEFAULT_CYCLE_PERCENT)
+}
+
+/// Some(reason) when a full cycle does not fit below the session threshold.
+fn cycle_does_not_fit(session: f64, expected: f64, max: f64) -> Option<String> {
+    (session >= FRESH_SESSION_PERCENT && session + expected > max).then(|| {
+        format!("session usage {session:.0}% + about {expected:.0}% for a cycle > threshold {max:.0}%")
+    })
+}
+
+/// Some((reason, reset time)) when the next cycle must wait for the usage reset.
+pub fn no_room_for_cycle() -> Option<(String, u64)> {
+    if let Some(over) = over_threshold() {
+        return Some(over);
+    }
+    let max = BUDGET.get().copied().unwrap_or_default().session_percent?;
+    let r = rate()?;
+    cycle_does_not_fit(r.session_util * 100.0, expected_cycle_percent(&read_entries()), max).map(|why| (why, r.session_reset))
 }
 
 /// Appends one entry. Adds `ts` and `cycle` when missing.
@@ -549,6 +601,30 @@ mod tests {
         assert_eq!(role_of("builder-3"), "builder");
         assert_eq!(role_of("player-12"), "player");
         assert_eq!(role_of("logic-lead"), "logic-lead");
+    }
+
+    #[test]
+    fn expects_the_largest_recent_cycle() {
+        assert_eq!(expected_cycle_percent(&[]), DEFAULT_CYCLE_PERCENT);
+        let entries = vec![
+            json!({"type":"usage","ts":900,"cycle":1,"session_util":0.10,"session_reset":9000}),
+            json!({"type":"agent","ts":1100,"cycle":1,"session_pct":42.0}),
+            json!({"type":"cycle","ts":1200,"cycle":1,"start":1000,"end":1200,"result":"ok"}),
+            // The last measurement is from an old window, so the cycle started at 0%.
+            json!({"type":"usage","ts":8000,"cycle":2,"session_util":0.20,"session_reset":9000}),
+            json!({"type":"agent","ts":9200,"cycle":2,"session_pct":45.0}),
+            json!({"type":"cycle","ts":9300,"cycle":2,"start":9100,"end":9300,"result":"ok"}),
+        ];
+        assert_eq!(expected_cycle_percent(&entries[..3]), 32.0);
+        assert_eq!(expected_cycle_percent(&entries), 45.0);
+    }
+
+    #[test]
+    fn cycle_starts_only_with_room() {
+        assert!(cycle_does_not_fit(20.0, 45.0, 70.0).is_none());
+        assert!(cycle_does_not_fit(30.0, 45.0, 70.0).is_some());
+        // A fresh session always starts, or a large cycle would wait forever.
+        assert!(cycle_does_not_fit(2.0, 90.0, 70.0).is_none());
     }
 
     #[test]
