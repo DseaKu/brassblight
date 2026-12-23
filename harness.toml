@@ -43,7 +43,7 @@ agent_timeout_minutes = 30    # kill an agent session after this time
 # Subscription usage, as Claude Code reports it after each agent call.
 # Before each cycle, the harness also checks that a full cycle fits below max_session_percent.
 # It uses the largest of the last 3 cycles. If a cycle does not fit, on_usage_limit applies.
-max_session_percent = 70      # wait (or stop) when the 5-hour session reaches this percent
+max_session_percent = 85      # wait (or stop) when the 5-hour session reaches this percent
 max_week_percent = 90         # wait (or stop) when the 7-day limit reaches this percent
 on_usage_limit = "wait"       # "wait": wait for the reset, then continue. "stop": end the run.
 # API-equivalent cost limits (optional). Remove a line to switch that limit off.
