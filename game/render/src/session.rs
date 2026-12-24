@@ -143,7 +143,9 @@ impl Session {
             pending: None,
             selected: None,
             hover: None,
-            message: "Click a line with [click]. M opens the market, L launches, R restarts the campaign.".to_string(),
+            message: "Click a line with [click]. P selects the next planet, M opens the market, L launches, R restarts the \
+                      campaign."
+                .to_string(),
             dirty: true,
             show_result: false,
             market_open: false,
@@ -320,11 +322,13 @@ impl Session {
             None => match key {
                 Key::Launch => return self.ship_act(ShipAction::Launch),
                 Key::Market => return self.toggle_market(),
+                Key::Planet => return self.ship_act(ShipAction::Select(self.campaign.next_open_planet())),
                 Key::Cancel if self.market_open && self.selected.is_none() => return self.toggle_market(),
                 Key::Restart => KeyCommand::Restart,
                 Key::Cancel => KeyCommand::Cancel,
                 _ => KeyCommand::Nothing(
-                    "This key works only in an expedition. Click a line with [click], or press M (market) or L (launch)."
+                    "This key works only in an expedition. Click a line with [click], or press P (planet), M (market) or L \
+                     (launch)."
                         .to_string(),
                 ),
             },
@@ -377,6 +381,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brassblight_core::Planet;
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
@@ -579,9 +584,57 @@ mod tests {
         let clicked = assert_every_ship_action_has_a_click(
             "analyse minerals\nanalyse bio\nresearch plating\nresearch lens\nfit plating 1\nlaunch\nextract\nextract\nextract",
         );
-        for action in ["analyse bio", "research lens", "fit plating 3", "launch"] {
+        for action in ["analyse bio", "research lens", "fit plating 3", "select fumefen", "launch"] {
             assert!(clicked.contains(action), "{action}: {clicked:?}");
         }
+    }
+
+    /// The row of `select <planet>` on the ship screen.
+    fn planet_row(s: &Session, planet: Planet) -> crate::panel::Line {
+        let text = format!(" select {planet} ");
+        let mut rows = screen_rows(s).1.into_iter().filter(|r| r.text.contains(&text));
+        let row = rows.next().unwrap_or_else(|| panic!("no row of {planet}"));
+        assert!(rows.next().is_none(), "one row for each planet");
+        row
+    }
+
+    #[test]
+    fn a_click_and_p_select_a_planet() {
+        let mut s = Session::new(1);
+        assert_fits(&s);
+        for p in Planet::ALL {
+            let row = planet_row(&s, p);
+            assert!(row.text.contains(p.name()) && row.text.contains(&p.apex().describe()), "{}", row.text);
+            assert!(row.text.contains(p.apex().name) && row.text.contains(p.level().name()), "{}", row.text);
+        }
+        assert!(planet_row(&s, Planet::Rustmoor).text.contains("SELECTED"));
+        assert!(planet_row(&s, Planet::Ironreach).text.contains("LOCKED"));
+        s.click_row("[click] select fumefen ");
+        assert_eq!((s.campaign.planet(), s.screen()), (Planet::Fumefen, Screen::Ship));
+        assert!(planet_row(&s, Planet::Fumefen).text.contains("SELECTED"));
+        // P skips the locked planet.
+        s.key(Key::Planet);
+        assert_eq!(s.campaign.planet(), Planet::Rustmoor);
+        s.key(Key::Planet);
+        assert_eq!(s.campaign.planet(), Planet::Fumefen);
+        // A click on a locked planet shows the reason and changes nothing.
+        let before = s.campaign.snapshot();
+        s.click_row(" select ironreach ");
+        assert!(s.message.contains("Iron Reach is locked: it opens after 1 VICTORY on Rustmoor or Fume Fen"), "{}", s.message);
+        s.click_row(" select fumefen ");
+        assert!(s.message.contains("Fume Fen is selected already"), "{}", s.message);
+        assert_eq!(s.campaign.snapshot(), before);
+        s.key(Key::Launch);
+        assert_eq!(s.game().planet(), Planet::Fumefen);
+        // P does nothing in an expedition.
+        s.key(Key::Planet);
+        assert!(s.message.starts_with("P (planet) works only on the ship"), "{}", s.message);
+        for _ in 0..3 {
+            s.key(Key::Extract);
+        }
+        assert!(screen_rows(&s).1.iter().any(|r| r.text.contains("Planet: Fume Fen.   Pay: ")));
+        s.key(Key::Other);
+        assert_fits(&s);
     }
 
     #[test]

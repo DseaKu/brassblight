@@ -1,117 +1,98 @@
-# Next step: Slice 15: mission selection with three planets and two new apex monsters
+# Next step: Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt
 
 ## Why
-- **Mission selection is the last missing item of MVP 3** (design 3.1, design 5). The ship has materials, analysis, research, upgrades and the black market.
-- **Each expedition has the same apex.** All four players can hunt only the Brassback. p1 wins in round 13. p2, p3 and p4 end in RETREAT.
-- **The design wants a choice.** The player selects a planet and its apex. At the start, only easy planets are open.
-- **A mutation offer confuses a player** (p3). The p3 log shows the offer for Brask. Then `mutate claw` fails in the turn of Ada. The error does not name Brask.
-- **A lethal attack has no mark** (p2). Cog has 6 HP, the Brassback does 6 damage, and Cog dies.
-- **The carapace note disappears** (p2). The p3 log shows `HIT for 4 damage` with no carapace text.
-- **`observe` is too long** (p2, p4). The JSON sends about 400 tiles, and many tiles are unseen.
-- **Mechs are expensive for the income** (p3). No player buys a mech with success. The p4 report says `buy` works, but p4 does no `buy`.
+- **MVP 3 is complete.** Materials, analysis, research, upgrades, black market and mission selection exist. MVP 4 (graphics) is next.
+- **MVP 4 has a clear gap.** `assets/manifest.toml` has 7 entries with `needs-sprite`. All apex monsters use the `blightling` sprite. The asset orchestra does not exist, so the builder draws these sprites.
+- **A batch bug kills a pilot** (p1, confirmed). Ada is the only squad unit on the map. p1 sends `repair; end_turn`.
+  - `repair` uses the last AP, and the turn of Ada ends.
+  - Ada gets the next turn, and `end_turn` ends this new turn (p1 log lines 63 and 64).
+  - Ada has 3 AP and is 3 hexes from the landing zone. Ada turns into an enemy.
+  - The batch guard in `game/headless/src/main.rs` compares only the unit label.
+- **The carapace note confuses 3 of 4 players.**
+  - p1 and p3 read `1 damage (carapace -0)` on a jab as a bug.
+  - p2 thinks that the carapace falls with the apex HP. The real cause is the mutation level.
+- **The first hunt is too long** (p1, p2, p3, p4).
+  - At mutation 0, each squad hit does 1 damage to the Brassback.
+  - p1 wins. p2 and p3 end in RETREAT. p4 does not finish.
+  - The `grow` script wins 10 of 20 on seeds 1–20, but only 18 of 80 on seeds 21–100.
 
 ## Tasks
-1. **Add the planets** (new module `game/core/src/mission.rs`):
-
-   | Key | Name | Level | Rock / scrub / ridge (%) | Apex |
-   |---|---|---|---|---|
-   | `rustmoor` | Rustmoor | easy, open | 12 / 18 / 8 (as now) | Brassback |
-   | `fumefen` | Fume Fen | easy, open | 8 / 35 / 5 | Sporemaw |
-   | `ironreach` | Iron Reach | hard, locked | 15 / 10 / 18 | Gearhorn |
-
-   | Apex | HP | Damage | Speed | Range | Carapace | Apex parts | Pay for VICTORY |
-   |---|---|---|---|---|---|---|---|
-   | Brassback | 26 | 6 | 4 | 1 | 2 | 2 | 3 minerals |
-   | Sporemaw | 34 | 4 | 3 | 2 | 0 | 2 | 3 minerals |
-   | Gearhorn | 34 | 7 | 5 | 1 | 3 | 3 | 8 minerals, 3 bio |
-
-   - Each apex has 3 AP, the id `APEX_ID` and the map glyph `A`.
-   - Each apex uses the current roam, hunt and AI code. Do not add new AI behaviour.
-   - Each planet has six Blightlings with the current values.
-   - `HexMap::generate` uses one roll for each hex, as now. The planet sets the limits.
-   - `Game::new(seed)` and `Game::with_squad` give Rustmoor. Their result does not change.
-   - Add a constructor that takes the seed, the planet and the squad.
-2. **Use the planet values everywhere** (`game.rs`, `apex.rs`):
-   - Replace the fixed `APEX_NAME`, stats, carapace and parts with the values of the planet.
-   - Events, rules, goal text, APEX SIGN, batch stop reasons and outcome texts show the correct apex name.
-   - The CARAPACE rule shows the damage for this planet. It explains range 2 for the Sporemaw.
-   - Add `PLANET: <name>` to the state text. Add `planet` and `apex.name` to the JSON.
-3. **Add the ship action** (`campaign.rs`):
-   - `select <planet key>` sets the planet for the next `launch`. It costs nothing.
-   - The default is `rustmoor`. The selection stays after an expedition.
-   - Iron Reach opens after one VICTORY on Rustmoor or Fume Fen.
-   - A rejected `select` gives the reason: locked, selected already or unknown key.
-   - A VICTORY adds the pay of the planet to the stock. RETREAT and DEFEAT give no pay.
-   - The expedition report shows the planet and the pay.
-   - The ship text and JSON have `PLANETS`. Show the level, terrain, apex values, rewards, lock state and victories.
-   - SHIP RULES say that apex parts come from each destroyed apex.
-4. **Tune the two new apex monsters** (`apex_tests.rs`):
-   - Extend `measure_apex` so that it takes a planet and a squad.
-   - The upgraded squad has `plating` on all units and `lens` on Ada.
-   - You can change the Sporemaw HP from 28 to 48 and its damage from 4 to 6.
-   - You can change the Gearhorn HP from 28 to 40 and its damage from 6 to 7.
-   - Report the result table with seeds 1 to 20.
-5. **Fix the four clarity problems:**
-   - Mutation offer event: add `Brask chooses in the turn of Brask (0 AP).`, with the correct name.
-   - A rejected `mutate` names each other unit that has an open offer.
-   - THREATS adds `(lethal)` when the damage is equal to or more than the target HP. Use the damage after Scale Plates.
-   - Apply this mark to the planned target and to `also in range`. Add `lethal` to the JSON.
-   - Attacks on an apex with carapace always show `(carapace -N)`, also `-0`. This includes the preview and the result.
-6. **Make `observe` shorter** (`game/headless/src/main.rs`):
-   - The JSON `tiles` list contains only visible and remembered hexes.
-   - Add `unseen_tiles` with the count of the other hexes.
-   - The core snapshot does not change.
-   - Update the MCP instructions and the tool descriptions for this change and for `select`.
-7. **Show the missions in the window mode** (`game/render`):
-   - The ship view shows the three planets, the selected planet, the apex and the lock state.
-   - A click selects a planet. Key `P` selects the next open planet.
-   - A click on a locked planet shows the reason.
-   - The expedition panel shows the correct apex name. Do not add rows.
-   - The new apex monsters use the `blightling` sprite, as the Brassback does now.
-   - Add `sporemaw` and `gearhorn` to `assets/manifest.toml` with the status `needs-sprite`.
-   - Do not write rules in `game/render`. Update `game/render/README.md`.
+1. **Fix the batch turn bug** (`game/core`, `game/headless`):
+   - Add a turn number to `Game`. It increases each time a unit starts a turn.
+   - In `act_batch`, compare the turn number and not only the unit label.
+   - Keep the current list of guarded actions: `end_turn`, `play`, `mutate`, `salvage`, `repair`, `extract`.
+   - Keep the current exceptions: explicit `end_turn`, and `extract; extract`.
+   - If the same unit gets the new turn, show: `the turn of Ada ended; a new turn of Ada started`.
+   - Update the MCP instructions and the `act` description.
+2. **Explain the carapace note** (`game/core/src/game.rs`, `apex.rs`):
+   - `N` in `(carapace -N)` stays the damage that the carapace takes off.
+   - Add `mutation ignores M` when the mutation level ignores 1 point or more.
+   - Add `piercer ignores P` when the piercer upgrade ignores 1 point or more.
+   - Add `minimum 1 damage` when the minimum damage rule applies.
+   - Examples:
+     - `(carapace -2)`
+     - `(carapace -0, minimum 1 damage)`
+     - `(carapace -1, mutation ignores 1)`
+     - `(carapace -0, mutation ignores 2)`
+   - Use the same note in the action list, the events and the results. Do not change the damage values.
+   - Add this sentence to the CARAPACE rule: `The HP of the apex does not change its carapace.`
+3. **Ease the Brassback** (`apex.rs`, `apex_tests.rs`):
+   - Measure the `grow` and `rush` scripts with the start squad on seeds 1–100.
+   - You can change the Brassback HP from 26 to a value from 20 to 26.
+   - You can change its damage from 6 to 5.
+   - Target: `grow` wins 38 to 55 of 100. `rush` wins fewer than `grow`.
+   - Select the smallest change that meets the target.
+   - `slice11_measurements_rush_and_grow` must pass with no change. If no value meets both, keep 26 and 6.
+   - Report the result table.
+4. **Draw the 7 missing sprites** (`game/sprites/src/sprites/`):
+   - `brassback`, `sporemaw`, `gearhorn`, `turned_pilot`, `wreck`, `rampart`, `ripper`.
+   - Each sprite is 16x16. Follow the description in the manifest and the rules in `assets/style.toml`.
+   - Add each sprite to `sprites::ALL`. Set its manifest status to `draft`.
+   - Remove the placeholder sentences from these manifest descriptions.
+   - All art is original.
+5. **Use the sprites in the window mode** (`game/render`):
+   - Each apex uses its own sprite.
+   - A turned pilot uses `turned_pilot`. Keep the enemy ring.
+   - A wreck uses `wreck` in place of the letter `W`. Show it also on unseen hexes.
+   - A squad unit with a `rampart` or `ripper` mech uses that sprite.
+   - The other mechs keep the sprite of their place in the squad.
+   - Update `game/render/README.md`.
+6. **Complete the `game_over` log entry** (`game/headless`):
+   - Add `planet` (the planet key) and `pay` (minerals and bio material).
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
-- `slice11_measurements_rush_and_grow` passes without a change to its range.
-- You can change old test expectations only for new texts, new signatures, pay and `tiles`.
-- A new measurement test passes with seeds 1 to 20:
-  - Fume Fen, start squad, `grow` script: 8 to 16 victories.
-  - Iron Reach, start squad, `grow` script: fewer victories than Rustmoor.
-  - Iron Reach, upgraded squad: 4 victories or more, and more than the start squad.
-- If a range is not possible inside the tuning limits, report the table and the reason. Do not change other rules.
+- `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
+- You can change old test expectations only for new texts, new sprite ids, new `game_over` fields and new Brassback values.
 - Core tests that the builder must add:
-  - `Game::new(seed)` is equal to the new constructor with Rustmoor and the start squad.
-  - Each planet gives its apex name, stats and carapace.
-  - The same seed, planet and actions give the same result.
-  - The Sporemaw attacks from distance 2.
-  - `select ironreach` fails before a VICTORY and works after a VICTORY.
-  - A VICTORY adds the pay and apex parts. RETREAT and DEFEAT add no pay.
-  - A rejected `mutate` names the unit with the open offer.
-  - `(lethal)` shows at the exact HP limit. It does not show one HP above the limit.
-  - `(carapace -0)` shows at a sufficient mutation level.
+  - The turn number increases when the same unit gets the next turn.
+  - Each of the four carapace examples shows for the correct attacker.
+  - A measurement test on seeds 1–100 checks the target of task 3. Add it only if a value meets the target.
 - Headless tests that the builder must add:
-  - The batch `select fumefen; launch` gives a session on Fume Fen with the Sporemaw.
-  - `actions` on the ship shows the `select` lines, with the locked reason for Iron Reach.
-  - `tiles` has no unseen hex, and `tiles` plus `unseen_tiles` gives 469.
-- Render tests that the builder must add:
-  - A click and `P` select a planet. A locked planet shows its reason.
-  - Every legal ship action has a key or a click.
-  - The ship view fits, with no cut rows.
-  - The expedition panel shows `Sporemaw` on Fume Fen.
-- Make one screenshot of the ship view. Report what you see.
+  - Send `extract; extract` to leave one squad unit. Then send a `go` that uses all AP, plus `end_turn`.
+    - The batch stops, and `end_turn` does not run.
+    - The new turn has 3 AP.
+  - With one squad unit, `end_turn; end_turn` runs both actions.
+  - With one squad unit, a `repair` that uses the last AP stops a following `end_turn`.
+  - The `game_over` entry has `planet` and `pay`.
+- Sprite and render tests that the builder must add:
+  - The manifest has no entry with `needs-sprite`.
+  - Each apex, a turned pilot, a `rampart` unit and a `ripper` unit give the correct sprite id.
+  - A wreck draws the `wreck` sprite until a unit salvages it.
+- Make one screenshot of an expedition with the screenshot mode. Show an apex if an `--actions` file can bring it into sight. Report what you see.
 
 ## Out of scope
-- New AI behaviour, new enemy types, traps and points of interest.
-- Escape device, one-use items, perks, new cards, ship upgrades and saved games.
-- New sprites, sound and animations.
-- Changes to the Brassback values, Blightling values, squad values, market costs or mutation values.
+- Escape device, one-use items, perks, points of interest, new cards, ship upgrades and saved games.
+- New enemy types and new AI behaviour.
+- Changes to the Sporemaw, Gearhorn, Blightling, squad, card, market or mutation values.
+- Changes to the carapace value of each apex.
+- Sound and animations. Do not redraw the existing sprites.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
 - These player reports need no change:
-  - p1, mutation rises with no kill: the blight causes this, and the BLIGHT rule says it.
-  - p1, "unstable": the TURNING rule already defines it.
-  - p1, `hire` removes mutation: the return to the ship removes all mutations (design 3.1).
-  - p4, the Brassback does not move: the p4 log shows normal roam and hunt turns.
-  - p3, `go` stops before a wreck: the result text already gives the reason.
-  - p4, `AP 0/3` before a turn: this is not necessary for this step.
+  - p2, `end_turn; end_turn` ends a second unit: this is the intended rule.
+  - p3, lost aim card: the action list already warns `no target in range now`.
+  - p3, two `fit plating 1`: the p3 log shows the same action two times in one batch. The rejection is correct.
+  - p4, apex hunt start: the current hunt rule explains it.
+  - p4, `all 3 bonus levels reached, 1 bonus to choose`: both statements are correct.
+  - p4, Steam Heart speed: the unit value changes at once, and the turn order changes in the next round.

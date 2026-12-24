@@ -2,7 +2,6 @@
 //! harpoon and patch, and the limits of aim. The balance numbers are in `apex_tests`.
 
 use super::*;
-use crate::apex::APEX_HP;
 use crate::wreck::{WRECK_MAX_DISTANCE, WRECK_MIN_DISTANCE, WRECK_SPACING};
 
 const WEST: Hex = Hex::new(-6, 0);

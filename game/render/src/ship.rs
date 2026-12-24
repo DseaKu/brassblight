@@ -6,7 +6,7 @@ use crate::session::{Choice, Session};
 use brassblight_core::campaign::{ExpeditionReport, FIT_COST};
 use brassblight_core::gear::{SLOTS, upgrade_keys};
 use brassblight_core::market::trait_key;
-use brassblight_core::{Campaign, Game, Outcome, ShipAction, ShipActionInfo, Upgrade};
+use brassblight_core::{Campaign, Game, Outcome, Planet, ShipAction, ShipActionInfo, Upgrade};
 
 /// How many of the last events the result screen shows.
 const RESULT_EVENTS: usize = 14;
@@ -23,7 +23,9 @@ fn report_lines(r: &ExpeditionReport) -> Vec<Line> {
         Line::new(format!("Expedition {}: {outcome} in round {}: {}", r.expedition, r.round, r.reason()), style),
         Line::new(
             format!(
-                "Back on the ship: {}.   Lost: {}.   New recruits: {}.",
+                "Planet: {}.   Pay: {}.   Back on the ship: {}.   Lost: {}.   New recruits: {}.",
+                r.planet.name(),
+                r.pay.cost_text(),
                 names(&r.extracted),
                 names(&r.lost),
                 names(&r.recruits)
@@ -118,6 +120,33 @@ pub(crate) fn roster_lines(session: &Session) -> Vec<Line> {
     out
 }
 
+/// One row for each planet: `[click] select fumefen   Fume Fen, easy   open   apex Sporemaw: ...`. A click
+/// selects the planet, or shows why it is not legal.
+fn planet_lines(campaign: &Campaign) -> Vec<Line> {
+    let row = |p: Planet| {
+        let action = ShipAction::Select(p);
+        let click = click_on(campaign, action);
+        let hint = if matches!(click, Click::Ship(_)) { "[click]" } else { "  -" };
+        let (state, style) = if p == campaign.planet() {
+            ("SELECTED", Style::Accent)
+        } else if campaign.planet_lock(p).is_some() {
+            ("LOCKED", Style::Dim)
+        } else {
+            ("open", Style::Normal)
+        };
+        let text = format!(
+            "{hint:<8}{:<24}{:<18}{state:<10}apex {}: {}   VICTORY: {}",
+            action.to_string(),
+            format!("{}, {}", p.name(), p.level().name()),
+            p.apex().name,
+            p.apex().describe(),
+            p.rewards_text()
+        );
+        Line { click: Some(click), ..Line::new(text, style) }
+    };
+    Planet::ALL.into_iter().map(row).collect()
+}
+
 /// The line of `launch`.
 pub(crate) fn launch_lines(infos: &[ShipActionInfo]) -> Vec<Line> {
     let launch = infos.iter().filter(|i| i.action == ShipAction::Launch.to_string());
@@ -136,10 +165,10 @@ fn ship_lines(session: &Session) -> Vec<Line> {
         Some(report) => out.extend(report_lines(report)),
         None => out.push(Line::new("None.", Style::Dim)),
     }
-    out.push(Line::new("STOCK", Style::Heading));
-    out.push(Line::new(campaign.stock().to_string(), Style::Accent));
-
+    out.push(Line::new(format!("STOCK: {}", campaign.stock()), Style::Accent));
     out.extend(roster_lines(session));
+    out.push(Line::new("PLANETS (the planet of the next launch; P selects the next open planet)", Style::Heading));
+    out.extend(planet_lines(campaign));
 
     let plain = |verb: &str| -> Vec<Line> {
         infos

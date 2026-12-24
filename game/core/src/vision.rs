@@ -200,7 +200,7 @@ mod tests {
     use crate::rng::Rng;
 
     fn open_map(radius: i32) -> HexMap {
-        let mut map = HexMap::generate(radius, &mut Rng::new(1));
+        let mut map = HexMap::generate(radius, crate::Planet::Rustmoor.terrain(), &mut Rng::new(1));
         for (h, _) in map.clone().iter() {
             map.set(h, Terrain::Plain);
         }

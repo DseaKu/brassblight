@@ -1,4 +1,5 @@
-//! The apex monster of the expedition: the Brassback. The squad must destroy it to win.
+//! The apex monster of the expedition. The squad must destroy it to win. Its name and its values come from
+//! the planet (`mission::ApexKind`); the rules here are the same for each apex.
 //!
 //! At the start it roams: on each of its turns it moves 1 hex toward a waypoint, at least
 //! `ROAM_MIN_DISTANCE` hexes from (0, 0). It starts to hunt when a squad unit is within
@@ -17,17 +18,11 @@ use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-pub const APEX_NAME: &str = "Brassback";
 pub const APEX_ID: u32 = 10;
 /// The glyph on the map, in the text mode and in the render mode.
 pub const APEX_GLYPH: char = 'A';
-pub const APEX_HP: u32 = 26;
-pub const APEX_DAMAGE: u32 = 6;
-pub const APEX_SPEED: u32 = 4;
+/// The AP of each apex.
 pub const APEX_AP: u32 = 3;
-pub const APEX_RANGE: u32 = 1;
-/// Each squad hit on the apex does this much less damage (see `hit_damage`).
-pub const APEX_CARAPACE: u32 = 2;
 /// The least damage of a squad hit on the apex.
 pub const MIN_APEX_HIT: u32 = 1;
 /// The apex spawns at a distance in this range from (0, 0).
@@ -87,10 +82,10 @@ pub fn apex_rng(seed: u64) -> Rng {
     Rng::new(seed ^ APEX_SEED)
 }
 
-/// The damage of a squad hit of `amount` on the apex by a unit with mutation level `level`: each
-/// level ignores 1 point of the carapace. At least `MIN_APEX_HIT`.
-pub fn hit_damage(amount: u32, level: u32) -> u32 {
-    amount.saturating_sub(APEX_CARAPACE.saturating_sub(level)).max(MIN_APEX_HIT)
+/// The damage of a squad hit of `amount` on an apex with this `carapace` by a unit with mutation level
+/// `level`: each level ignores 1 point of the carapace. At least `MIN_APEX_HIT`.
+pub fn hit_damage(amount: u32, carapace: u32, level: u32) -> u32 {
+    amount.saturating_sub(carapace.saturating_sub(level)).max(MIN_APEX_HIT)
 }
 
 /// The distance band of the apex sign at distance `d`. `None` at distance 0.
@@ -152,13 +147,17 @@ pub fn roam_step(
 mod tests {
     use super::*;
     use crate::map::Terrain;
+    use crate::mission::Planet;
 
     #[test]
     fn hit_damage_by_level() {
         // Attack damage 3, then 4 (Brass Claw), then a jab (1).
-        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(3, level)), [1, 2, 3, 3]);
-        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(4, level)), [2, 3, 4, 4]);
-        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(1, level)), [1; 4]);
+        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(3, 2, level)), [1, 2, 3, 3]);
+        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(4, 2, level)), [2, 3, 4, 4]);
+        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(1, 2, level)), [1; 4]);
+        // Without a carapace, and with a carapace of 3.
+        assert_eq!([0, 1].map(|level| hit_damage(3, 0, level)), [3, 3]);
+        assert_eq!([0, 1, 2, 3].map(|level| hit_damage(3, 3, level)), [1, 1, 2, 3]);
     }
 
     #[test]
@@ -172,7 +171,7 @@ mod tests {
 
     #[test]
     fn roam_step_keeps_a_waypoint_until_it_arrives_or_is_cut_off() {
-        let mut map = HexMap::generate(12, &mut Rng::new(1));
+        let mut map = HexMap::generate(12, Planet::Rustmoor.terrain(), &mut Rng::new(1));
         for (h, _) in map.clone().iter() {
             map.set(h, Terrain::Plain);
         }
@@ -198,7 +197,7 @@ mod tests {
 
     #[test]
     fn spawn_falls_back_to_the_farthest_hex() {
-        let mut map = HexMap::generate(4, &mut Rng::new(1));
+        let mut map = HexMap::generate(4, Planet::Rustmoor.terrain(), &mut Rng::new(1));
         for (h, _) in map.clone().iter() {
             map.set(h, Terrain::Plain);
         }

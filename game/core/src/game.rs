@@ -10,7 +10,7 @@
 //! (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
-use crate::apex::{self, APEX_CARAPACE, APEX_GLYPH, APEX_ID, APEX_NAME, Apex, ApexSign, ApexState};
+use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
 use crate::cards::{
     self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
     HARPOON_RANGE, JAB_DAMAGE, PATCH_HP, card_keys,
@@ -19,6 +19,7 @@ use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upg
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::market::{GUNNER_HIT, MECHANIC_REPAIR_HP, Model, Trait, VETERAN_HP, trait_key};
+use crate::mission::Planet;
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
 use crate::rng::Rng;
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
@@ -642,6 +643,8 @@ struct Threat {
 struct InRangeView {
     unit: u32,
     hit_chance: HitChance,
+    /// One hit takes all HP of this unit (`Game::is_lethal`).
+    lethal: bool,
 }
 
 /// One entry of `threats` in the JSON state.
@@ -657,12 +660,15 @@ struct ThreatView {
     move_to: Option<Hex>,
     /// `null` when no squad unit is in range.
     target: Option<u32>,
+    /// One hit takes all HP of the target. False without a target.
+    lethal: bool,
     in_range: Vec<InRangeView>,
 }
 
 /// `apex` in the JSON state. It never holds the position of an apex out of sight.
 #[derive(Serialize)]
 struct ApexView {
+    name: &'static str,
     state: ApexState,
     /// The apex sign; `null` when the apex is in sight or dead, or when the game is over.
     sign: Option<ApexSign>,
@@ -695,6 +701,8 @@ struct RepairView {
 #[derive(Serialize)]
 struct Snapshot {
     seed: u64,
+    /// The key of the planet.
+    planet: Planet,
     round: u32,
     /// `null` while play continues.
     outcome: Option<Outcome>,
@@ -752,6 +760,8 @@ pub struct Game {
     active: usize,
     round: u32,
     seed: u64,
+    /// The planet of this expedition: its terrain and its apex.
+    planet: Planet,
     /// Seeded randomness: map, enemy spawns, deck shuffles (Ada, Brask, Cog), then attack rolls
     /// and reshuffles of discard piles, in the order they happen.
     rng: Rng,
@@ -839,12 +849,12 @@ impl Game {
         Self::SQUAD_START.iter().flat_map(|h| std::iter::once(*h).chain(h.neighbors())).collect()
     }
 
-    /// The map of a seed: `HexMap::generate` (one `rng.below(100)` per hex), then every
+    /// The map of a seed on `planet`: `HexMap::generate` (one `rng.below(100)` per hex), then every
     /// landing-zone hex becomes plain, then the connectivity pass (`HexMap::keep_reachable` from
     /// (0, 0)) turns every passable hex that the landing zone cannot reach into rock. Only the
     /// generation uses the rng.
-    pub fn generate_map(rng: &mut Rng) -> HexMap {
-        let mut map = HexMap::generate(Self::MAP_RADIUS, rng);
+    pub fn generate_map(planet: Planet, rng: &mut Rng) -> HexMap {
+        let mut map = HexMap::generate(Self::MAP_RADIUS, planet.terrain(), rng);
         for h in Self::landing_zone() {
             map.set(h, Terrain::Plain);
         }
@@ -887,16 +897,22 @@ impl Game {
         member.model.deck()
     }
 
-    /// An expedition of the first squad without upgrades.
+    /// An expedition of the first squad without upgrades on Rustmoor.
     pub fn new(seed: u64) -> Self {
         Self::with_squad(seed, &Self::basic_squad())
     }
 
-    /// An expedition of this squad: the member at index i is unit i + 1, with the stats and the deck of
-    /// its mech model, and with its trait and upgrades. The squad changes nothing on the map of the seed.
+    /// An expedition of this squad on Rustmoor (see `on_planet`).
     pub fn with_squad(seed: u64, squad: &[SquadMember; 3]) -> Self {
+        Self::on_planet(seed, Planet::Rustmoor, squad)
+    }
+
+    /// An expedition of this squad on `planet`: the member at index i is unit i + 1, with the stats and the
+    /// deck of its mech model, and with its trait and upgrades. The squad changes nothing on the map of the
+    /// seed. The planet sets the terrain and the apex.
+    pub fn on_planet(seed: u64, planet: Planet, squad: &[SquadMember; 3]) -> Self {
         let mut rng = Rng::new(seed);
-        let map = Self::generate_map(&mut rng);
+        let map = Self::generate_map(planet, &mut rng);
         let mut world = World::new();
         let mut units = Vec::new();
 
@@ -925,15 +941,12 @@ impl Game {
         // The apex uses its own rng, so it changes nothing else. It roams at the start.
         let mut apex_rng = apex::apex_rng(seed);
         let taken: BTreeSet<Hex> = units.iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
-        let stats = Stats {
-            speed: apex::APEX_SPEED,
-            max_ap: apex::APEX_AP,
-            max_hp: apex::APEX_HP,
-            damage: apex::APEX_DAMAGE,
-            range: apex::APEX_RANGE,
-        };
+        let kind = planet.apex();
+        let apex_name = kind.name;
+        let stats =
+            Stats { speed: kind.speed, max_ap: apex::APEX_AP, max_hp: kind.hp, damage: kind.damage, range: kind.range };
         let at = apex::spawn_hex(&map, &taken, &mut apex_rng);
-        let apex = spawn(&mut world, APEX_ID, APEX_NAME, Faction::Enemy, at, stats);
+        let apex = spawn(&mut world, APEX_ID, apex_name, Faction::Enemy, at, stats);
         world.entity_mut(apex).insert((Dormant, Apex::default()));
         units.push(apex);
 
@@ -956,6 +969,7 @@ impl Game {
             active: 0,
             round: 0,
             seed,
+            planet,
             rng,
             offer_rng: Rng::new(seed ^ Self::OFFER_SEED),
             apex_rng,
@@ -978,8 +992,8 @@ impl Game {
         game.refresh();
         game.log(format!(
             "The squad lands on the planet at the landing zone (L). {} Blightlings lurk somewhere on the map, \
-             dormant until disturbed. The apex monster {APEX_NAME} roams far from the landing zone. Destroy the \
-             {APEX_NAME} and extract at the landing zone.",
+             dormant until disturbed. The apex monster {apex_name} roams far from the landing zone. Destroy the \
+             {apex_name} and extract at the landing zone.",
             Self::ENEMIES.len()
         ));
         game.check_outcome();
@@ -1041,6 +1055,16 @@ impl Game {
         self.world.get::<Turned>(e).is_some()
     }
 
+    /// The planet of this expedition.
+    pub fn planet(&self) -> Planet {
+        self.planet
+    }
+
+    /// The name of the apex of this planet, also after its death.
+    pub fn apex_name(&self) -> &'static str {
+        self.planet.apex().name
+    }
+
     /// The living apex.
     fn apex(&self) -> Option<Entity> {
         self.entity_by_id(APEX_ID)
@@ -1086,7 +1110,8 @@ impl Game {
             return String::new();
         };
         let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
-        format!("APEX SIGN: the {APEX_NAME} is to the {} of {who}, {} hexes away\n", s.direction, s.band)
+        let apex_name = self.apex_name();
+        format!("APEX SIGN: the {apex_name} is to the {} of {who}, {} hexes away\n", s.direction, s.band)
     }
 
     /// True when the squad knows where unit `e` is: squad units always, enemies only on a visible hex.
@@ -1133,7 +1158,7 @@ impl Game {
             let text = format!("{} at {} {why} and starts hunting{gone}.", self.label(e), self.pos(e));
             self.log(text);
         } else if self.is_apex(e) {
-            self.log(format!("The {APEX_NAME} starts hunting."));
+            self.log(format!("The {} starts hunting.", self.apex_name()));
         }
     }
 
@@ -1326,8 +1351,13 @@ impl Game {
                 format!("reaches mutation level {}. Choose the bonus of level {first} first: {}.", m.level, m.offer_actions())
             };
             let name = self.unit(e).name.clone();
-            self.log(format!("{name} {text}"));
+            self.log(format!("{name} {text} {}", Self::choice_note(&name)));
         }
+    }
+
+    /// `Brask chooses in the turn of Brask (0 AP).`, the end of each event about a mutation offer.
+    fn choice_note(name: &str) -> String {
+        format!("{name} chooses in the turn of {name} ({} AP).", Action::MUTATE_AP)
     }
 
     /// A kill of squad unit `e` (the last hit): +`KILL_MUTATION` mutation for this unit only.
@@ -1374,14 +1404,19 @@ impl Game {
         let mut m = self.world.get_mut::<Mutation>(e).expect("a squad unit");
         if m.draw_offer(&mut self.offer_rng) {
             let level = m.bonuses.len() + 1;
-            let text = format!("{name} also has the bonus of mutation level {level}. Choose: {}.", m.offer_actions());
+            let text = format!(
+                "{name} also has the bonus of mutation level {level}. Choose: {}. {}",
+                m.offer_actions(),
+                Self::choice_note(&name)
+            );
             self.log(text);
         }
         msg
     }
 
     /// The offer of the active unit for a rejected `mutate`: `Offer of Cog: hide, claw, eye`, or
-    /// that the unit has no bonus to choose now. `None` when the game is over.
+    /// that the unit has no bonus to choose now. Then each other unit with an open offer: `; Brask [2] has
+    /// an open offer: claw, eye, heart (Brask chooses in the turn of Brask)`. `None` when the game is over.
     pub fn mutation_offer_text(&self) -> Option<String> {
         if self.outcome.is_some() {
             return None;
@@ -1389,12 +1424,19 @@ impl Game {
         let e = self.active_unit();
         let name = &self.unit(e).name;
         let offer = self.offer(e);
-        if !offer.is_empty() {
-            return Some(format!("Offer of {name}: {}", bonus_keys(offer)));
+        let mut text = if offer.is_empty() {
+            let value = self.mutation(e)?;
+            let next = mutation::next_level_at(value).map_or_else(String::new, |at| format!(", next at {at}"));
+            format!("{name} has no bonus to choose now (mutation {value}{next})")
+        } else {
+            format!("Offer of {name}: {}", bonus_keys(offer))
+        };
+        let squad = self.units.iter().copied().filter(|u| self.unit(*u).faction == Faction::Squad);
+        for other in self.by_id(squad.filter(|u| *u != e && !self.offer(*u).is_empty()).collect()) {
+            let (who, keys) = (&self.unit(other).name, bonus_keys(self.offer(other)));
+            text += &format!("; {} has an open offer: {keys} ({who} chooses in the turn of {who})", self.label(other));
         }
-        let value = self.mutation(e)?;
-        let next = mutation::next_level_at(value).map_or_else(String::new, |at| format!(", next at {at}"));
-        Some(format!("{name} has no bonus to choose now (mutation {value}{next})"))
+        Some(text)
     }
 
     /// `MUTATION: Cog has a free bonus to choose (0 AP).`, the last line of the LEGAL ACTIONS text.
@@ -1415,7 +1457,7 @@ impl Game {
         if self.is_apex(target) {
             let level = self.mutation(attacker).map_or(0, mutation::level_for);
             let piercer = if self.has_upgrade(attacker, Upgrade::Piercer) { gear::PIERCER_POINTS } else { 0 };
-            apex::hit_damage(amount, level + piercer)
+            apex::hit_damage(amount, self.planet.apex().carapace, level + piercer)
         } else if self.has_bonus(target, Bonus::Plates) {
             amount.saturating_sub(mutation::PLATES_BLOCK).max(mutation::MIN_ENEMY_HIT)
         } else {
@@ -1423,20 +1465,26 @@ impl Game {
         }
     }
 
+    /// True for an apex with a carapace.
+    fn has_carapace(&self, target: Entity) -> bool {
+        self.is_apex(target) && self.planet.apex().carapace > 0
+    }
+
     /// ` (carapace -1)`: the damage that the carapace takes off a hit of `amount` by `attacker` on
-    /// `target`. Empty when it takes nothing.
+    /// `target`, also ` (carapace -0)`. Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
-        match amount.saturating_sub(self.damage_on(attacker, target, amount)) {
-            n @ 1.. if self.is_apex(target) => format!(" (carapace -{n})"),
-            _ => String::new(),
+        if !self.has_carapace(target) {
+            return String::new();
         }
+        format!(" (carapace -{})", amount.saturating_sub(self.damage_on(attacker, target, amount)))
     }
 
     /// The damage of a hit with `blow` by `attacker` on `target`, and the note about the carapace:
-    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on the apex.
+    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on an apex with a carapace.
     fn blow_damage(&self, attacker: Entity, target: Entity, blow: Blow) -> (u32, String) {
         if blow.pierce && self.is_apex(target) {
-            return (blow.damage, " (ignores the carapace)".to_string());
+            let note = if self.has_carapace(target) { " (ignores the carapace)" } else { "" };
+            return (blow.damage, note.to_string());
         }
         (self.damage_on(attacker, target, blow.damage), self.carapace_note(attacker, target, blow.damage))
     }
@@ -1821,7 +1869,7 @@ impl Game {
         let apex = self.is_apex(e);
         // A turned pilot gives no material.
         let haul = match (enemy, apex) {
-            (true, true) => Materials::new(0, 0, gear::APEX_PARTS),
+            (true, true) => Materials::new(0, 0, self.planet.apex().parts),
             (true, false) if !self.is_turned(e) => Materials::new(0, gear::BLIGHTLING_BIO, 0),
             _ => Materials::default(),
         };
@@ -1864,8 +1912,9 @@ impl Game {
         self.world.despawn(e);
         self.extracted.push((id, name.clone()));
         let names: Vec<&str> = self.extracted.iter().map(|(_, n)| n.as_str()).collect();
+        let apex_name = self.apex_name();
         let msg = format!(
-            "{name} extracts at {here} and leaves the planet. Extracted: {}. The {APEX_NAME} is {}.",
+            "{name} extracts at {here} and leaves the planet. Extracted: {}. The {apex_name} is {}.",
             names.join(", "),
             if self.apex_alive { "alive" } else { "dead" }
         );
@@ -1902,15 +1951,16 @@ impl Game {
 
     /// Why the game ended, for the log and the text view. Empty while play continues.
     pub(crate) fn outcome_reason(&self) -> String {
+        let apex_name = self.apex_name();
         let n = self.extracted.len();
         let units = if n == 1 { "unit" } else { "units" };
         match self.outcome {
             Some(Outcome::Victory) => format!(
-                "the {APEX_NAME} is destroyed and {n} squad {units} extracted. Materials carried home: {}.",
+                "the {apex_name} is destroyed and {n} squad {units} extracted. Materials carried home: {}.",
                 self.materials
             ),
             Some(Outcome::Retreat) => format!(
-                "{n} squad {units} extracted, but the {APEX_NAME} is alive. A retreat is not a win. Materials carried \
+                "{n} squad {units} extracted, but the {apex_name} is alive. A retreat is not a win. Materials carried \
                  home: {}.",
                 self.materials
             ),
@@ -2591,7 +2641,7 @@ impl Game {
                 stops.push(format!("reached {to}"));
             }
             if hunt_starts {
-                stops.push(format!("the {APEX_NAME} starts hunting"));
+                stops.push(format!("the {} starts hunting", self.apex_name()));
             }
             if !new_in_sight.is_empty() {
                 stops.push(format!("enemy now in sight: {}", labels(new_in_sight)));
@@ -2928,6 +2978,7 @@ impl Game {
     }
 
     pub fn legal_actions(&self) -> Vec<ActionInfo> {
+        let apex_name = self.apex_name();
         if self.outcome.is_some() {
             return Vec::new();
         }
@@ -3033,8 +3084,8 @@ impl Game {
                             if self.apex_alive { ("alive", "RETREAT (not a win)") } else { ("dead", "VICTORY") };
                         format!(
                             "Extract {name} at the landing zone: {name} leaves the map for good and the next unit acts. \
-                             When no squad unit is left on the map, the run ends: VICTORY if the {APEX_NAME} is dead, \
-                             otherwise RETREAT. The {APEX_NAME} is {state} ({result} if the run ended now)."
+                             When no squad unit is left on the map, the run ends: VICTORY if the {apex_name} is dead, \
+                             otherwise RETREAT. The {apex_name} is {state} ({result} if the run ended now)."
                         )
                     }
                     Action::EndTurn => {
@@ -3313,6 +3364,7 @@ impl Game {
     /// alone does not stop it).
     /// Never tells about a hidden enemy, except that the apex hunts (this is always logged).
     pub fn batch_stop_reason(&self, before: &BatchWatch) -> Option<String> {
+        let apex_name = self.apex_name();
         let now = self.batch_watch();
         let mut why: Vec<String> = Vec::new();
         if let Some(outcome) = self.outcome {
@@ -3335,7 +3387,7 @@ impl Game {
             .filter(|id| self.entity_by_id(*id).is_some_and(|e| !self.is_unaware(e)))
             .collect();
         if now.apex_hunting && !before.apex_hunting && !woke.contains(&APEX_ID) {
-            why.push(format!("the {APEX_NAME} starts hunting"));
+            why.push(format!("the {apex_name} starts hunting"));
         }
         if !woke.is_empty() {
             why.push(format!("enemy woke: {}", woke.into_iter().map(name).collect::<Vec<_>>().join(", ")));
@@ -3344,7 +3396,7 @@ impl Game {
             why.push(format!("awake enemy came into sight: {}", came.into_iter().map(name).collect::<Vec<_>>().join(", ")));
         }
         if apex_seen(&now) && !apex_seen(before) {
-            why.push(format!("the {APEX_NAME} came into sight"));
+            why.push(format!("the {apex_name} came into sight"));
         }
         let extracted_now: Vec<u32> = self.extracted.iter().map(|(id, _)| *id).collect();
         for (id, unit, hp) in &before.squad_hp {
@@ -3522,6 +3574,16 @@ impl Game {
         msg
     }
 
+    /// The damage of a hit of the basic attack of `enemy` on `target` (after Scale Plates).
+    fn threat_damage(&self, enemy: Entity, target: Entity) -> u32 {
+        self.damage_on(enemy, target, self.stats(enemy).damage)
+    }
+
+    /// True when one hit of the basic attack of `enemy` takes all HP of `target`.
+    fn is_lethal(&self, enemy: Entity, target: Entity) -> bool {
+        self.threat_damage(enemy, target) >= self.vitals(target).hp
+    }
+
     /// The attack of each enemy in sight on its next turn if no unit moves first, in `units` order
     /// (by id). The step and the target come from `ai::plan_attack` with the enemy's full AP, the
     /// same rule the enemy turn uses; hit chances use the current state (statuses such as brace
@@ -3567,10 +3629,11 @@ impl Game {
             "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit \
              in its range with the highest hit chance, tie: lowest HP, then lowest id; with AP for both, it first \
              moves 1 hex (never a climb) when that gives a higher hit chance, or the same chance on a lower-HP unit; \
-             enemy move = {} AP, enemy attack = {} AP)\n",
+             (lethal) = one hit takes all HP of the unit; enemy move = {} AP, enemy attack = {} AP)\n",
             Action::MOVE_AP,
             Action::ATTACK_AP
         );
+        let lethal = |enemy: Entity, unit: Entity| if self.is_lethal(enemy, unit) { " (lethal)" } else { "" };
         // A turned pilot with Steam Heart (4 AP): the plan shows only its first attack.
         let extra_ap = |e: Entity| self.stats(e).max_ap >= 2 * Action::ATTACK_AP;
         if threats.is_empty() {
@@ -3614,16 +3677,17 @@ impl Game {
                 None => "will attack".to_string(),
             };
             let mut line = format!(
-                "{head}: {verb} {}: {}, {} damage",
+                "{head}: {verb} {}: {}, {} damage{}",
                 self.label(target),
                 hit.describe(),
-                self.damage_on(t.enemy, target, self.stats(t.enemy).damage)
+                self.threat_damage(t.enemy, target),
+                lethal(t.enemy, target)
             );
             let others: Vec<String> = t
                 .in_range
                 .iter()
                 .filter(|(u, _)| *u != target)
-                .map(|(u, h)| format!("{} {}", self.label(*u), h.describe()))
+                .map(|(u, h)| format!("{} {}{}", self.label(*u), h.describe(), lethal(t.enemy, *u)))
                 .collect();
             if extra_ap(t.enemy) && t.move_to.is_none() {
                 line += "; it can attack 2 times (4 AP)";
@@ -3649,7 +3713,7 @@ impl Game {
         };
         self.world.get_mut::<Apex>(e).expect("the apex").waypoint = Some(goal);
         self.world.get_mut::<Pos>(e).expect("pos").0 = to;
-        self.log_step(e, here, &format!("The {APEX_NAME} roams to {to}."));
+        self.log_step(e, here, &format!("The {} roams to {to}.", self.apex_name()));
         self.refresh();
     }
 
@@ -3710,7 +3774,8 @@ impl Game {
     }
 
     /// `VISION: ...` and `DORMANT: ...`: the fog and alert rules, built from the constants.
-    fn vision_rules() -> String {
+    fn vision_rules(&self) -> String {
+        let apex_name = self.apex_name();
         format!(
             "VISION: the squad sees a hex when a living squad unit is at most {VISION_RANGE} hexes from it and no \
              rock (#) or ridge (^) lies strictly between them on the straight hex line (the hexes nearest to the \
@@ -3729,40 +3794,69 @@ impl Game {
              the next sector counter-clockwise (E, NE, NW, W, SW, SE, E); hidden enemies with the same unit, direction and band \
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
              means no hidden enemy within {SENSE_RANGE} hexes. If no sign shows, a far sign \
-             shows the nearest hidden enemy. These signs never show the {APEX_NAME}: it has its own APEX SIGN line.\n",
+             shows the nearest hidden enemy. These signs never show the {apex_name}: it has its own APEX SIGN line.\n",
             Self::ALERT_RANGE
         )
     }
 
-    /// `APEX: ...`: the apex, its roaming, its carapace and its sign, built from the constants.
-    fn apex_rules() -> String {
+    /// `APEX: ...`: the apex of this planet, its roaming, its range, its carapace and its sign.
+    fn apex_rules(&self) -> String {
+        let kind = self.planet.apex();
+        let apex_name = kind.name;
+        let range = if kind.range > 1 {
+            format!(
+                "RANGE: the {apex_name} attacks a squad unit up to {} hexes away, not only an adjacent one, so distance {} \
+                 is not safe; each hex beyond the first changes its hit chance by {DISTANCE_PENALTY}. ",
+                kind.range, kind.range
+            )
+        } else {
+            String::new()
+        };
+        let carapace = if kind.carapace > 0 {
+            let levels: Vec<u32> = (0..=kind.carapace).collect();
+            let list = |of: &dyn Fn(u32) -> u32| levels.iter().map(|l| of(*l).to_string()).collect::<Vec<_>>().join(", ");
+            format!(
+                "CARAPACE: each squad hit on it (attack or jab) does {} less damage; each mutation \
+                 level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
+                 more; the minimum is {} damage; '(carapace -N)' in an attack is the damage that the carapace takes off; \
+                 a harpoon (see WRECK SALVAGE) ignores the carapace. So grow before you hunt: an attack ({} damage) does {} \
+                 damage at mutation level {}.",
+                kind.carapace,
+                gear::PIERCER_POINTS,
+                apex::MIN_APEX_HIT,
+                Self::SQUAD_DAMAGE,
+                list(&|level| apex::hit_damage(Self::SQUAD_DAMAGE, kind.carapace, level)),
+                list(&|level| level)
+            )
+        } else {
+            format!(
+                "CARAPACE: the {apex_name} has no carapace: each squad hit does its full damage (an attack: {} damage) at \
+                 each mutation level, and the piercer upgrade has no effect.",
+                Self::SQUAD_DAMAGE
+            )
+        };
         format!(
-            "APEX: the {APEX_NAME} [{APEX_ID}] (map '{APEX_GLYPH}') is the target of the hunt: HP {}, damage {}, speed {}, \
+            "APEX: the {apex_name} [{APEX_ID}] (map '{APEX_GLYPH}') is the target of the hunt: HP {}, damage {}, speed {}, \
              {} AP, range {}. At the start it roams: it moves 1 hex on each of its turns, stays {} or more hexes away from \
              (0, 0) and does not attack; it does not count as an awake enemy for the card discard. It starts to hunt when \
              a squad unit comes within {} hexes of it or when it is damaged, and then it hunts the squad for the rest of \
-             the game. CARAPACE: each squad hit on it (attack or jab) does {APEX_CARAPACE} less damage; each mutation \
-             level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
-             more; the minimum is {} damage; a harpoon (see \
-             WRECK SALVAGE) ignores the carapace. So grow before you hunt: an attack ({} damage) does {} damage at mutation level \
-             0, 1, 2. While it is alive and out of sight, the APEX SIGN line gives its direction (sectors as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ \
-             hexes) from the nearest squad unit.\n",
-            apex::APEX_HP,
-            apex::APEX_DAMAGE,
-            apex::APEX_SPEED,
+             the game. {range}{carapace} While it is alive and out of sight, the APEX SIGN line gives its direction (sectors \
+             as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit.\n",
+            kind.hp,
+            kind.damage,
+            kind.speed,
             apex::APEX_AP,
-            apex::APEX_RANGE,
+            kind.range,
             apex::ROAM_MIN_DISTANCE,
-            Self::ALERT_RANGE,
-            gear::PIERCER_POINTS,
-            apex::MIN_APEX_HIT,
-            Self::SQUAD_DAMAGE,
-            [0, 1, 2].map(|level| apex::hit_damage(Self::SQUAD_DAMAGE, level).to_string()).join(", ")
+            Self::ALERT_RANGE
         )
     }
 
     /// `WRECK SALVAGE: ...`: the wrecks and the salvage action, built from the constants.
-    fn wreck_rules() -> String {
+    fn wreck_rules(&self) -> String {
+        let kind = self.planet.apex();
+        let pierce =
+            if kind.carapace > 0 { format!(", and it ignores the carapace of the {}", kind.name) } else { String::new() };
         format!(
             "WRECK SALVAGE: {} crashed mechs of an earlier expedition lie {} to {} hexes from (0, 0) (map \
              '{WRECK_GLYPH}'); the squad knows the crash sites. The WRECKS line shows each one from the start: its hex, \
@@ -3770,8 +3864,8 @@ impl Game {
              wreck that is not salvaged, also when the hex is unseen: the walk then treats unseen hexes \
              as free and stops when the next step is not possible (then send it again: it finds a new way). On the \
              wreck, 'salvage' ({} AP, squad only, one time for each wreck): the unit discards its hand and takes {SALVAGE_CARDS} new cards of the content into its hand; they \
-             stay in its deck for the run; the squad also gets {:+} minerals. harpoon = {HARPOON_DAMAGE} damage within {HARPOON_RANGE} hexes, and it ignores \
-             the carapace of the {APEX_NAME}; patch = {PATCH_HP:+} HP.\n",
+             stay in its deck for the run; the squad also gets {:+} minerals. harpoon = {HARPOON_DAMAGE} damage within {HARPOON_RANGE} hexes{pierce}; \
+             patch = {PATCH_HP:+} HP.\n",
             wreck::WRECK_CONTENTS.len(),
             wreck::WRECK_MIN_DISTANCE,
             wreck::WRECK_MAX_DISTANCE,
@@ -3810,16 +3904,17 @@ impl Game {
     }
 
     /// `MATERIALS: ...`: the sources of the materials and what happens to them.
-    fn material_rules() -> String {
+    fn material_rules(&self) -> String {
+        let apex_name = self.apex_name();
         format!(
             "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling = {:+} bio material (a turned \
-             pilot gives none); the destroyed {APEX_NAME} = {:+} apex parts. VICTORY and RETREAT carry them to the ship; \
+             pilot gives none); the destroyed {apex_name} = {:+} apex parts. VICTORY and RETREAT carry them to the ship; \
              DEFEAT loses them. On the ship they pay analysis, research, mech upgrades, new mechs and new pilots. \
              A mech without a line 'upgrades' in UNITS has no upgrades.\n",
             Self::MINERALS_PER_ROCK,
             gear::SALVAGE_MINERALS,
             gear::BLIGHTLING_BIO,
-            gear::APEX_PARTS
+            self.planet.apex().parts
         )
     }
 
@@ -3828,6 +3923,7 @@ impl Game {
     /// ...) | in sight: 1 | extracted: none`. After the death of the apex: `(the Brassback is dead:
     /// extract to win)`. The apex is one of the enemies.
     fn enemies_line(&self) -> String {
+        let apex_name = self.apex_name();
         let remain = self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy).count();
         let in_sight = self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy && self.in_sight(**e)).count();
         let hidden = remain - in_sight;
@@ -3837,9 +3933,9 @@ impl Game {
             format!("{remain} remain")
         };
         let progress = if self.apex_alive {
-            format!("goal: destroy the {APEX_NAME}, then extract")
+            format!("goal: destroy the {apex_name}, then extract")
         } else {
-            format!("the {APEX_NAME} is dead: extract to win")
+            format!("the {apex_name} is dead: extract to win")
         };
         let names = self.extracted();
         let extracted = if names.is_empty() { "none".to_string() } else { names.join(", ") };
@@ -3893,6 +3989,7 @@ impl Game {
             .collect();
         let snap = Snapshot {
             seed: self.seed,
+            planet: self.planet,
             round: self.round,
             outcome: self.outcome,
             active_unit: active.map(|e| self.unit(e).id),
@@ -3909,6 +4006,7 @@ impl Game {
             },
             kills: self.kills,
             apex: ApexView {
+                name: self.apex_name(),
                 state: self.apex_state(),
                 sign: self.apex_sign(),
                 hp: self.apex().filter(|e| self.in_sight(*e)).map(|e| self.vitals(e).hp),
@@ -3927,10 +4025,15 @@ impl Game {
                     roaming: self.is_roaming(t.enemy),
                     move_to: t.move_to,
                     target: t.target.map(|e| self.unit(e).id),
+                    lethal: t.target.is_some_and(|e| self.is_lethal(t.enemy, e)),
                     in_range: t
                         .in_range
                         .into_iter()
-                        .map(|(u, hit_chance)| InRangeView { unit: self.unit(u).id, hit_chance })
+                        .map(|(u, hit_chance)| InRangeView {
+                            unit: self.unit(u).id,
+                            hit_chance,
+                            lethal: self.is_lethal(t.enemy, u),
+                        })
                         .collect(),
                 })
                 .collect(),
@@ -4002,8 +4105,8 @@ impl Game {
         self.head_text() + &self.play_text() + "Rules: call observe.\n"
     }
 
-    /// The first line (round, active unit, AP, piles, kills, blight; or GAME OVER) and the
-    /// ENEMIES line.
+    /// The first line (round, active unit, AP, piles, kills, blight; or GAME OVER), the ENEMIES line and
+    /// the PLANET line.
     fn head_text(&self) -> String {
         let mut out = String::new();
         if let Some(outcome) = self.outcome {
@@ -4028,17 +4131,20 @@ impl Game {
             );
         }
         out += &self.enemies_line();
+        out += &format!("PLANET: {} | apex: {}\n", self.planet.name(), self.apex_name());
         out
     }
 
     /// The fixed rules lines of `render_text`: RULES, HIT CHANCE, CARDS, VISION, DORMANT,
-    /// SENSING, APEX, BLIGHT, TURNING, MUTATION and Goal. They depend only on the constants.
+    /// SENSING, APEX, BLIGHT, TURNING, MUTATION and Goal. They depend only on the constants and
+    /// on the planet.
     fn rules_text(&self) -> String {
+        let apex_name = self.apex_name();
         let mut out = String::new();
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
-             into sight or wakes, or when the {APEX_NAME} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE); \
+             into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -4060,7 +4166,7 @@ impl Game {
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
              exception: on a landing-zone hex it goes on at 0 AP when the unit started this turn outside the landing \
-             zone or the {APEX_NAME} is dead (then use extract or end_turn); \
+             zone or the {apex_name} is dead (then use extract or end_turn); \
              {SPEED_RULE}.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
@@ -4081,15 +4187,15 @@ impl Game {
         out += "\n";
         let card_rules: Vec<String> = Card::ALL.into_iter().map(Card::rules_text).collect();
         out += &format!("CARDS: {} {DECK_CYCLE_TEXT}\n", card_rules.join(" "));
-        out += &Self::vision_rules();
-        out += &Self::apex_rules();
-        out += &Self::wreck_rules();
+        out += &self.vision_rules();
+        out += &self.apex_rules();
+        out += &self.wreck_rules();
         out += &Self::blight_rules();
-        out += &Self::material_rules();
+        out += &self.material_rules();
         out += &format!(
-            "Goal: destroy the {APEX_NAME}, then extract every living squad unit at the landing zone (L) with \
-             'extract'. The run ends when no squad unit is left on the map: VICTORY when the {APEX_NAME} is dead and at \
-             least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the {APEX_NAME} is \
+            "Goal: destroy the {apex_name}, then extract every living squad unit at the landing zone (L) with \
+             'extract'. The run ends when no squad unit is left on the map: VICTORY when the {apex_name} is dead and at \
+             least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the {apex_name} is \
              alive, DEFEAT when all squad units are destroyed or turned. Blightling kills are optional: they give mutation.\n"
         );
         out
@@ -4098,6 +4204,7 @@ impl Game {
     /// The part of `render_text` that changes during play: the turn order, UNITS, blight warnings,
     /// minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, the map and the LANDING ZONE line.
     fn play_text(&self) -> String {
+        let apex_name = self.apex_name();
         let active = self.outcome.is_none().then(|| self.active_unit());
         let mut out = String::new();
         out += &self.turn_order_text();
@@ -4187,7 +4294,7 @@ impl Game {
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
              b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
-             {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
+             {apex_name} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
              not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the UNITS list shows the terrain under each unit; \
              repair ({REPAIR_AP} AP, {:+} HP for the active unit itself) needs no special hex\n",
             active.map_or(REPAIR_HP, |e| self.repair_max(e))
@@ -4554,6 +4661,7 @@ impl Game {
             active: self.active,
             round: self.round,
             seed: self.seed,
+            planet: self.planet,
             rng: self.rng.clone(),
             offer_rng: self.offer_rng.clone(),
             apex_rng: self.apex_rng.clone(),
@@ -4584,6 +4692,13 @@ mod tests {
 
     /// Slice 8: the apex monster, extract at 0 AP, the new goal.
     mod apex_tests;
+
+    /// Slice 15: the planets, their apex monsters, `(lethal)`, the names in the texts of the offers.
+    mod mission_tests;
+
+    /// The values of the Brassback.
+    const APEX_HP: u32 = crate::mission::BRASSBACK.hp;
+    const APEX_DAMAGE: u32 = crate::mission::BRASSBACK.damage;
 
     /// Slice 9: wrecks, `salvage`, harpoon, patch, the limits of aim.
     mod wreck_tests;
@@ -4630,7 +4745,7 @@ mod tests {
             assert!(g.map.iter().filter(|(_, t)| t.passable()).all(|(h, _)| reachable.contains_key(&h)), "seed {seed}");
             // Generation is one roll per hex: the game map differs from the raw map only on the
             // landing zone (made plain) and on cut-off islands (made rock).
-            let raw = HexMap::generate(Game::MAP_RADIUS, &mut Rng::new(seed));
+            let raw = HexMap::generate(Game::MAP_RADIUS, Planet::Rustmoor.terrain(), &mut Rng::new(seed));
             for ((h, t), (_, raw_t)) in g.map.iter().zip(raw.iter()) {
                 if t != raw_t {
                     assert!(landing.contains(&h) || t == Terrain::Rock, "seed {seed}: {h} {raw_t:?} -> {t:?}");
@@ -4696,7 +4811,7 @@ mod tests {
         assert_eq!(terrain(&a), terrain(&b));
         assert_ne!(terrain(&a), terrain(&Game::new(8)));
         // The map comes first from the rng: the same as `generate_map` on a fresh rng.
-        let map = Game::generate_map(&mut Rng::new(7));
+        let map = Game::generate_map(Planet::Rustmoor, &mut Rng::new(7));
         assert_eq!(terrain(&a), map.iter().collect::<Vec<_>>());
     }
 
@@ -4720,7 +4835,7 @@ mod tests {
 
             // Spawn hexes, checked directly with the spawn rule: drawn after the map.
             let mut rng = Rng::new(seed);
-            let map = Game::generate_map(&mut rng);
+            let map = Game::generate_map(Planet::Rustmoor, &mut rng);
             let spots = pick_enemy_hexes(&map, &Game::SQUAD_START, 6, &mut rng);
             assert_eq!(positions(&a).iter().map(|(_, h)| *h).collect::<Vec<_>>(), spots, "seed {seed}");
             let reachable = map.bfs(ORIGIN, |h| map.is_passable(h));
@@ -4766,7 +4881,7 @@ mod tests {
     #[test]
     fn enemy_spawn_fills_up_with_farthest_reachable_hexes() {
         let mut rng = Rng::new(3);
-        let mut map = HexMap::generate(Game::MAP_RADIUS, &mut rng);
+        let mut map = HexMap::generate(Game::MAP_RADIUS, Planet::Rustmoor.terrain(), &mut rng);
         let hexes: Vec<Hex> = map.iter().map(|(h, _)| h).collect();
         for h in hexes {
             // Only hexes up to distance 3 are open: no hex at distance >= 4 is a candidate.
@@ -8005,8 +8120,8 @@ mod tests {
     const THREATS_HEADER: &str = "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy \
                                   attacks the squad unit in its range with the highest hit chance, tie: lowest HP, \
                                   then lowest id; with AP for both, it first moves 1 hex (never a climb) when that \
-                                  gives a higher hit chance, or the same chance on a lower-HP unit; enemy move = 1 \
-                                  AP, enemy attack = 2 AP)";
+                                  gives a higher hit chance, or the same chance on a lower-HP unit; (lethal) = one \
+                                  hit takes all HP of the unit; enemy move = 1 AP, enemy attack = 2 AP)";
 
     #[test]
     fn threats_single_target() {
@@ -8104,7 +8219,9 @@ mod tests {
 
         // Brask now has the lower HP, but 70% beats 50%: a still attacks Ada.
         g.test_set_hp(2, 4);
-        assert_eq!(threat_line(&g.render_text(), "Blightling a [4]"), a_base);
+        // One hit (4 damage) takes the last 4 HP of Brask.
+        let a_lethal = format!("{} (lethal).", a_base.strip_suffix('.').unwrap());
+        assert_eq!(threat_line(&g.render_text(), "Blightling a [4]"), a_lethal);
         assert_eq!(threat_json(&g, 4)["target"], 1);
         assert_eq!(g.unit(ai::attack_target(&g, g.test_entity(4)).unwrap()).id, 1);
 
@@ -8117,8 +8234,8 @@ mod tests {
         assert_eq!(
             threat_line(&text, "Blightling a [4]"),
             format!(
-                "  Blightling a [4] at (2, 0): will attack Brask [2]: {on_brask}% to hit (base 75, cover -25), 4 damage; \
-                 also in range: Ada [1] {on_brask}% to hit (base 75, flank {FLANK_BONUS:+}, height -15, brace -20)."
+                "  Blightling a [4] at (2, 0): will attack Brask [2]: {on_brask}% to hit (base 75, cover -25), 4 damage \
+                 (lethal); also in range: Ada [1] {on_brask}% to hit (base 75, flank {FLANK_BONUS:+}, height -15, brace -20)."
             )
         );
         assert_eq!(threat_json(&g, 4)["target"], 2);
@@ -8129,7 +8246,7 @@ mod tests {
             threat_line(&text, "Blightling b [5]"),
             format!(
                 "  Blightling b [5] at (1, 1): will move to (2, 1), then attack Brask [2]: {}% to hit (base 75, cover \
-                 -25, flank {FLANK_BONUS:+}), 4 damage.",
+                 -25, flank {FLANK_BONUS:+}), 4 damage (lethal).",
                 clamp_hit(BASE_HIT + COVER_SCRUB + FLANK_BONUS)
             )
         );
@@ -9269,7 +9386,7 @@ mod tests {
     fn enemies_spawn_8_to_10_hexes_out_on_the_same_map() {
         for seed in 1..=50 {
             let g = Game::new(seed);
-            let map = Game::generate_map(&mut Rng::new(seed));
+            let map = Game::generate_map(Planet::Rustmoor, &mut Rng::new(seed));
             assert_eq!(g.map.iter().collect::<Vec<_>>(), map.iter().collect::<Vec<_>>(), "seed {seed}");
             let reachable = map.bfs(ORIGIN, |h| map.is_passable(h));
             let spots: Vec<Hex> = (4..=9).map(|id| g.pos(g.test_entity(id))).collect();
@@ -9423,7 +9540,7 @@ mod tests {
             let (mut nearest, mut all, mut medians) = (Vec::new(), Vec::new(), Vec::new());
             for seed in 1..=20 {
                 let mut rng = Rng::new(seed);
-                let map = Game::generate_map(&mut rng);
+                let map = Game::generate_map(Planet::Rustmoor, &mut rng);
                 let spots = pick_enemy_hexes_within(&map, &Game::SQUAD_START, 6, max, &mut rng);
                 let d: Vec<i32> = spots.iter().map(|h| h.distance(ORIGIN)).collect();
                 nearest.push(*d.iter().min().unwrap());

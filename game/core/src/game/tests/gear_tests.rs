@@ -2,7 +2,6 @@
 //! of the hunt and the note about an open turn at 0 AP.
 
 use super::*;
-use crate::apex::APEX_HP;
 
 /// `Game::new(1)` in which the mech of Ada has these upgrades, on a plain map with all enemies far away.
 fn game_with(upgrades: &[Upgrade]) -> Game {
@@ -196,8 +195,8 @@ fn piercer_ignores_1_carapace_point() {
     let cases = [
         (vec![], 0, 1, " (carapace -2)"),
         (vec![Upgrade::Piercer], 0, 2, " (carapace -1)"),
-        (vec![Upgrade::Piercer], 1, 3, ""),
-        (vec![Upgrade::Piercer], 3, 3, ""),
+        (vec![Upgrade::Piercer], 1, 3, " (carapace -0)"),
+        (vec![Upgrade::Piercer], 3, 3, " (carapace -0)"),
         (vec![Upgrade::Piercer, Upgrade::Piston], 0, 3, " (carapace -1)"),
     ];
     for (upgrades, level, damage, note) in cases {

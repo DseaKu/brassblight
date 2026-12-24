@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 09:45 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 13:14 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0031, session usage 86% >= threshold 85%; waiting until 2026-12-24 12:52 (since 09:45)
+🟢 **RUNNING**: cycle 0031, commit (since 13:14, 0 min)
 
-**Next step:** Slice 15: mission selection with three planets and two new apex monsters
+**Next step:** Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt
 
-**This run:** started 2026-12-24 09:45, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
-**Today:** usage $59.64.  
-**Subscription:** session 86% (resets 2026-12-24 12:50, threshold 85%), week 48% (resets 2026-12-29 04:00, threshold 90%). Measured 09:45.
+**This run:** started 2026-12-24 09:45, 1 cycles finished, usage $9.97 of $40, time 3 h 28 min of 8 h.  
+**Today:** usage $69.62.  
+**Subscription:** session 28% (resets 2026-12-24 17:50, threshold 85%), week 50% (resets 2026-12-29 04:00, threshold 90%). Measured 13:14.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0031 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0031 | 2026-12-24 12:52 | 22 min | ok | $7.80 (1x) | $1.36 | $0.81 | **$9.97** | Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt |
 | 0030 | 2026-12-24 08:44 | 21 min | ok | $6.78 (1x) | $1.52 | $0.79 | **$9.09** | Slice 15: mission selection with three planets and two new apex monsters |
 | 0029 | 2026-12-24 08:26 | 18 min | ok | $3.81 (1x) | $1.15 | $0.76 | **$5.71** | Slice 14: the black market with new mechs and new pilots, in text mode and window mode |
 | 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
@@ -31,7 +31,7 @@ _Updated 2026-12-24 09:45 (local time on the dev PC). Written by the harness; do
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 7 | $59.64 | 2 h 50 min | 10 h 43 min |
+| 2026-12-24 | 8 | $69.62 | 3 h 18 min | 10 h 43 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,13 +43,13 @@ _Updated 2026-12-24 09:45 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 9 | $56.26 | 43% | 15 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 17% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 11% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 9 | $6.51 | 5% | 2 min |
-| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 11% | 3 min |
+| builder | claude-opus-5-6 / medium | 10 | $64.06 | 45% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 15% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 10% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 10 | $7.32 | 5% | 2 min |
+| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 10% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 48 | $13.69 | 10% | 2 min |
+| player | haiku / low | 52 | $15.05 | 11% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 3% | 1 min |
 
 ---

@@ -201,7 +201,10 @@ fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
                 assert_eq!(m.offer.len(), OFFER_SIZE);
                 assert!(m.offer.iter().enumerate().all(|(i, b)| !m.has(*b) && !m.offer[..i].contains(b)), "{m:?}");
                 let name = g.unit(g.test_entity(id)).name.clone();
-                let text = format!("{name} reaches mutation level {level}. Choose: {}.", m.offer_actions());
+                let text = format!(
+                    "{name} reaches mutation level {level}. Choose: {}. {name} chooses in the turn of {name} (0 AP).",
+                    m.offer_actions()
+                );
                 assert!(g.test_event_texts().contains(&text.as_str()), "{text}");
                 g.test_make_active(id);
                 g.test_act(&format!("mutate {}", m.offer[seed as usize % OFFER_SIZE]));
@@ -220,14 +223,16 @@ fn two_open_levels_show_one_offer_at_a_time() {
     wait_until(&mut g, 11);
     // Level 2 is reached, and the offer of level 1 is still the same.
     assert_eq!((state(&g, 1).level, &state(&g, 1).offer), (2, &first));
-    let text = format!("Ada reaches mutation level 2. Choose the bonus of level 1 first: {}.", state(&g, 1).offer_actions());
+    let note = "Ada chooses in the turn of Ada (0 AP).";
+    let offer = state(&g, 1).offer_actions();
+    let text = format!("Ada reaches mutation level 2. Choose the bonus of level 1 first: {offer}. {note}");
     assert!(g.test_event_texts().contains(&text.as_str()), "{:?}", g.test_event_texts());
     // The choice opens the second offer at once, without the chosen bonus.
     g.test_act(&format!("mutate {}", first[0]));
     let second = state(&g, 1).offer.clone();
     assert_eq!(second.len(), OFFER_SIZE);
     assert!(!second.contains(&first[0]));
-    let text = format!("Ada also has the bonus of mutation level 2. Choose: {}.", state(&g, 1).offer_actions());
+    let text = format!("Ada also has the bonus of mutation level 2. Choose: {}. {note}", state(&g, 1).offer_actions());
     assert_eq!(*g.test_event_texts().last().unwrap(), text);
     g.test_act(&format!("mutate {}", second[2]));
     assert!(state(&g, 1).offer.is_empty());

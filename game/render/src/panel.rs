@@ -5,7 +5,6 @@ use crate::input::{input_hint, mutate_key, offered};
 use crate::rows::{TextArea, cut_rows, wrap_lines};
 use crate::session::{Choice, Session};
 use crate::view::{UnitView, View, legal_actions};
-use brassblight_core::apex::APEX_NAME;
 use brassblight_core::game::MUTATION_LIMIT;
 use brassblight_core::{Action, Hex, ShipAction};
 
@@ -78,17 +77,18 @@ pub fn wrecks_line(view: &View) -> Option<String> {
     (!wrecks.is_empty()).then(|| format!("Wrecks (W): {}", wrecks.join(", ")))
 }
 
-/// The goal, with the apex sign while the Brassback is alive and out of sight, for example `goal:
+/// The goal, with the apex sign while the apex is alive and out of sight, for example `goal:
 /// destroy the Brassback, NE of Cog 10-12`.
 fn goal_text(view: &View) -> String {
+    let apex = &view.apex.name;
     if view.apex.state == "dead" {
-        return format!("the {APEX_NAME} is dead: extract at L to win");
+        return format!("the {apex} is dead: extract at L to win");
     }
     let sign = view.apex.sign.as_ref().map(|s| {
         let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
         format!(", {} of {who} {}", s.direction, s.band)
     });
-    format!("goal: destroy the {APEX_NAME}{}", sign.unwrap_or_default())
+    format!("goal: destroy the {apex}{}", sign.unwrap_or_default())
 }
 
 /// `  mut 5/15` for a squad unit, `  mut 13/15 unstable` from `MUTATION_LIMIT` on. At `limit` or more it
@@ -324,6 +324,22 @@ mod tests {
         let events = t.iter().position(|l| *l == "LAST 10 EVENTS").unwrap();
         assert!(t.len() - events - 2 <= EVENTS_SHOWN);
         assert!(t.last().unwrap().starts_with("> "));
+    }
+
+    #[test]
+    fn the_panel_names_the_apex_of_the_planet() {
+        let mut s = Session::new(1);
+        s.apply_all(&["select fumefen".to_string(), "launch".to_string()]).unwrap();
+        let lines = panel_lines(&s);
+        let t = texts(&lines);
+        assert!(t.iter().any(|l| l.starts_with("Enemies: 7 remain (goal: destroy the Sporemaw, ")), "{t:?}");
+        assert!(!t.iter().any(|l| l.contains("Brassback")), "{t:?}");
+        // The state above the units has the same number of rows as on Rustmoor.
+        let units = |lines: &[Line]| texts(lines).iter().position(|l| *l == "UNITS");
+        assert_eq!(units(&lines), units(&panel_lines(&Session::flying(1))));
+        let mut dead = View::from_game(s.game());
+        dead.apex.state = "dead".to_string();
+        assert_eq!(goal_text(&dead), "the Sporemaw is dead: extract at L to win");
     }
 
     #[test]

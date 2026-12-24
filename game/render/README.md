@@ -36,17 +36,23 @@ own `launch`. A file without actions stays on the ship.
 
 A normal start opens the ship screen. From top to bottom it shows:
 
-- the result of the last expedition: outcome, materials, the pilots that came back, the lost pilots
+- the result of the last expedition: outcome, planet, pay, the pilots that came back, the lost pilots
   and the new recruits;
 - the stock of the three materials;
 - the roster: the mech model, the trait of the pilot, the start values, the free slots and the upgrades
   of each mech;
+- the three planets, one row each: the level, the state (`SELECTED`, `open` or `LOCKED`), the apex monster
+  with its values, and the rewards of a VICTORY;
 - the actions `analyse`, `research`, `fit` and `launch`, each with its cost and its effect, and the line
   that opens the market view;
 - the result of the last input (the last line, after `>`).
 
 A legal action has `[click]`, `[key L]` or `[key M]` and a lighter bar. An action that is not legal is grey, and
 the line below it gives the reason. A click on a grey line only shows the reason again.
+
+A click on the row of an open planet selects it for the next launch. `P` selects the next open planet. The
+selection costs nothing and stays after an expedition. A click on a locked planet shows the reason in the
+last line: Iron Reach opens after one VICTORY on Rustmoor or Fume Fen.
 
 `fit` needs two clicks: first the upgrade, then the mech. The mech has a line below the selected
 upgrade, and its line in the roster does the same. `Esc` cancels the selection.
@@ -76,10 +82,10 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   seen are not drawn at all. Enemies out of sight are not drawn.
 - **Landing zone:** a white ring on each landing-zone hex (always shown, even under the fog). Squad
   units extract there with `X`.
-- **Units:** Ada, Brask and Cog (squad), Blightlings a to f and the apex monster, the Brassback
-  (enemies, only when in sight). The small label in the top-left corner is the text-mode glyph
-  (`1`-`3`, `a`-`f`, `A` for the Brassback). The Brassback has no sprite yet: it uses the Blightling
-  sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
+- **Units:** Ada, Brask and Cog (squad), Blightlings a to f and the apex monster of the planet
+  (enemies, only when in sight): the Brassback on Rustmoor, the Sporemaw on Fume Fen, the Gearhorn on
+  Iron Reach. The small label in the top-left corner is the text-mode glyph (`1`-`3`, `a`-`f`, `A` for
+  the apex). No apex has a sprite yet: each one uses the Blightling sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
   for enemies). A recruit, a new pilot or a new mech has the sprite of the place in the squad (1, 2 or
   3). The new mech models `rampart` and `ripper` have no sprite yet.
 - **Open mutation offer:** a white plus on a dark square in the top-right corner of a squad unit that
@@ -95,9 +101,9 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   yet.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
-  Dormant enemies and the roaming Brassback have no line.
+  Dormant enemies and the roaming apex have no line.
 - **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
-  extracted units (while the Brassback is alive and out of sight, the goal shows its sign: direction,
+  extracted units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
   nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
   between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand and pile sizes,
   the open mutation offer of the active unit (each bonus with its key and its full effect),
@@ -111,10 +117,10 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   the legal actions with the click or key that does each one (`go q r` has no click and no key: it
   is a text-mode action, and an `--actions` file accepts it), up to 10 of the last events (fewer when
   the panel is full), and the result of your last input.
-- **End:** the outcome is VICTORY (the Brassback is dead and at least 1 squad unit extracted), RETREAT
-  (extracted while the Brassback is alive; not a win) or DEFEAT (all squad units are destroyed or
+- **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), RETREAT
+  (extracted while the apex is alive; not a win) or DEFEAT (all squad units are destroyed or
   turned). The materials (minerals, bio material, apex parts) go to the ship after a VICTORY or
-  RETREAT. A DEFEAT loses them, but the stock of the ship stays.
+  RETREAT. A VICTORY also gives the pay of the planet. A DEFEAT loses them, but the stock of the ship stays.
 - **Mutation:** the mutation of a squad unit is the blight + 2 for each of its own kills. From 12 on
   the panel shows `unstable`: Regrowth stops. From 15 on it shows `turns next`: the unit turns into an
   enemy at the start of its next turn. The blight takes no HP. The JSON state also has
@@ -128,19 +134,20 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
 | Left click on a line with a lighter bar | Do this action: a ship action, or a bonus of the mutation offer. |
 | `L` | On the ship: `launch`, the start of the next expedition. |
 | `M` | On the ship: open or close the market view. |
+| `P` | On the ship: select the next open planet for the next launch. |
 | `Q`, `W`, `T` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). A click on the line of the bonus does the same. Without an offer the key does nothing and the panel says why. |
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex. |
-| `1` - `9` | Play the card in that hand slot. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the Brassback; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. |
+| `1` - `9` | Play the card in that hand slot. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. |
 | `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
 | `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy does not count). Otherwise the key does nothing and the panel says why. |
 | `Esc` | Drop a card that waits for a target, or an upgrade, a mech model or a pilot that waits for a mech. Without a selection, close the market view. |
-| `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the Brassback is dead: then the turn does not end by itself. |
+| `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the apex is dead: then the turn does not end by itself. |
 | `E` | End the turn. |
 | `R`, then `R` | Restart the full campaign with the same seed. All progress is lost, so the first `R` only asks. Any other input cancels the restart and does nothing else. On the result screen, `R` opens the ship screen, as any other key does. |
 
 Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy the
-Brassback, then extract the squad at the landing zone. Blightling kills are optional: they give
-mutation, and mutation levels cut through the carapace of the Brassback.
+apex monster of the planet, then extract the squad at the landing zone. Blightling kills are optional: they
+give mutation, and mutation levels cut through the carapace of the apex.
 
 ## Screenshot mode
 

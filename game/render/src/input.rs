@@ -25,6 +25,8 @@ pub enum Key {
     Launch,
     /// `M`: open or close the market view (on the ship).
     Market,
+    /// `P`: select the next open planet (on the ship).
+    Planet,
     /// `R`: restart the campaign with the same seed (`Session` asks for a second `R`).
     Restart,
     /// `Esc`: drop a card that waits for a target, or a choice that waits for a mech. Without one it closes
@@ -127,6 +129,7 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
         },
         Key::Launch => KeyCommand::Nothing("L (launch) works only on the ship. The squad is on an expedition.".to_string()),
         Key::Market => KeyCommand::Nothing("M (market) works only on the ship. The squad is on an expedition.".to_string()),
+        Key::Planet => KeyCommand::Nothing("P (planet) works only on the ship. The squad is on an expedition.".to_string()),
         Key::Other => KeyCommand::Nothing("This key has no function.".to_string()),
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,

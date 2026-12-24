@@ -4,6 +4,7 @@ use crate::hex::Hex;
 use crate::rng::Rng;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +64,36 @@ impl Terrain {
     }
 }
 
+/// How much of a map is rock, scrub and ridge, in percent. The rest is plain. Each planet has its own mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TerrainMix {
+    pub rock: u32,
+    pub scrub: u32,
+    pub ridge: u32,
+}
+
+impl TerrainMix {
+    /// The terrain of a roll from 0 to 99: first rock, then scrub, then ridge, otherwise plain.
+    fn terrain(self, roll: u32) -> Terrain {
+        if roll < self.rock {
+            Terrain::Rock
+        } else if roll < self.rock + self.scrub {
+            Terrain::Scrub
+        } else if roll < self.rock + self.scrub + self.ridge {
+            Terrain::Ridge
+        } else {
+            Terrain::Plain
+        }
+    }
+}
+
+/// `rock 12%, scrub 18%, ridge 8%`.
+impl fmt::Display for TerrainMix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "rock {}%, scrub {}%, ridge {}%", self.rock, self.scrub, self.ridge)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HexMap {
     pub radius: i32,
@@ -71,24 +102,14 @@ pub struct HexMap {
 
 impl HexMap {
     /// A random map. All hexes with distance <= radius from (0, 0). Exactly one `rng.below(100)`
-    /// roll per hex: `< 12` rock, `< 30` scrub, `< 38` ridge, otherwise plain.
-    pub fn generate(radius: i32, rng: &mut Rng) -> Self {
+    /// roll per hex; `mix` sets the limits (`TerrainMix::terrain`).
+    pub fn generate(radius: i32, mix: TerrainMix, rng: &mut Rng) -> Self {
         let mut tiles = BTreeMap::new();
         for q in -radius..=radius {
             let r_min = (-radius).max(-q - radius);
             let r_max = radius.min(-q + radius);
             for r in r_min..=r_max {
-                let roll = rng.below(100);
-                let terrain = if roll < 12 {
-                    Terrain::Rock
-                } else if roll < 30 {
-                    Terrain::Scrub
-                } else if roll < 38 {
-                    Terrain::Ridge
-                } else {
-                    Terrain::Plain
-                };
-                tiles.insert(Hex::new(q, r), terrain);
+                tiles.insert(Hex::new(q, r), mix.terrain(rng.below(100)));
             }
         }
         Self { radius, tiles }
@@ -158,11 +179,27 @@ impl HexMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mission::Planet;
+
+    const MIX: TerrainMix = TerrainMix { rock: 12, scrub: 18, ridge: 8 };
+
+    /// The limits of each planet, checked at the borders of the rolls.
+    #[test]
+    fn a_roll_gives_the_terrain_of_the_planet() {
+        assert_eq!(Planet::Rustmoor.terrain(), MIX);
+        let count = |mix: TerrainMix, t: Terrain| (0..100).filter(|roll| mix.terrain(*roll) == t).count() as u32;
+        for mix in Planet::ALL.map(Planet::terrain) {
+            let counts = [Terrain::Rock, Terrain::Scrub, Terrain::Ridge].map(|t| count(mix, t));
+            assert_eq!(counts, [mix.rock, mix.scrub, mix.ridge]);
+        }
+        let rolls = [0, 11, 12, 29, 30, 37, 38, 99].map(|roll| MIX.terrain(roll).glyph());
+        assert_eq!(rolls, ['#', '#', '"', '"', '^', '^', '.', '.']);
+    }
 
     #[test]
     fn bfs_goes_around_rock_and_stays_on_map() {
         let mut rng = Rng::new(1);
-        let mut map = HexMap::generate(2, &mut rng);
+        let mut map = HexMap::generate(2, MIX, &mut rng);
         for (h, _) in map.clone().iter() {
             map.set(h, Terrain::Plain);
         }
@@ -179,7 +216,7 @@ mod tests {
 
     #[test]
     fn keep_reachable_turns_islands_to_rock() {
-        let mut map = HexMap::generate(3, &mut Rng::new(1));
+        let mut map = HexMap::generate(3, MIX, &mut Rng::new(1));
         for (h, _) in map.clone().iter() {
             map.set(h, Terrain::Plain);
         }
@@ -237,14 +274,14 @@ mod tests {
         // Some of the seeds 1-5 generate ridges.
         let ridges: usize = (1..=5)
             .map(|seed| {
-                let map = HexMap::generate(6, &mut Rng::new(seed));
+                let map = HexMap::generate(6, MIX, &mut Rng::new(seed));
                 map.iter().filter(|(_, t)| *t == Terrain::Ridge).count()
             })
             .sum();
         assert!(ridges > 0);
 
         // The map knows its high hexes; hexes off the map are not high.
-        let mut map = HexMap::generate(2, &mut Rng::new(1));
+        let mut map = HexMap::generate(2, MIX, &mut Rng::new(1));
         map.set(Hex::new(1, 0), Terrain::Ridge);
         map.set(Hex::new(0, 1), Terrain::Plain);
         assert!(map.is_high(Hex::new(1, 0)));

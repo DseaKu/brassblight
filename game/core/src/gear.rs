@@ -15,8 +15,6 @@ pub const MINE_MINERALS: u32 = 1;
 pub const SALVAGE_MINERALS: u32 = 2;
 /// Bio material from one destroyed Blightling.
 pub const BLIGHTLING_BIO: u32 = 1;
-/// Apex parts from the destroyed Brassback.
-pub const APEX_PARTS: u32 = 2;
 
 /// `Upgrade::Plating`: more max HP.
 pub const PLATING_HP: u32 = 3;
@@ -120,7 +118,7 @@ impl Upgrade {
             Upgrade::Lens => format!("{LENS_HIT:+} to hit on attack, jab and harpoon"),
             Upgrade::Piston => format!("{PISTON_DAMAGE:+} damage on the basic attack"),
             Upgrade::Piercer => {
-                format!("attacks and jabs of this mech ignore {PIERCER_POINTS} carapace point of the Brassback")
+                format!("attacks and jabs of this mech ignore {PIERCER_POINTS} carapace point of the apex")
             }
         }
     }

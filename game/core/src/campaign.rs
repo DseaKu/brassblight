@@ -1,7 +1,7 @@
 //! The campaign: the ship between the expeditions (design 3.1). It has two phases. On the ship the
 //! player pays analysis, research, mech upgrades (`gear`) and the mechs and pilots of the black market
-//! (`market`) with materials. `launch` starts an expedition (`Game`). The end of the expedition brings
-//! the campaign back to the ship.
+//! (`market`) with materials, and selects the planet (`mission`). `launch` starts an expedition (`Game`) on
+//! this planet. The end of the expedition brings the campaign back to the ship.
 //!
 //! Expedition 1 uses the campaign seed. Each later seed comes from the campaign seed and the expedition
 //! number, so the same seed and the same actions give the same campaign.
@@ -9,6 +9,7 @@
 use crate::game::{Action, BatchWatch, Event, Game, Outcome};
 use crate::gear::{self, Materials, SLOTS, SquadMember, Upgrade, upgrade_keys};
 use crate::market::{Model, Pilot, deck_text, trait_key};
+use crate::mission::{Level, Planet};
 use crate::rng::Rng;
 use serde::Serialize;
 use serde_json::json;
@@ -103,6 +104,8 @@ pub enum ShipAction {
     Buy(Model, u32),
     /// Put this pilot in this place (id 1 to 3).
     Hire(Pilot, u32),
+    /// Set the planet of the next launch.
+    Select(Planet),
     Launch,
 }
 
@@ -110,15 +113,18 @@ impl ShipAction {
     const HELP: &'static str = "Ship actions: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer>', \
                                 'fit <plating|lens|piston|piercer> <unit id>', \
                                 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>', \
-                                'hire <agna|corvin|sabeth> <unit id>', 'launch'";
+                                'hire <agna|corvin|sabeth> <unit id>', 'select <rustmoor|fumefen|ironreach>', 'launch'";
 
     /// True when the first word of `s` is the verb of a ship action.
     pub fn is_ship_verb(s: &str) -> bool {
-        matches!(s.split_whitespace().next(), Some("analyse" | "analyze" | "research" | "fit" | "buy" | "hire" | "launch"))
+        matches!(
+            s.split_whitespace().next(),
+            Some("analyse" | "analyze" | "research" | "fit" | "buy" | "hire" | "select" | "launch")
+        )
     }
 
     /// Text form: `analyse <key>`, `research <key>`, `fit <key> <unit id>`, `buy <model key> <unit id>`,
-    /// `hire <pilot key> <unit id>` or `launch`.
+    /// `hire <pilot key> <unit id>`, `select <planet key>` or `launch`.
     pub fn parse(s: &str) -> Result<ShipAction, String> {
         let help = Self::HELP;
         let upgrade = |key: &str| {
@@ -147,6 +153,9 @@ impl ShipAction {
                     .ok_or_else(|| format!("unknown pilot '{key}'. Valid keys: {}. {help}.", Pilot::all_keys()))?;
                 Ok(ShipAction::Hire(pilot, unit_id(id)?))
             }
+            ["select", key] => Planet::from_key(key)
+                .map(ShipAction::Select)
+                .ok_or_else(|| format!("unknown planet '{key}'. Valid keys: {}. {help}.", Planet::all_keys())),
             _ if Self::is_ship_verb(s) => Err(format!("'{s}' has missing or extra words. {help}.")),
             _ if Action::parse(s).is_ok() => Err(format!(
                 "'{s}' is an expedition action, and the squad is on the ship. Use 'launch' to start the expedition. {help}."
@@ -162,7 +171,7 @@ impl ShipAction {
             ShipAction::Fit(..) => FIT_COST,
             ShipAction::Buy(m, _) => m.cost(),
             ShipAction::Hire(p, _) => p.cost(),
-            ShipAction::Launch => Materials::default(),
+            ShipAction::Select(_) | ShipAction::Launch => Materials::default(),
         }
     }
 }
@@ -175,6 +184,7 @@ impl fmt::Display for ShipAction {
             ShipAction::Fit(u, id) => write!(f, "fit {u} {id}"),
             ShipAction::Buy(m, id) => write!(f, "buy {m} {id}"),
             ShipAction::Hire(p, id) => write!(f, "hire {p} {id}"),
+            ShipAction::Select(p) => write!(f, "select {p}"),
             ShipAction::Launch => write!(f, "launch"),
         }
     }
@@ -196,11 +206,14 @@ pub struct ShipActionInfo {
 pub struct ExpeditionReport {
     /// The number of the expedition, from 1 on.
     pub expedition: u32,
+    pub planet: Planet,
     pub outcome: Outcome,
     /// The round in which it ended.
     pub round: u32,
     /// The materials that the squad collected. A defeat loses them.
     pub materials: Materials,
+    /// The pay of the planet for a VICTORY; nothing after a RETREAT or a DEFEAT. Not in `materials`.
+    pub pay: Materials,
     /// Names of the pilots that came back.
     pub extracted: Vec<String>,
     /// Names of the dead and the turned pilots.
@@ -234,6 +247,8 @@ pub struct Campaign {
     roster: [SquadMember; 3],
     /// The market pilots that the player hired in this campaign, also the dead ones.
     hired: Vec<Pilot>,
+    /// The planet of the next launch. It is always open. It stays after an expedition.
+    planet: Planet,
     /// The running expedition. `None` on the ship. It is never a finished game.
     expedition: Option<Game>,
     /// Expeditions started so far.
@@ -257,6 +272,7 @@ impl Campaign {
             researched: Vec::new(),
             roster: Game::basic_squad(),
             hired: Vec::new(),
+            planet: Planet::default(),
             expedition: None,
             launched: 0,
             reports: Vec::new(),
@@ -264,7 +280,11 @@ impl Campaign {
             events: Vec::new(),
             copied: 0,
         };
-        campaign.log(format!("The squad is on the ship. Stock: {START_STOCK}. 'launch' starts expedition 1."));
+        campaign.log(format!(
+            "The squad is on the ship. Stock: {START_STOCK}. 'launch' starts expedition 1 on {}; 'select <planet key>' \
+             changes the planet.",
+            campaign.planet.name()
+        ));
         campaign
     }
 
@@ -288,6 +308,30 @@ impl Campaign {
     /// True when the player hired this pilot in this campaign.
     pub fn is_hired(&self, pilot: Pilot) -> bool {
         self.hired.contains(&pilot)
+    }
+
+    /// The planet of the next launch (in an expedition: also the planet of this expedition).
+    pub fn planet(&self) -> Planet {
+        self.planet
+    }
+
+    /// The number of VICTORIES on `planet`.
+    pub fn victories(&self, planet: Planet) -> usize {
+        self.reports.iter().filter(|r| r.planet == planet && r.outcome == Outcome::Victory).count()
+    }
+
+    /// Why `planet` is locked. `None` for an open planet: an easy one, or a hard one after a VICTORY on an
+    /// easy one.
+    pub fn planet_lock(&self, planet: Planet) -> Option<String> {
+        let won = Planet::ALL.into_iter().any(|p| p.level() == Level::Easy && self.victories(p) > 0);
+        (planet.level() == Level::Hard && !won)
+            .then(|| format!("{} is locked: it opens after 1 VICTORY on {}", planet.name(), Planet::easy_names()))
+    }
+
+    /// The open planet after the selected one, in the order of `Planet::ALL`; after the last one the first.
+    pub fn next_open_planet(&self) -> Planet {
+        let after = Planet::ALL.into_iter().skip_while(|p| *p != self.planet).skip(1);
+        after.chain(Planet::ALL).find(|p| self.planet_lock(*p).is_none()).unwrap_or(self.planet)
     }
 
     /// The results of the finished expeditions, in order.
@@ -412,6 +456,17 @@ impl Campaign {
                     member.model
                 )
             }
+            ShipAction::Select(planet) => {
+                self.planet = planet;
+                format!(
+                    "The next expedition goes to {} ({}). Apex: {} ({}). A VICTORY gives {}.",
+                    planet.name(),
+                    planet.level().name(),
+                    planet.apex().name,
+                    planet.apex().describe(),
+                    planet.rewards_text()
+                )
+            }
             ShipAction::Launch => return Ok(self.launch()),
         };
         let msg = format!("{msg} Stock: {}.", self.stock);
@@ -422,9 +477,15 @@ impl Campaign {
     fn launch(&mut self) -> String {
         self.launched += 1;
         let names: Vec<&str> = self.roster.iter().map(|m| m.name.as_str()).collect();
-        let msg = format!("Expedition {} starts: {} leave the ship.", self.launched, names.join(", "));
+        let msg = format!(
+            "Expedition {} starts: {} leave the ship. Planet: {}. Apex: {}.",
+            self.launched,
+            names.join(", "),
+            self.planet.name(),
+            self.planet.apex().name
+        );
         self.log(msg.clone());
-        self.expedition = Some(Game::with_squad(self.expedition_seed(self.launched), &self.roster));
+        self.expedition = Some(Game::on_planet(self.expedition_seed(self.launched), self.planet, &self.roster));
         self.copied = 0;
         self.copy_events();
         self.finish_expedition();
@@ -432,18 +493,30 @@ impl Campaign {
     }
 
     /// Brings the campaign back to the ship when the expedition is over: the materials go to the stock
-    /// (not after a defeat), and a recruit fills each place without an extracted pilot.
+    /// (not after a defeat), a victory adds the pay of the planet, and a recruit fills each place without an
+    /// extracted pilot.
     fn finish_expedition(&mut self) {
         let Some(outcome) = self.expedition.as_ref().and_then(Game::outcome) else {
             return;
         };
         let game = self.expedition.take().expect("a finished expedition");
-        let materials = game.materials();
+        let (planet, materials) = (game.planet(), game.materials());
+        let pay = if outcome == Outcome::Victory { planet.pay() } else { Materials::default() };
         if outcome == Outcome::Defeat {
             self.log(format!("The materials of the expedition are lost: {materials}. Ship stock: {}.", self.stock));
         } else {
             self.stock.add(materials);
             self.log(format!("The squad is back on the ship with {materials}. Ship stock: {}.", self.stock));
+        }
+        let was_locked = Planet::ALL.map(|p| self.planet_lock(p).is_some());
+        if outcome == Outcome::Victory {
+            self.stock.add(pay);
+            self.log(format!(
+                "The alliance pays {} for the VICTORY on {}. Ship stock: {}.",
+                pay.cost_text(),
+                planet.name(),
+                self.stock
+            ));
         }
         let home = game.extracted_ids();
         let (mut extracted, mut lost, mut recruits) = (Vec::new(), Vec::new(), Vec::new());
@@ -466,14 +539,22 @@ impl Campaign {
         }
         self.reports.push(ExpeditionReport {
             expedition: self.launched,
+            planet,
             outcome,
             round: game.round(),
             materials,
+            pay,
             extracted,
             lost,
             recruits,
             reason: game.outcome_reason(),
         });
+        // The report counts for the locks.
+        for (p, was_locked) in Planet::ALL.into_iter().zip(was_locked) {
+            if was_locked && self.planet_lock(p).is_none() {
+                self.log(format!("{} is open now: 'select {p}'.", p.name()));
+            }
+        }
     }
 
     fn next_recruit(&mut self) -> String {
@@ -545,6 +626,12 @@ impl Campaign {
                 if member.upgrades.len() >= SLOTS {
                     why.push(format!("{who} has no free slot ({SLOTS}/{SLOTS} used: {})", upgrade_keys(&member.upgrades)));
                 }
+            }
+            ShipAction::Select(planet) => {
+                if planet == self.planet {
+                    why.push(format!("{} is selected already", planet.name()));
+                }
+                why.extend(self.planet_lock(planet));
             }
             ShipAction::Launch => {}
         }
@@ -633,7 +720,22 @@ impl Campaign {
             let text = format!("{name} ({skill}: {}) replaces the pilot of one unit. The mech stays.", skill.effect());
             out.push(self.market_action(|id| ShipAction::Hire(p, id), &format!("hire {p}"), &text));
         }
-        let text = format!("Start expedition {} with the squad in the roster.", self.launched + 1);
+        for p in Planet::ALL {
+            let text = format!(
+                "The next expedition goes to {} ({}). Apex: {} ({}).",
+                p.name(),
+                p.level().name(),
+                p.apex().name,
+                p.apex().describe()
+            );
+            out.push(info(ShipAction::Select(p), text));
+        }
+        let text = format!(
+            "Start expedition {} on {} (apex: {}) with the squad in the roster.",
+            self.launched + 1,
+            self.planet.name(),
+            self.planet.apex().name
+        );
         out.push(info(ShipAction::Launch, text));
         out
     }
@@ -672,24 +774,55 @@ impl Campaign {
         out
     }
 
-    /// The ship as text: phase, last expedition, stock, analysis, research, roster and market. With
+    /// `PLANETS ...`: level, lock state, terrain, apex, rewards and victories of each planet.
+    fn planets_text(&self) -> String {
+        let mut out = format!(
+            "PLANETS ('select <key>' sets the planet of the next launch, cost: nothing; selected: {})\n",
+            self.planet
+        );
+        for p in Planet::ALL {
+            let state = match self.planet_lock(p) {
+                _ if p == self.planet => "SELECTED".to_string(),
+                None => "open".to_string(),
+                Some(why) => format!("LOCKED ({why})"),
+            };
+            out += &format!(
+                "  {:<10} {:<10} {} | {state} | terrain: {} | apex {}: {} | VICTORY gives {} | victories: {}\n",
+                p.key(),
+                p.name(),
+                p.level().name(),
+                p.terrain(),
+                p.apex().name,
+                p.apex().describe(),
+                p.rewards_text(),
+                self.victories(p)
+            );
+        }
+        out
+    }
+
+    /// The ship as text: phase, last expedition, stock, analysis, research, roster, planets and market. With
     /// `rules`, also the rules of the ship.
     pub fn ship_text(&self, rules: bool) -> String {
         let next = self.launched + 1;
         let mut out = format!(
-            "SHIP | expeditions finished: {} | the squad is on the ship; 'launch' starts expedition {next}\n",
-            self.reports.len()
+            "SHIP | expeditions finished: {} | the squad is on the ship; 'launch' starts expedition {next} on {}\n",
+            self.reports.len(),
+            self.planet.name()
         );
         out += &match self.reports.last() {
             None => "LAST EXPEDITION: none\n".to_string(),
             Some(r) => {
                 let names = |list: &[String]| if list.is_empty() { "none".to_string() } else { list.join(", ") };
                 format!(
-                    "LAST EXPEDITION: number {}, {} in round {}: {} Back on the ship: {}. Lost: {}. New recruits: {}.\n",
+                    "LAST EXPEDITION: number {}, {} in round {}: {} Planet: {}. Pay: {}. Back on the ship: {}. Lost: {}. \
+                     New recruits: {}.\n",
                     r.expedition,
                     r.outcome.to_string().to_uppercase(),
                     r.round,
                     r.reason,
+                    r.planet.name(),
+                    r.pay.cost_text(),
                     names(&r.extracted),
                     names(&r.lost),
                     names(&r.recruits)
@@ -723,13 +856,19 @@ impl Campaign {
                 deck_text(&Game::squad_deck(m))
             );
         }
+        out += &self.planets_text();
         out += &self.market_text();
         if rules {
+            let parts: Vec<String> =
+                Planet::ALL.iter().map(|p| format!("{} {:+}", p.apex().name, p.apex().parts)).collect();
             let effects: Vec<String> = Upgrade::ALL.iter().map(|u| format!("{u} = {}", u.effect())).collect();
             out += &format!(
-                "SHIP RULES: 'launch' starts an expedition with the squad in the roster. Its end (VICTORY, RETREAT or DEFEAT) \
+                "SHIP RULES: 'launch' starts an expedition with the squad in the roster on the selected planet. Its end \
+                 (VICTORY, RETREAT or DEFEAT) \
                  brings the campaign back to the ship. VICTORY and RETREAT add the materials of the expedition to the stock; \
-                 DEFEAT loses them, but the stock stays. Each analysis and each research works once per campaign. An \
+                 DEFEAT loses them, but the stock stays. A VICTORY also adds the pay of the planet; RETREAT and DEFEAT give \
+                 no pay. 'select <planet key>' costs nothing, and the selection stays after an expedition. Each planet has \
+                 its own terrain and its own apex monster (see PLANETS). A hard planet opens after 1 VICTORY on {}. Each analysis and each research works once per campaign. An \
                  analysis unlocks research, and a research unlocks 'fit' of its upgrade. 'fit <key> <unit id>' costs {} and \
                  puts the upgrade on one mech. Each mech has {SLOTS} slots, and each upgrade fits one time on a mech. \
                  'buy <key> <unit id>' changes the mech of one unit: the mech model sets max HP, damage, range, speed and \
@@ -741,13 +880,15 @@ impl Campaign {
                  bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards and HP loss do not go to the \
                  next expedition.\n\
                  MATERIAL SOURCES: minerals = mine a rock ({:+}) or salvage a wreck ({:+}); bio material = destroy a \
-                 Blightling ({:+}); apex parts = only from the destroyed Brassback ({:+}).\n\
+                 Blightling ({:+}); apex parts = from each destroyed apex ({}); the pay of a VICTORY gives minerals, and \
+                 on some planets bio material.\n\
                  UPGRADES: {}.\n",
+                Planet::easy_names(),
                 FIT_COST.cost_text(),
                 gear::MINE_MINERALS,
                 gear::SALVAGE_MINERALS,
                 gear::BLIGHTLING_BIO,
-                gear::APEX_PARTS,
+                parts.join(", "),
                 effects.join("; ")
             );
         }
@@ -790,6 +931,12 @@ impl Campaign {
                 })
             })
             .collect();
+        let planets = Planet::ALL.map(|p| {
+            json!({
+                "key": p, "name": p.name(), "level": p.level(), "terrain": p.terrain(), "apex": p.apex(), "pay": p.pay(),
+                "selected": p == self.planet, "locked": self.planet_lock(p), "victories": self.victories(p)
+            })
+        });
         let mechs = Model::ALL.map(|m| {
             let s = m.stats();
             json!({
@@ -812,6 +959,8 @@ impl Campaign {
             "analysis": analysis,
             "research": research,
             "roster": roster,
+            "planet": self.planet,
+            "planets": planets,
             "market": { "mechs": mechs, "pilots": pilots },
             "actions": self.ship_actions(),
             "last_expedition": self.reports.last(),

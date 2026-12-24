@@ -2,9 +2,7 @@
 //! extraction with 0 AP. Also the `rush` and `grow` measurement, which uses the wrecks of slice 9.
 
 use super::*;
-use crate::apex::{
-    APEX_DAMAGE, APEX_HP, ROAM_MIN_DISTANCE, SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, WAYPOINT_MAX_DISTANCE,
-};
+use crate::apex::{ROAM_MIN_DISTANCE, SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, WAYPOINT_MAX_DISTANCE};
 
 /// `open_game` with the roaming apex on `at`.
 fn open_game_with_apex(at: Hex) -> Game {
@@ -187,22 +185,19 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
             (m.level, m.offer) = (1, vec![Bonus::Claw]);
             g.test_act("mutate claw");
         }
-        let note = match Game::SQUAD_DAMAGE + u32::from(claw) - damage {
-            0 => String::new(),
-            n => format!(" (carapace -{n})"),
-        };
+        let note = format!(" (carapace -{})", Game::SQUAD_DAMAGE + u32::from(claw) - damage);
         let info = info_for(&g, "attack 10");
         assert!(info.description.contains(&format!(", {damage} damage{note}, ")), "{}", info.description);
         // A jab always does at least 1 damage, and the carapace never raises it.
         let info = info_for(&g, "play jab 10");
-        assert!(info.description.contains(", 1 damage, "), "{}", info.description);
+        assert!(info.description.contains(", 1 damage (carapace -0), "), "{}", info.description);
         g.test_force_rolls(&[0, 0]);
         let msg = g.test_act("attack 10");
         let hp = APEX_HP - damage;
         assert!(msg.contains(&format!("HIT for {damage} damage{note}. Brassback HP {hp}/{APEX_HP}.")), "{msg}");
         assert_eq!(apex_hp(&g), hp);
         let msg = g.test_act("play jab 10");
-        assert!(msg.contains(&format!("HIT for 1 damage. Brassback HP {}/{APEX_HP}.", hp - 1)), "{msg}");
+        assert!(msg.contains(&format!("HIT for 1 damage (carapace -0). Brassback HP {}/{APEX_HP}.", hp - 1)), "{msg}");
     }
 }
 
@@ -474,13 +469,42 @@ struct Measured {
     text: String,
 }
 
-/// Plays the script with these apex values on the given seeds.
-fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u32, apex_damage: u32) -> Measured {
+/// The squad of a measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crew {
+    /// `Game::basic_squad`.
+    Start,
+    /// The start squad with `plating` on all units and `lens` on Ada.
+    Upgraded,
+}
+
+impl Crew {
+    fn squad(self) -> [SquadMember; 3] {
+        let mut squad = Game::basic_squad();
+        if self == Crew::Upgraded {
+            for member in &mut squad {
+                member.upgrades.push(Upgrade::Plating);
+            }
+            squad[0].upgrades.push(Upgrade::Lens);
+        }
+        squad
+    }
+}
+
+/// Plays the script with this squad on `planet` with these apex values on the given seeds.
+fn measure_apex(
+    seeds: std::ops::RangeInclusive<u64>,
+    script: Script,
+    planet: Planet,
+    crew: Crew,
+    apex_hp: u32,
+    apex_damage: u32,
+) -> Measured {
     let (mut victories, mut retreats, mut defeats, mut deaths, mut turned, mut repairs) = (0, 0, 0, 0, 0, 0);
     let mut rounds: Vec<i32> = Vec::new();
     let label = format!("{}-{}", seeds.start(), seeds.end());
     for seed in seeds {
-        let mut g = Game::new(seed);
+        let mut g = Game::on_planet(seed, planet, &crew.squad());
         let e = g.test_entity(APEX_ID);
         let mut stats = g.world.get_mut::<Stats>(e).unwrap();
         (stats.max_hp, stats.damage) = (apex_hp, apex_damage);
@@ -505,9 +529,9 @@ fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u
         rounds.push(g.round() as i32);
     }
     let text = format!(
-        "slice 11, {}, blight after round {MUTATION_PER_ROUND_AFTER}, repair {REPAIR_HP} HP, apex HP {apex_hp}, damage \
-         {apex_damage}, seeds {label}: {victories} victories, {retreats} retreats, {defeats} defeats, {deaths} squad \
-         deaths, {turned} turned pilots, {repairs} repairs, median end round {}",
+        "{planet}, {crew:?} squad, {}, blight after round {MUTATION_PER_ROUND_AFTER}, repair {REPAIR_HP} HP, apex HP \
+         {apex_hp}, damage {apex_damage}, seeds {label}: {victories} victories, {retreats} retreats, {defeats} defeats, \
+         {deaths} squad deaths, {turned} turned pilots, {repairs} repairs, median end round {}",
         script.name(),
         spread(rounds).1
     );
@@ -524,7 +548,7 @@ fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u
 /// target: `grow` wins 18 of 80 games there (20 of 80 in slice 10), `rush` wins 3 (`slice11_other_seeds`).
 #[test]
 fn slice11_measurements_rush_and_grow() {
-    let [rush, grow] = SCRIPTS.map(|script| measure_apex(1..=20, script, APEX_HP, APEX_DAMAGE));
+    let [rush, grow] = SCRIPTS.map(|script| measure_apex(1..=20, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE));
     println!("{}\n{}", rush.text, grow.text);
     assert!((10..=16).contains(&grow.victories), "{}", grow.text);
     assert!(rush.victories <= 6 && rush.victories < grow.victories, "{}; {}", rush.text, grow.text);
@@ -540,7 +564,7 @@ fn slice11_tuning_table() {
             for script in SCRIPTS {
                 s.spawn(move || {
                     for hp in (24..=36).step_by(2) {
-                        println!("{}", measure_apex(1..=20, script, hp, damage).text);
+                        println!("{}", measure_apex(1..=20, script, Planet::Rustmoor, Crew::Start, hp, damage).text);
                     }
                 });
             }
@@ -554,7 +578,70 @@ fn slice11_tuning_table() {
 fn slice11_other_seeds() {
     std::thread::scope(|s| {
         for script in SCRIPTS {
-            s.spawn(move || println!("{}", measure_apex(21..=100, script, APEX_HP, APEX_DAMAGE).text));
+            s.spawn(move || {
+                let result = measure_apex(21..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
+                println!("{}", result.text);
+            });
+        }
+    });
+}
+
+/// The missions of slice 15 with the `grow` script: `(planet, squad)`.
+const MISSIONS: [(Planet, Crew); 5] = [
+    (Planet::Rustmoor, Crew::Start),
+    (Planet::Fumefen, Crew::Start),
+    (Planet::Fumefen, Crew::Upgraded),
+    (Planet::Ironreach, Crew::Start),
+    (Planet::Ironreach, Crew::Upgraded),
+];
+
+/// `grow` on this mission with the real values of the apex.
+fn measure_mission(seeds: std::ops::RangeInclusive<u64>, (planet, crew): (Planet, Crew)) -> Measured {
+    measure_apex(seeds, Script::Grow, planet, crew, planet.apex().hp, planet.apex().damage)
+}
+
+/// The easy planets are possible for the start squad, and the hard planet needs upgrades (run with
+/// `--nocapture` to see the numbers).
+#[test]
+fn slice15_measurements() {
+    let [rustmoor, fumefen, _, iron_start, iron_upgraded] = MISSIONS.map(|mission| {
+        let result = measure_mission(1..=20, mission);
+        println!("{}", result.text);
+        result
+    });
+    assert!((8..=16).contains(&fumefen.victories), "{}", fumefen.text);
+    assert!(iron_start.victories < rustmoor.victories, "{}; {}", iron_start.text, rustmoor.text);
+    assert!(iron_upgraded.victories >= 4, "{}", iron_upgraded.text);
+    assert!(iron_upgraded.victories > iron_start.victories, "{}; {}", iron_upgraded.text, iron_start.text);
+}
+
+/// The allowed values of the two new apex monsters on seeds 1-20.
+#[test]
+#[ignore = "a table for the balance work, no check"]
+fn slice15_tuning_table() {
+    std::thread::scope(|s| {
+        for (planet, damages, hps) in [(Planet::Fumefen, 4..=6, 28..=48), (Planet::Ironreach, 6..=7, 28..=40)] {
+            for damage in damages {
+                let hps = hps.clone();
+                s.spawn(move || {
+                    for hp in hps.step_by(2) {
+                        let [start, upgraded] = [Crew::Start, Crew::Upgraded]
+                            .map(|crew| measure_apex(1..=20, Script::Grow, planet, crew, hp, damage).victories);
+                        println!("{planet}, HP {hp}, damage {damage}: start squad {start}, upgraded squad {upgraded}");
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// The missions on seeds that did not help to select the values.
+#[test]
+#[ignore = "numbers for the report, no check"]
+fn slice15_other_seeds() {
+    std::thread::scope(|s| {
+        for mission in MISSIONS {
+            s.spawn(move || println!("{}", measure_mission(21..=100, mission).text));
         }
     });
 }

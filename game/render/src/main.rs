@@ -230,6 +230,7 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::KeyW => Key::Mutate(2),
         KeyCode::KeyT => Key::Mutate(3),
         KeyCode::KeyM => Key::Market,
+        KeyCode::KeyP => Key::Planet,
         KeyCode::KeyE => Key::EndTurn,
         KeyCode::KeyX => Key::Extract,
         KeyCode::KeyS => Key::Salvage,
@@ -553,7 +554,8 @@ mod tests {
     }
 
     #[test]
-    fn m_is_the_market_key() {
+    fn m_is_the_market_key_and_p_is_the_planet_key() {
         assert_eq!(key_of(KeyCode::KeyM), Some(Key::Market));
+        assert_eq!(key_of(KeyCode::KeyP), Some(Key::Planet));
     }
 }

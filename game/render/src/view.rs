@@ -60,7 +60,7 @@ impl UnitView {
     }
 
     /// The map label, as in the text mode: the id for squad units, the letter for enemies
-    /// (`Blightling a` -> `a`), `A` for the Brassback and `X`, `Y`, `Z` for turned pilots.
+    /// (`Blightling a` -> `a`), `A` for the apex and `X`, `Y`, `Z` for turned pilots.
     pub fn glyph(&self) -> String {
         if self.is_squad() {
             self.id.to_string()
@@ -83,7 +83,7 @@ impl UnitView {
         format!("{} [{}]", self.name, self.id)
     }
 
-    /// The sprite id of this unit. The Brassback has no sprite yet: it uses the Blightling sprite. A
+    /// The sprite id of this unit. No apex has a sprite yet: each one uses the Blightling sprite. A
     /// turned pilot (`Turned Ada`) keeps the sprite of the pilot; the renderer adds an enemy mark.
     /// The id decides, because a recruit has a new name but the mech of the same place.
     pub fn sprite_id(&self) -> &'static str {
@@ -147,7 +147,7 @@ pub struct ThreatView {
     /// A dormant enemy does nothing on its next turn.
     #[serde(default)]
     pub dormant: bool,
-    /// The roaming Brassback does not attack on its next turn.
+    /// The roaming apex does not attack on its next turn.
     #[serde(default)]
     pub roaming: bool,
     pub move_to: Option<Hex>,
@@ -199,9 +199,13 @@ pub struct BlightView {
     pub rounds_left: u32,
 }
 
-/// The Brassback: what it does, and its sign while it is alive and out of sight (no position).
+/// The apex monster of the planet: its name, what it does, and its sign while it is alive and out of
+/// sight (no position).
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ApexView {
+    /// `Brassback`, `Sporemaw` or `Gearhorn`.
+    #[serde(default)]
+    pub name: String,
     /// `roaming`, `hunting` or `dead`.
     pub state: String,
     #[serde(default)]
@@ -423,12 +427,16 @@ mod tests {
     }
 
     #[test]
-    fn the_brassback_has_the_glyph_of_the_text_mode() {
+    fn each_apex_has_the_glyph_of_the_text_mode_and_the_blightling_sprite() {
         // The squad unit Ada as a template for the enemy entry.
         let mut unit = Game::new(1).snapshot()["units"][0].clone();
-        (unit["id"], unit["name"], unit["faction"]) = (10.into(), "Brassback".into(), "enemy".into());
+        (unit["id"], unit["faction"]) = (10.into(), "enemy".into());
         let mut unit: UnitView = serde_json::from_value(unit).unwrap();
-        assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), "Brassback [10]".into(), "blightling"));
+        for planet in brassblight_core::Planet::ALL {
+            unit.name = planet.apex().name.to_string();
+            let label = format!("{} [10]", unit.name);
+            assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), label, "blightling"));
+        }
         (unit.id, unit.name) = (4, "Blightling a".into());
         assert_eq!(unit.glyph(), "a");
     }

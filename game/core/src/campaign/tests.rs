@@ -173,7 +173,10 @@ fn victory_and_retreat_keep_the_materials() {
         let parts = if victory { 2 } else { 0 };
         let report = &c.reports()[0];
         assert_eq!((report.outcome, report.materials), (outcome, Materials::new(0, 1, parts)));
-        assert_eq!(c.stock(), Materials::new(4, 3, parts));
+        // A victory on Rustmoor also pays 3 minerals.
+        let pay = if victory { 3 } else { 0 };
+        assert_eq!((report.planet, report.pay), (Planet::Rustmoor, Materials::new(pay, 0, 0)));
+        assert_eq!(c.stock(), Materials::new(4 + pay, 3, parts));
     }
 }
 
@@ -456,7 +459,137 @@ fn the_market_lines_name_the_units_that_can_take_them() {
         assert!(text.lines().any(|l| l.starts_with(&format!("  mech {m} ")) && l.contains(&m.describe())), "{m}: {text}");
     }
     assert!(text.contains("minerals = mine a rock (+1) or salvage a wreck (+2)"), "{text}");
-    assert!(text.contains("apex parts = only from the destroyed Brassback (+2)"), "{text}");
+    let parts = "apex parts = from each destroyed apex (Brassback +2, Sporemaw +2, Gearhorn +3)";
+    assert!(text.contains(parts), "{text}");
+}
+
+// ----- Planets -----
+
+/// Launches, destroys the apex and extracts the squad.
+fn win(c: &mut Campaign) {
+    act(c, "launch");
+    game(c).test_damage(crate::apex::APEX_ID, 99);
+    extract_all(c);
+}
+
+#[test]
+fn select_sets_the_planet_of_the_launch_and_the_selection_stays() {
+    let mut c = Campaign::new(3);
+    assert_eq!(c.planet(), Planet::Rustmoor);
+    let err = reject(&mut c, "select rustmoor");
+    assert!(err.contains("Rustmoor is selected already"), "{err}");
+    let err = reject(&mut c, "select mars");
+    assert!(err.contains("unknown planet 'mars'. Valid keys: rustmoor, fumefen, ironreach."), "{err}");
+    assert!(reject(&mut c, "select").contains("missing or extra words"));
+    act(&mut c, "select fumefen");
+    assert_eq!((c.planet(), c.stock()), (Planet::Fumefen, START_STOCK));
+    for _ in 0..2 {
+        let msg = act(&mut c, "launch");
+        assert!(msg.contains("Fume Fen") && msg.contains("Sporemaw"), "{msg}");
+        let seed = c.expedition_seed(c.reports().len() as u32 + 1);
+        let expected = Game::on_planet(seed, Planet::Fumefen, c.roster());
+        assert_eq!(c.expedition().unwrap().snapshot(), expected.snapshot());
+        assert!(reject(&mut c, "select rustmoor").contains("is a ship action"));
+        extract_all(&mut c);
+        assert_eq!(c.planet(), Planet::Fumefen);
+    }
+}
+
+#[test]
+fn iron_reach_opens_after_one_victory_on_an_easy_planet() {
+    for easy in [Planet::Rustmoor, Planet::Fumefen] {
+        let mut c = Campaign::new(1);
+        if easy != c.planet() {
+            act(&mut c, &format!("select {easy}"));
+        }
+        let reason = "Iron Reach is locked: it opens after 1 VICTORY on Rustmoor or Fume Fen";
+        assert!(reject(&mut c, "select ironreach").contains(reason));
+        // A retreat does not open it.
+        act(&mut c, "launch");
+        extract_all(&mut c);
+        assert!(reject(&mut c, "select ironreach").contains(reason));
+        assert_eq!((c.victories(easy), c.planet_lock(Planet::Ironreach).as_deref()), (0, Some(reason)));
+        win(&mut c);
+        assert_eq!((c.victories(easy), c.planet_lock(Planet::Ironreach)), (1, None));
+        assert!(c.events().iter().any(|e| e.text == "Iron Reach is open now: 'select ironreach'."));
+        act(&mut c, "select ironreach");
+        act(&mut c, "launch");
+        assert_eq!(c.expedition().unwrap().apex_name(), "Gearhorn");
+    }
+}
+
+#[test]
+fn the_next_open_planet_skips_a_locked_planet() {
+    let mut c = Campaign::new(1);
+    assert_eq!(c.next_open_planet(), Planet::Fumefen);
+    act(&mut c, "select fumefen");
+    assert_eq!(c.next_open_planet(), Planet::Rustmoor);
+    win(&mut c);
+    assert_eq!(c.next_open_planet(), Planet::Ironreach);
+}
+
+#[test]
+fn only_a_victory_adds_the_pay_of_the_planet() {
+    for planet in Planet::ALL {
+        for outcome in [Outcome::Victory, Outcome::Retreat, Outcome::Defeat] {
+            let mut c = Campaign::new(1);
+            c.planet = planet;
+            act(&mut c, "launch");
+            if outcome != Outcome::Retreat {
+                game(&mut c).test_damage(crate::apex::APEX_ID, 99);
+            }
+            if outcome == Outcome::Defeat {
+                (1..=3).for_each(|id| game(&mut c).test_damage(id, 99));
+                c.finish_expedition();
+            } else {
+                extract_all(&mut c);
+            }
+            let mut stock = START_STOCK;
+            if outcome == Outcome::Victory {
+                stock.add(planet.pay());
+                stock.apex_parts += planet.apex().parts;
+            }
+            let report = &c.reports()[0];
+            assert_eq!((report.outcome, report.planet), (outcome, planet));
+            assert_eq!(c.stock(), stock, "{planet} {outcome:?}");
+            let pay = if outcome == Outcome::Victory { planet.pay() } else { Materials::default() };
+            assert_eq!(report.pay, pay);
+            let text = format!("Planet: {}. Pay: {}.", planet.name(), pay.cost_text());
+            assert!(c.ship_text(false).contains(&text), "{text}: {}", c.ship_text(false));
+            let last = &c.snapshot()["last_expedition"];
+            assert_eq!((&last["planet"], &last["pay"]), (&json!(planet), &json!(pay)));
+        }
+    }
+    assert_eq!(Planet::Ironreach.pay(), Materials::new(8, 3, 0));
+    assert_eq!([Planet::Rustmoor, Planet::Fumefen].map(Planet::pay), [Materials::new(3, 0, 0); 2]);
+}
+
+#[test]
+fn the_ship_text_and_the_json_show_the_planets() {
+    let mut c = Campaign::new(1);
+    let text = c.ship_text(false);
+    let row = |text: &str, key: &str| {
+        text.lines().find(|l| l.starts_with(&format!("  {key} "))).unwrap_or_else(|| panic!("{key}: {text}")).to_string()
+    };
+    assert!(text.contains("\nPLANETS ("), "{text}");
+    for p in Planet::ALL {
+        let line = row(&text, p.key());
+        for part in [p.name(), p.level().name(), &p.terrain().to_string(), &p.apex().describe(), "victories: 0"] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+    }
+    assert!(row(&text, "rustmoor").contains("| SELECTED |") && row(&text, "fumefen").contains("| open |"));
+    assert!(row(&text, "ironreach").contains("LOCKED (") && row(&text, "ironreach").contains("pay 8 minerals, 3 bio material"));
+    let snap = c.snapshot();
+    assert_eq!(snap["planet"], "rustmoor");
+    let planets = snap["planets"].as_array().unwrap();
+    assert_eq!(planets.len(), 3);
+    assert_eq!((&planets[0]["selected"], &planets[1]["selected"]), (&true.into(), &false.into()));
+    assert!(planets[1]["locked"].is_null() && planets[2]["locked"].as_str().unwrap().contains("opens after 1 VICTORY"));
+    assert_eq!(planets[2]["apex"]["name"], "Gearhorn");
+    win(&mut c);
+    assert!(row(&c.ship_text(false), "rustmoor").contains("victories: 1"));
+    assert_eq!(c.snapshot()["planets"][0]["victories"], 1);
 }
 
 #[test]
