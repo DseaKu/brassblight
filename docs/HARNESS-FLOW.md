@@ -15,7 +15,7 @@ flowchart TD
     clean -- yes --> budget{Budget limit reached?<br/>usd per run or day, hours}
     budget -- yes --> stop
     budget -- no --> room{Does a full cycle fit<br/>in the 5-hour session?}
-    room -- no --> pause[Wait for the reset<br/>STATUS.md: WAITING] --> room
+    room -- no --> pause[Commit and push the status,<br/>wait for the reset<br/>STATUS.md: WAITING] --> room
     room -- yes --> cycle[[Run one cycle]]
     cycle -- error, build failed<br/>or usage limit with stop --> stop
     cycle -- ok --> progress{No game changes<br/>in N cycles?}
@@ -30,6 +30,9 @@ The session check measures the usage before each cycle. It adds the largest usag
 3 cycles. If the sum is above `max_session_percent`, the harness waits for the reset. Thus a cycle
 does not start when it cannot finish. A session below 5% always starts. With
 `on_usage_limit = "stop"`, the run stops and does not wait.
+
+Before this wait, the harness commits `STATUS.md` and `runs/ledger.jsonl`, and pushes all local
+commits. It does not commit other changed files. A wait inside a cycle makes no commit.
 
 ## 2. One cycle
 

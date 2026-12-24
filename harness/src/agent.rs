@@ -44,13 +44,15 @@ pub fn is_usage_limit(text: &str) -> bool {
 }
 
 /// Waits until the usage reset. Checks the clock each minute, so a sleep of the computer does not extend the wait.
-fn wait_for_reset(label: &str, why: &str, reset: u64) {
+/// `before_sleep` runs one time, after STATUS.md shows the wait.
+fn wait_for_reset(label: &str, why: &str, reset: u64, before_sleep: &dyn Fn()) {
     let start = ledger::now();
     // Without a reset time in the future, measure again after LIMIT_WAIT.
     let until = if reset > start { reset + 120 } else { start + LIMIT_WAIT.as_secs() };
     eprintln!("  [{label}] {why} - waiting until {}", ledger::fmt_time(until));
     ledger::limit_wait(label, until - start, why);
     ledger::set_phase("WAITING", &format!("{why}; waiting until {}", ledger::fmt_time(until)));
+    before_sleep();
     while ledger::now() < until {
         std::thread::sleep(Duration::from_secs(60.min(until.saturating_sub(ledger::now()))));
     }
@@ -58,8 +60,8 @@ fn wait_for_reset(label: &str, why: &str, reset: u64) {
 }
 
 /// Before a cycle: measures the usage and waits when a full cycle does not fit below the threshold.
-/// Err(reason) when `on_usage_limit = "stop"`.
-pub fn wait_for_cycle_room(cwd: &std::path::Path) -> Result<(), String> {
+/// `before_sleep` runs at the start of each wait. Err(reason) when `on_usage_limit = "stop"`.
+pub fn wait_for_cycle_room(cwd: &std::path::Path, before_sleep: &dyn Fn()) -> Result<(), String> {
     loop {
         if let Err(e) = probe_usage(cwd) {
             eprintln!("  usage check failed, the cycle starts without it: {e}");
@@ -69,7 +71,7 @@ pub fn wait_for_cycle_room(cwd: &std::path::Path) -> Result<(), String> {
         if ledger::stop_on_limit() {
             return Err(why);
         }
-        wait_for_reset("cycle-start", &why, reset);
+        wait_for_reset("cycle-start", &why, reset, before_sleep);
     }
 }
 
@@ -84,7 +86,8 @@ pub fn run(a: &AgentRun) -> AgentResult {
             ledger::limit_wait(&a.label, 0, &why);
             return AgentResult { text: format!("STOPPED: {why}"), ..Default::default() };
         }
-        wait_for_reset(&a.label, &why, reset);
+        // No commit here: the cycle is not complete, and the players run in parallel.
+        wait_for_reset(&a.label, &why, reset, &|| {});
         ledger::set_phase("RUNNING", &a.label);
     }
     let start = ledger::now();

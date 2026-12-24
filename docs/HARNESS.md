@@ -247,7 +247,7 @@ After H3, the harness can start to develop MVP 1 of the game.
 
 - **`runs/ledger.jsonl`:** one line for each agent call (role, model, effort, time, tokens, cost value,
   session and week usage in percent), each cycle, each wait for the usage limit, and each run start and stop.
-- **`STATUS.md`:** the harness rewrites it at each phase and commits it with each cycle and at each stop.
+- **`STATUS.md`:** the harness rewrites it at each phase and commits it with each cycle, before each wait between cycles, and at each stop.
   It shows the state (running, waiting, stopped and why), the next step, the usage of this run and today,
   the subscription session and week percentages, and tables by cycle, day, and role.
 - **`[budget]` in `harness.toml`:**

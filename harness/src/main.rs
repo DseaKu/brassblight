@@ -106,7 +106,12 @@ fn main() {
         }
         let cycle = next_cycle_number(&root);
         ledger::announce_cycle(cycle);
-        if let Err(reason) = agent::wait_for_cycle_room(&root) {
+        let save = || {
+            if let Err(e) = commit_status(&root, cfg.run.push, &format!("status: cycle {cycle:04} waits for the usage limit")) {
+                eprintln!("could not commit the status before the wait: {e}");
+            }
+        };
+        if let Err(reason) = agent::wait_for_cycle_room(&root, &save) {
             stop_reason = reason;
             break;
         }
@@ -518,6 +523,20 @@ fn commit(root: &Path, cfg: &Config, cycle: u32, msg: &str, tag: bool) -> Result
     Ok(())
 }
 
+/// Commits only STATUS.md and the ledger, and pushes all local commits. Other changed files stay as they are.
+fn commit_status(root: &Path, push: bool, msg: &str) -> Result<(), String> {
+    let files = ["STATUS.md", "runs/ledger.jsonl"];
+    git(root, &[&["add", "--"][..], &files[..]].concat())?;
+    if !git(root, &[&["status", "--porcelain", "--"][..], &files[..]].concat())?.trim().is_empty() {
+        git(root, &[&["commit", "-q", "-m", msg, "--"][..], &files[..]].concat())?;
+        eprintln!("git: {msg}");
+    }
+    if push {
+        git(root, &["push", "-q"])?;
+    }
+    Ok(())
+}
+
 fn next_cycle_number(root: &Path) -> u32 {
     fs::read_dir(root.join("runs"))
         .map(|rd| {
@@ -536,5 +555,37 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
         Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commit_status, git};
+    use std::fs;
+
+    #[test]
+    fn status_commit_leaves_other_changes() {
+        let root = std::env::temp_dir().join(format!("brassblight-harness-test-{}", std::process::id()));
+        fs::create_dir_all(root.join("runs")).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        for (k, v) in [("user.name", "test"), ("user.email", "test@example.invalid"), ("commit.gpgsign", "false")] {
+            git(&root, &["config", k, v]).unwrap();
+        }
+        fs::write(root.join("game.txt"), "old").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-q", "-m", "start"]).unwrap();
+
+        fs::write(root.join("STATUS.md"), "waiting").unwrap();
+        fs::write(root.join("runs/ledger.jsonl"), "{}\n").unwrap();
+        fs::write(root.join("game.txt"), "new").unwrap();
+        git(&root, &["add", "game.txt"]).unwrap();
+        commit_status(&root, false, "status: test").unwrap();
+        assert_eq!(git(&root, &["show", "--format=%s", "--name-only", "HEAD"]).unwrap(), "status: test\n\nSTATUS.md\nruns/ledger.jsonl\n");
+        assert_eq!(git(&root, &["status", "--porcelain"]).unwrap(), "M  game.txt\n");
+
+        // Without changes there is no new commit and no error.
+        commit_status(&root, false, "status: again").unwrap();
+        assert_eq!(git(&root, &["log", "--format=%s", "-1"]).unwrap(), "status: test\n");
+        fs::remove_dir_all(&root).unwrap();
     }
 }
