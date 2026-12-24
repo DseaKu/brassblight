@@ -1,99 +1,56 @@
-# Next step: Slice 13: add the black market with new mechs and new pilots
+# Next step: Slice 13: the window mode gets the mutation choice and a simple ship screen
+
+The owner of the project selected this step. The plan that the logic lead wrote in cycle 0028 is
+in commit `087619d` ("Slice 13: add the black market with new mechs and new pilots"). The logic lead
+can use it again after this step: `git show 087619d:next-steps.md`.
 
 ## Why
-- **The black market is the next item of MVP 3.** Materials, analysis, research and mech upgrades work (design 3.1, design 5). The black market and mission selection are missing.
-- **Minerals have too little use.** The `game_over` entries show 9, 10, 11 and 4 collected minerals for p1 to p4. p1 reports that the use is not clear.
-- **Permanent death has a small effect.** A free recruit gets the same stats and deck. p4 shows this: Tilda replaces Cog with no difference.
-- **The squad stays weak.** Three of four first expeditions end in RETREAT. New mechs and pilots give a way to grow between expeditions.
-- **The logs and the code show no new rule bug.** Some texts are not clear:
-  - p3 log, round 3: the chance is 75%, the roll is 75, and the result is MISS. The state text does not give the rule.
-  - p1 and p3: the unit shows `all 3 bonus levels reached`, but an offer is still open.
-  - p3 and p4: ship events show `[round 0]` after expedition rounds.
-  - p2: the ship roster does not show the deck. `Campaign::ship_text` confirms this.
-  - p1: the ship text does not say where apex parts come from.
+- **A human player cannot choose a mutation bonus.** In `game/render`, `mutate <key>` has no click and no key (`input_hint` in `input.rs` returns `None`). The bonuses at mutation 3, 6 and 9 are important against the Brassback.
+- **A human player has no ship.** Slice 12 adds the ship, materials, research and upgrades to the text mode only. The window mode stays one expedition without upgrades.
+- The two modes must offer the same game.
 
 ## Tasks
-1. **Add mech models** (new module `game/core/src/market.rs`, `gear.rs`):
-   - A `SquadMember` has a name, a mech model, an optional pilot trait and upgrades.
-   - The model sets max HP, damage, range, speed and deck. The place sets only the id and the start hex.
-   - `Game::squad_stats` and `Game::squad_deck` use the model, not the place.
-
-   | Key | Max HP | Damage | Range | Speed | Deck | Cost |
-   |---|---|---|---|---|---|---|
-   | `strider` | 10 | 3 | 4 | 5 | `ADA_DECK` | 3 minerals |
-   | `bulwark` | 10 | 3 | 1 | 3 | `BRASK_DECK` | 3 minerals |
-   | `tinker` | 10 | 3 | 1 | 4 | `COG_DECK` | 3 minerals |
-   | `rampart` | 15 | 3 | 1 | 2 | `BRASK_DECK` | 6 minerals |
-   | `ripper` | 10 | 4 | 1 | 4 | `COG_DECK` | 8 minerals, 1 bio |
-
-   - The start squad uses `strider`, `bulwark` and `tinker` for places 1, 2 and 3.
-   - `Game::new(seed)` gives the same game as before.
-2. **Add pilots with traits** (`market.rs`):
-
-   | Key | Name | Trait | Effect | Cost |
-   |---|---|---|---|---|
-   | `agna` | Agna | gunner | +5 to hit on attack, jab and harpoon | 3 minerals |
-   | `corvin` | Corvin | veteran | +2 max HP | 3 minerals |
-   | `sabeth` | Sabeth | mechanic | `repair` restores up to 6 HP | 3 minerals |
-
-   - Each pilot can be hired one time in a campaign.
-   - The traits add to upgrades and mutation bonuses. The hit chance text shows `gunner +5`.
-   - A turned pilot keeps the trait, as it keeps the upgrades.
-3. **Add the ship actions** (`campaign.rs`):
-   - `buy <model key> <unit id>` changes the mech of this place. The upgrades move to the new mech. The old mech is gone.
-   - Reject `buy` if the mech already has this model.
-   - `hire <pilot key> <unit id>` puts the pilot in this place. The old pilot leaves the crew. The mech and upgrades stay.
-   - Each rejection gives all reasons, as `fit` does.
-4. **Keep the roster rules:**
-   - An extracted pilot keeps the name, trait, mech model and upgrades.
-   - A dead or turned pilot is lost with the mech.
-   - The free recruit stays, so the player can always launch. The recruit has no trait.
-   - The recruit gets the start model of the place and no upgrades.
-5. **Show the market** (`campaign.rs`, `game.rs`, `game/headless/src/main.rs`):
-   - The ship text has a MARKET section with stats, deck, trait, cost and hired pilots.
-   - The action list has one line for each model and each pilot, with `<unit id>`. Do not add one line for each unit.
-   - The ship JSON has `market`. Each roster entry has `mech`, `trait` and `deck`.
-   - The roster text shows the mech model, the trait and the deck of each place.
-   - UNITS and the expedition JSON show the mech model and the trait.
-   - Remove the fixed texts `Ada 4, others 1`. The range comes from the mech.
-   - Update the MCP instructions and the tool descriptions.
-6. **Make these texts clear:**
-   - HIT CHANCE: add `a hit needs a roll (0 to 99) below the chance`.
-   - With an open offer, the mutation text also shows the number of bonuses to choose.
-   - Text outputs show `[ship]` for ship events. `log.jsonl` keeps round 0.
-   - SHIP RULES list the source of each material. Apex parts come only from the destroyed Brassback.
+1. **Add the mutation choice** (`game/render`):
+   - If the active unit has an open offer, the panel shows each offered bonus with its key and its full effect text.
+   - Keys: `F1`, `F2` and `F3` take bonus 1, 2 and 3 of the offer, in the order of the legal actions. The number keys stay for the cards.
+   - A click on the line of a bonus does the same.
+   - If there is no offer, the keys do nothing and the panel says why.
+   - Mark a squad unit with an open offer on the map or in the unit list, also when it is not active.
+2. **Use the campaign of slice 12 in the window mode:**
+   - A normal start opens the ship screen. The session uses the same campaign code and the same action texts as the text mode. Do not write rules in `game/render`.
+   - Use `Campaign` (`game/core/src/campaign.rs`): `ship_act`, `expedition_act`, `ship_actions`, `expedition`, `stock`, `roster` and `reports`. If the window needs more read access, add small getters there.
+   - The end of an expedition shows its result. One key or click then opens the ship screen.
+   - `R` restarts the full campaign with the same seed. Because progress is lost, ask for a second `R` to confirm. Any other input cancels.
+3. **Add a simple ship screen** (text and simple shapes only):
+   - Show the stock of the three materials, the last expedition result, the roster with the upgrades of each mech, and the free slots.
+   - List `analyse`, `research`, `fit` and `launch` with their costs. Draw an action that is not legal in a grey color, with the reason.
+   - A click on a legal action does it. `L` does `launch`.
+   - For `fit`, the player selects the upgrade and then the mech. `Esc` cancels the selection.
+   - Show the result of the last input, as the expedition panel does.
+4. **Keep the tools for reviewers working:**
+   - `--actions FILE` accepts the ship actions and more than one expedition.
+   - `--screenshot PATH` can show the ship screen and an expedition.
+   - Select one clear rule for an actions file that starts with an expedition action. Write it in the README.
+5. **Update `game/render/README.md`:** the ship screen, the new keys and the text that says `mutate` has no key.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
-- The four tool names stay `observe`, `actions`, `act`, `log`.
-- `slice11_measurements_rush_and_grow` passes without a change to its range.
-- Core tests that the builder must add:
-  - `Game::new(seed)` is equal to `with_squad` with the start squad.
-  - Each of the five models gives its stats and deck in an expedition.
-  - `buy` rejects a missing cost, an unknown unit id and the same model.
-  - `buy` keeps the pilot, the trait and the upgrades.
-  - `plating` adds to the max HP of `rampart`. `piston` adds to the damage of `ripper`.
-  - `hire` rejects a missing cost and a second hire of the same pilot.
-  - Each of the three traits has its effect in an expedition.
-  - An extracted pilot keeps the model and the trait.
-  - A dead pilot and a turned pilot give a recruit with the start model and no trait.
-  - The same seed and actions give the same result for two expeditions with market purchases.
-- Headless tests that the builder must add:
-  - The batch `hire sabeth 1; launch` gives a session with Sabeth as unit 1.
-  - `actions` on the ship shows the `buy` and `hire` lines with costs and locked reasons.
-  - The ship state shows the deck of a recruit.
-  - A ship event shows `[ship]` in the `log` tool.
-  - The text of an open offer shows the number of bonuses to choose.
+- Render tests that the builder must add:
+  - Each offered bonus has a key hint and a click. The key applies the correct bonus to the active unit.
+  - Without an offer, the mutation keys change nothing and give a reason.
+  - A session starts on the ship, and `launch` starts expedition 1 with the session seed.
+  - A sequence with only keys and clicks does this: `analyse minerals`, `research plating`, `fit plating 1`, `launch`. Ada then has +3 max HP.
+  - An action that is not legal shows its reason and does not change the state.
+  - After a retreat, the ship screen opens, and a second `launch` works.
+  - One `R` does not restart the campaign. Two do.
+  - Every legal action of the ship and of the expedition has a key or a click, except `go`.
+- Change the old test in `input.rs` that skips `Action::Mutate`, so that it covers `mutate`.
+- Make two screenshots, one of the ship screen and one of an open mutation offer. Check that no text overlaps or leaves the panel. Report what you see.
+- Tests in `game/core` and `game/headless` pass without a change to their expectations.
 
 ## Out of scope
-- Mission selection, planet types, new apex monsters and ship upgrades. These are later slices.
-- Escape device, one-use items, perks and new cards.
-- Random market stock, sales of items and saved games.
-- A ship screen or new sprites in `game/render`.
-- Changes to enemy stats, hit chance base values, discard rule, blight clock, mutation values or material sources.
+- Changes to rules, costs, balance, enemies, cards or upgrades.
+- A click or a key for `go`.
+- Black market, mission selection and saved games.
+- New sprites, sound, animations and other menus.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
-- These player reports, which need no change:
-  - The salvage warning. The action list already names the cards that the unit discards.
-  - No carapace note on `jab`. A jab does 1 damage, which is the minimum.
-  - `aim` with a dormant enemy. A dormant enemy in sight counts for `aim`.
-  - The size of the `observe` output.
