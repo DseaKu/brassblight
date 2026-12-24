@@ -2,18 +2,19 @@
 
 _Updated 2026-12-24 04:01 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 04:01: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0027, session usage 87% >= threshold 85%; waiting until 2026-12-24 07:52 (since 04:01)
 
 **Next step:** Slice 11: close MVP 2 with field repair, a later blight and clear warnings
 
-**This run:** started 2026-12-24 03:37, 1 cycles finished, usage $11.37 of $40, time 25 min of 8 h.  
+**This run:** started 2026-12-24 04:01, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $30.76.  
-**Subscription:** session 86% (resets 2026-12-24 07:50, threshold 85%), week 40% (resets 2026-12-29 04:00, threshold 90%). Measured 04:01.
+**Subscription:** session 87% (resets 2026-12-24 07:50, threshold 85%), week 40% (resets 2026-12-29 04:00, threshold 90%). Measured 04:01.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0027 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
 | 0025 | 2026-12-24 03:18 | 19 min | ok | $6.76 (1x) | $1.21 | $0.70 | **$8.67** | Slice 10: complete mutation, a local discard rule, and two safety fixes |
 | 0024 | 2026-12-24 02:52 | 26 min | ok | $8.67 (1x) | $1.26 | $0.79 | **$10.72** | Slice 9: salvage wrecks, two strong cards, and three usability fixes |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 04:01 (local time on the dev PC). Written by the harness; do
 | 0018 | 2026-12-12 08:42 | 17 min | ok | $6.98 (1x) | $0.72 | $0.25 | **$7.95** | Expedition slice 3: readable signs, a short fight pace, a mutation counter and a legible hand |
 | 0017 | 2026-12-12 08:24 | 18 min | ok | $7.49 (1x) | $0.46 | $0.30 | **$8.25** | Expedition slice 2: multi-hex `go`, scouting signs, fog fixes, keep cards when no enemy is in sight |
 | 0016 | 2026-12-11 09:03 | 22 min | ok | $7.27 (1x) | $0.31 | $0.26 | **$7.84** | Expedition slice 1 — large map, fog of war, dormant enemies, extraction |
-| 0015 | 2026-12-10 23:00 | 4 min | ok | - | $0.21 | $0.97 | **$1.18** | Flank bonus +10 instead of +20 |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 3 | $30.76 | 1 h 21 min | - |
+| 2026-12-24 | 3 | $30.76 | 1 h 21 min | 3 h 50 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |

@@ -218,3 +218,7 @@
 {"cache_read_tokens":566759,"cache_write_tokens":90401,"cost_usd":0.5946338999999999,"cycle":26,"effort":"high","end":1798081275,"input_tokens":22,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":17631,"role":"logic-lead","seconds":115,"session_pct":86.0,"start":1798081160,"ts":1798081275,"turns":38,"type":"agent","week_pct":40.0}
 {"cycle":26,"end":1798081275,"result":"ok","start":1798079829,"title":"Slice 11: close MVP 2 with field repair, a later blight and clear warnings","ts":1798081275,"type":"cycle"}
 {"cycle":26,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798081285,"type":"run_stop"}
+{"cycle":0,"session_reset":1798095000,"session_util":0.87,"ts":1798081294,"type":"usage","week_reset":1798513200,"week_util":0.4}
+{"cycle":0,"ts":1798081302,"type":"run_start"}
+{"cycle":27,"session_reset":1798095000,"session_util":0.87,"ts":1798081304,"type":"usage","week_reset":1798513200,"week_util":0.4}
+{"cycle":27,"label":"cycle-start","message":"session usage 87% >= threshold 85%","seconds":13816,"ts":1798081304,"type":"limit_wait"}
