@@ -9,6 +9,12 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "brassback"
+description = "Brassback: the apex monster of the expedition, a large alien beast with a heavy carapace of brass plates on its back (text-mode glyph A). It must read as much stronger than a Blightling at a glance. Until it has a sprite, the renderer uses the blightling sprite."
+size = "16x16"
+status = "needs-sprite"
+
+[[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"

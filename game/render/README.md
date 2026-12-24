@@ -37,19 +37,22 @@ Options:
   seen are not drawn at all. Enemies out of sight are not drawn.
 - **Landing zone:** a white ring on each landing-zone hex (always shown, even under the fog). Squad
   units extract there with `X`.
-- **Units:** Ada, Brask and Cog (squad), Blightlings a to f (enemies, only when in sight). The small
-  label in the top-left corner is the text-mode glyph (`1`-`3`, `a`-`f`). The bar above a unit is
-  its HP (green for the squad, red for enemies).
+- **Units:** Ada, Brask and Cog (squad), Blightlings a to f and the apex monster, the Brassback
+  (enemies, only when in sight). The small label in the top-left corner is the text-mode glyph
+  (`1`-`3`, `a`-`f`, `A` for the Brassback). The Brassback has no sprite yet: it uses the Blightling
+  sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
+  for enemies).
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
   mine; green = a legal flank; red = an enemy you can attack (or a target of the card you picked);
   white = the landing zone.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
-  Dormant enemies have no line.
-- **Panel (right):** round, the enemy count (remaining, kills still needed, out of sight) and the
-  number of extracted units, turn order (the active unit between `>` and `<`, enemies out of sight
-  as `?`), the active unit with AP, hand and pile sizes, the units in sight, the squad minerals,
-  the blight counter (`Blight 2/12`: it rises by 1 each round from round 4; the personal
+  Dormant enemies and the roaming Brassback have no line.
+- **Panel (right):** round, the enemy count (remaining, the goal, out of sight) and the number of
+  extracted units (while the Brassback is alive and out of sight, the goal shows its sign: direction,
+  nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
+  between `>` and `<`, enemies out of sight as `?`), the active unit with AP, hand and pile sizes,
+  the units in sight, the squad minerals, the blight counter (`Blight 2/12`: it rises by 1 each round from round 4; the personal
   mutation of a squad unit is the blight + 2 for each of its own kills, and from 12 on the unit
   loses 1 HP at the start of each of its turns; the panel does not show the mutation, but the JSON
   state has `mutation`, `mutation_level`, `mutations` and `mutation_offer` for each squad unit and
@@ -61,9 +64,10 @@ Options:
   the legal actions with the click or key that does each one (`go q r` and
   `mutate <key>`, the choice of a mutation bonus, have no click and no key: they are text-mode
   actions, and an `--actions` file accepts them), the last 10 events, and the result of your
-  last input. When the game is over, the panel shows VICTORY, RETREAT (extracted with fewer than 3
-  kills; not a win) or DEFEAT. The outcome event in the event list gives the minerals: carried home
-  after a VICTORY or RETREAT, lost after a DEFEAT.
+  last input. When the game is over, the panel shows VICTORY (the Brassback is dead and at least 1
+  squad unit extracted), RETREAT (extracted while the Brassback is alive; not a win) or DEFEAT.
+  The outcome event in the event list gives the minerals: carried home after a VICTORY or RETREAT,
+  lost after a DEFEAT.
 
 ## Controls
 
@@ -72,12 +76,13 @@ Options:
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex. |
 | `1` - `9` | Play the card in that hand slot. A card that needs a target (Jab) waits for a click on a highlighted enemy. |
 | `Esc` | Drop a card that waits for a target. |
-| `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. |
+| `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the Brassback is dead: then the turn does not end by itself. |
 | `E` | End the turn. |
 | `R` | Restart with the same seed. |
 
-Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy at
-least 3 Blightlings, then extract the squad at the landing zone.
+Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy the
+Brassback, then extract the squad at the landing zone. Blightling kills are optional: they give
+mutation, and mutation levels cut through the carapace of the Brassback.
 
 ## Screenshot mode
 

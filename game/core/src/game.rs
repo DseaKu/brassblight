@@ -4,10 +4,11 @@
 //! onto a free hex next to an enemy that another squad unit already stands next to), attack within
 //! the attacker's range with a hit chance (cover, flanking, height, distance, aim, brace), cards
 //! (see `cards`), personal mutation with bonuses to choose (see `mutation`), end turn, death,
-//! extraction at the landing zone, and the outcome (victory, retreat or defeat). Enemy turns run
-//! automatically (see `ai`).
+//! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), and the
+//! outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
+use crate::apex::{self, APEX_CARAPACE, APEX_GLYPH, APEX_ID, APEX_NAME, Apex, ApexSign, ApexState};
 use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
@@ -141,9 +142,9 @@ pub enum Faction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
-    /// At least one squad unit extracted, after at least `Game::KILLS_REQUIRED` kills.
+    /// The apex is dead and at least one squad unit extracted.
     Victory,
-    /// At least one squad unit extracted, but with fewer than `Game::KILLS_REQUIRED` kills. Not a win.
+    /// At least one squad unit extracted, but the apex is alive. Not a win.
     Retreat,
     /// All squad units are dead.
     Defeat,
@@ -159,7 +160,8 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Marks an enemy that has not noticed the squad yet. A dormant enemy does nothing on its turn.
+/// Marks an enemy that has not noticed the squad yet. A dormant Blightling does nothing on its turn;
+/// the apex roams while it has this marker (`Game::is_roaming`).
 /// It wakes (the marker is removed, and it hunts for the rest of the game) when a squad unit is
 /// within `Game::ALERT_RANGE` of it, or when it is damaged.
 #[derive(Component, Clone, Copy, Debug)]
@@ -390,7 +392,7 @@ pub struct BlightWarning {
 pub struct BatchWatch {
     /// Ids of the awake enemies in sight.
     awake_in_sight: Vec<u32>,
-    /// Ids of the dormant enemies in sight.
+    /// Ids of the enemies in sight that do not hunt yet (dormant, or the roaming apex).
     dormant_in_sight: Vec<u32>,
     /// (id, name, HP) of each squad unit on the map, by id.
     squad_hp: Vec<(u32, String, u32)>,
@@ -482,7 +484,7 @@ struct UnitView {
     active: bool,
     /// `null` for enemies (they have no deck).
     cards: Option<CardsView>,
-    /// Squad units: `aimed`, `braced`. Enemies: `dormant` or `hunting`.
+    /// Squad units: `aimed`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`.
     statuses: Vec<&'static str>,
     /// The personal mutation (`Game::mutation`). `null` for enemies, like the next three fields.
     mutation: Option<u32>,
@@ -538,12 +540,25 @@ struct ThreatView {
     enemy: u32,
     /// A dormant enemy does nothing on its next turn: no step, no target.
     dormant: bool,
+    /// The roaming apex does not attack on its next turn: no target.
+    roaming: bool,
     /// The hex the enemy steps to before it attacks; `null` when it attacks from where it stands
     /// (or cannot attack).
     move_to: Option<Hex>,
     /// `null` when no squad unit is in range.
     target: Option<u32>,
     in_range: Vec<InRangeView>,
+}
+
+/// `apex` in the JSON state. It never holds the position of an apex out of sight.
+#[derive(Serialize)]
+struct ApexView {
+    state: ApexState,
+    /// The apex sign; `null` when the apex is in sight or dead, or when the game is over.
+    sign: Option<ApexSign>,
+    /// Omitted when the apex is out of sight or dead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hp: Option<u32>,
 }
 
 /// `blight` in the JSON state.
@@ -569,11 +584,11 @@ struct Snapshot {
     minerals: u32,
     /// The squad-wide blight (mutation clock).
     blight: BlightView,
-    /// Enemies destroyed so far.
+    /// Enemies destroyed so far (Blightlings and the apex).
     kills: u32,
-    /// Kills needed before an extraction counts as a victory.
-    kills_required: u32,
-    /// Living enemies, in sight or not.
+    /// The apex: its death and an extraction are the goal.
+    apex: ApexView,
+    /// Living enemies (the apex too), in sight or not.
     enemies_remaining: u32,
     /// Living enemies out of sight (not in `units`).
     hidden_enemies: u32,
@@ -598,8 +613,8 @@ struct Snapshot {
 
 pub struct Game {
     world: World,
-    /// Units on the map in spawn order: squad (ids 1-3), then enemies (ids 4-9). Dead and extracted
-    /// units are removed.
+    /// Units on the map in spawn order: squad (ids 1-3), Blightlings (ids 4-9), the apex (id 10).
+    /// Dead and extracted units are removed.
     units: Vec<Entity>,
     /// Turn order of the current round. Only units on the map.
     order: Vec<Entity>,
@@ -613,6 +628,10 @@ pub struct Game {
     /// Seeded randomness of the mutation offers only. It comes from the seed, but it is separate
     /// from `rng`, so offers never change maps, spawns, decks or attack rolls.
     offer_rng: Rng,
+    /// Seeded randomness of the apex only (its spawn and waypoints, see `apex::apex_rng`).
+    apex_rng: Rng,
+    /// False after the death of the apex.
+    apex_alive: bool,
     map: HexMap,
     events: Vec<Event>,
     outcome: Option<Outcome>,
@@ -635,6 +654,9 @@ pub struct Game {
     /// keeps its unplayed hand when this is false (an awake enemy came into sight, or an enemy in
     /// sight woke, during the turn).
     awake_enemy_at_turn_start: bool,
+    /// True when the active unit stood outside the landing zone when its turn started
+    /// (`begin_turn`). Then a turn that reaches the landing zone does not end at 0 AP (`act`).
+    turn_started_off_landing: bool,
     /// Tests only: rolls that `roll_percent` returns before it uses `rng`.
     #[cfg(test)]
     forced_rolls: VecDeque<u32>,
@@ -651,8 +673,6 @@ impl Game {
     pub const ENEMY_SPACING: i32 = 3;
     /// A dormant enemy wakes when a squad unit is at most this far away.
     pub const ALERT_RANGE: i32 = 4;
-    /// Kills needed before extraction counts as a victory.
-    pub const KILLS_REQUIRED: u32 = 3;
     /// Start hexes of Ada, Brask and Cog.
     pub const SQUAD_START: [Hex; 3] = [Hex::new(0, 0), Hex::new(1, 0), Hex::new(0, 1)];
     pub const SQUAD_DAMAGE: u32 = 3;
@@ -730,6 +750,21 @@ impl Game {
             units.push(e);
         }
 
+        // The apex uses its own rng, so it changes nothing else. It roams at the start.
+        let mut apex_rng = apex::apex_rng(seed);
+        let taken: BTreeSet<Hex> = units.iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
+        let stats = Stats {
+            speed: apex::APEX_SPEED,
+            max_ap: apex::APEX_AP,
+            max_hp: apex::APEX_HP,
+            damage: apex::APEX_DAMAGE,
+            range: apex::APEX_RANGE,
+        };
+        let at = apex::spawn_hex(&map, &taken, &mut apex_rng);
+        let apex = spawn(&mut world, APEX_ID, APEX_NAME, Faction::Enemy, at, stats);
+        world.entity_mut(apex).insert((Dormant, Apex::default()));
+        units.push(apex);
+
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
         for (e, (_, _, _, _, cards)) in units.iter().zip(squad) {
@@ -747,6 +782,8 @@ impl Game {
             seed,
             rng,
             offer_rng: Rng::new(seed ^ Self::OFFER_SEED),
+            apex_rng,
+            apex_alive: true,
             map,
             events: Vec::new(),
             outcome: None,
@@ -757,15 +794,16 @@ impl Game {
             extracted: Vec::new(),
             blight: 0,
             awake_enemy_at_turn_start: false,
+            turn_started_off_landing: false,
             #[cfg(test)]
             forced_rolls: VecDeque::new(),
         };
         game.refresh();
         game.log(format!(
             "The squad lands on the planet at the landing zone (L). {} Blightlings lurk somewhere on the map, \
-             dormant until disturbed. Destroy at least {} Blightlings and extract at the landing zone.",
-            Self::ENEMIES.len(),
-            Self::KILLS_REQUIRED
+             dormant until disturbed. The apex monster {APEX_NAME} roams far from the landing zone. Destroy the \
+             {APEX_NAME} and extract at the landing zone.",
+            Self::ENEMIES.len()
         ));
         game.check_outcome();
         game.start_round();
@@ -773,7 +811,7 @@ impl Game {
         game
     }
 
-    /// Kills so far.
+    /// Enemies destroyed so far (Blightlings and the apex).
     pub fn kills(&self) -> u32 {
         self.kills
     }
@@ -802,9 +840,71 @@ impl Game {
         self.deck(self.active_unit()).map(|d| (d.draw.len(), d.discard.len()))
     }
 
-    /// True for a dormant enemy.
-    pub(crate) fn is_dormant(&self, e: Entity) -> bool {
+    /// True for an enemy that does not hunt yet: a dormant Blightling or the roaming apex.
+    fn is_unaware(&self, e: Entity) -> bool {
         self.world.get::<Dormant>(e).is_some()
+    }
+
+    fn is_apex(&self, e: Entity) -> bool {
+        self.world.get::<Apex>(e).is_some()
+    }
+
+    /// True for a dormant Blightling.
+    pub(crate) fn is_dormant(&self, e: Entity) -> bool {
+        self.is_unaware(e) && !self.is_apex(e)
+    }
+
+    /// True for the apex before it hunts.
+    pub(crate) fn is_roaming(&self, e: Entity) -> bool {
+        self.is_unaware(e) && self.is_apex(e)
+    }
+
+    /// The living apex.
+    fn apex(&self) -> Option<Entity> {
+        self.entity_by_id(APEX_ID)
+    }
+
+    /// What the apex does now. The squad knows it, also when the apex is out of sight.
+    pub fn apex_state(&self) -> ApexState {
+        if !self.apex_alive {
+            ApexState::Dead
+        } else if self.apex().is_some_and(|e| self.is_roaming(e)) {
+            ApexState::Roaming
+        } else {
+            ApexState::Hunting
+        }
+    }
+
+    /// The sign of the living apex out of sight: from the nearest squad unit (tie: lowest id), the
+    /// direction and the distance band. `None` when the apex is in sight or dead, or when the game is
+    /// over.
+    pub fn apex_sign(&self) -> Option<ApexSign> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        let at = self.pos(self.apex().filter(|e| !self.in_sight(*e))?);
+        let unit = self
+            .units
+            .iter()
+            .copied()
+            .filter(|e| self.unit(*e).faction == Faction::Squad)
+            .min_by_key(|e| (self.pos(*e).distance(at), self.unit(*e).id))?;
+        let from = self.pos(unit);
+        Some(ApexSign {
+            unit: self.unit(unit).id,
+            direction: vision::direction(from, at)?,
+            band: apex::band(from.distance(at))?,
+        })
+    }
+
+    /// `APEX SIGN: the Brassback is to the NE of Cog [3], 10-12 hexes away` with a newline, or an
+    /// empty string when there is no apex sign.
+    fn apex_sign_text(&self) -> String {
+        let Some(s) = self.apex_sign() else {
+            return String::new();
+        };
+        let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
+        format!("APEX SIGN: the {APEX_NAME} is to the {} of {who}, {} hexes away\n", s.direction, s.band)
     }
 
     /// True when the squad knows where unit `e` is: squad units always, enemies only on a visible hex.
@@ -812,7 +912,7 @@ impl Game {
         self.unit(e).faction == Faction::Squad || self.fog.is_visible(self.pos(e))
     }
 
-    /// Updates the fog from the living squad units, then wakes every dormant enemy within
+    /// Updates the fog from the living squad units, then wakes every dormant or roaming enemy within
     /// `ALERT_RANGE` of a squad unit. A wake is logged when the enemy is in sight now or was in
     /// sight before the fog update (a step can take it out of sight: the new hex sees less than
     /// the old one). Uses no randomness.
@@ -825,14 +925,14 @@ impl Game {
             .units
             .iter()
             .copied()
-            .filter(|e| self.is_dormant(*e) && squad.iter().any(|s| s.distance(self.pos(*e)) <= Self::ALERT_RANGE))
+            .filter(|e| self.is_unaware(*e) && squad.iter().any(|s| s.distance(self.pos(*e)) <= Self::ALERT_RANGE))
             .collect();
         for e in near {
             self.wake_seen(e, "notices the squad", seen_before.contains(&e));
         }
     }
 
-    /// Wakes a dormant enemy: it hunts for the rest of the game. Logged only when it is in sight.
+    /// Wakes a dormant or roaming enemy: it hunts for the rest of the game. Logged only when it is in sight.
     fn wake(&mut self, e: Entity, why: &str) {
         self.wake_seen(e, why, false);
     }
@@ -1022,26 +1122,38 @@ impl Game {
         Some(format!("MUTATION: {name} has a free bonus to choose ({} AP).", Action::MUTATE_AP))
     }
 
-    /// The damage of a hit of `amount` on `target`: Scale Plates take `PLATES_BLOCK` off each enemy
-    /// hit, but it still does at least `MIN_ENEMY_HIT`.
-    fn damage_on(&self, target: Entity, amount: u32) -> u32 {
-        if self.has_bonus(target, Bonus::Plates) {
+    /// The damage of a hit of `amount` by `attacker` on `target`. Scale Plates take `PLATES_BLOCK` off
+    /// each enemy hit, but it still does at least `MIN_ENEMY_HIT`. The carapace of the apex takes
+    /// damage off each squad hit (`apex::hit_damage` with the mutation level of the attacker).
+    fn damage_on(&self, attacker: Entity, target: Entity, amount: u32) -> u32 {
+        if self.is_apex(target) {
+            let level = self.mutation(attacker).map_or(0, mutation::level_for);
+            apex::hit_damage(amount, level)
+        } else if self.has_bonus(target, Bonus::Plates) {
             amount.saturating_sub(mutation::PLATES_BLOCK).max(mutation::MIN_ENEMY_HIT)
         } else {
             amount
         }
     }
 
-    /// `BLIGHT 5/12 (limit in 7 rounds; at the limit each unit loses 1 HP per turn)`, or
-    /// `BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)` at the limit.
+    /// ` (carapace -1)`: the damage that the carapace takes off a hit of `amount` by `attacker` on
+    /// `target`. Empty when it takes nothing.
+    fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
+        match amount.saturating_sub(self.damage_on(attacker, target, amount)) {
+            n @ 1.. if self.is_apex(target) => format!(" (carapace -{n})"),
+            _ => String::new(),
+        }
+    }
+
+    /// `BLIGHT 8/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2
+    /// per own kill)`, or `BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)` at the limit.
     fn blight_text(&self) -> String {
         if self.blight >= MUTATION_LIMIT {
             format!("BLIGHT {}/{MUTATION_LIMIT} (limit reached: each unit loses {BLIGHT_BURN} HP per turn)", self.blight)
         } else {
-            let n = self.blight_rounds_left();
-            let s = if n == 1 { "" } else { "s" };
             format!(
-                "BLIGHT {}/{MUTATION_LIMIT} (limit in {n} round{s}; at the limit each unit loses {BLIGHT_BURN} HP per turn)",
+                "BLIGHT {}/{MUTATION_LIMIT} (rises each round; a unit loses {BLIGHT_BURN} HP per turn when its mutation is \
+                 {MUTATION_LIMIT}: blight + {KILL_MUTATION} per own kill)",
                 self.blight
             )
         }
@@ -1217,14 +1329,16 @@ impl Game {
 
     /// Starts the active unit's turn: full AP, a log line, the blight burn (a squad unit whose
     /// mutation is at `MUTATION_LIMIT`) or else the healing of Regrowth, then the card draw. A
-    /// dormant enemy gets nothing (no AP, no log): it does
-    /// nothing on its turn. A hunting enemy out of sight gets its AP, but no log line. Remembers
-    /// whether an awake enemy is in sight now (`awake_enemy_at_turn_start`). A squad unit that the blight
-    /// destroys loses its turn, and the next unit's turn starts (unless the game is over).
+    /// dormant or roaming enemy gets nothing (no AP, no log): it does no action on its turn. A hunting
+    /// enemy out of sight gets its AP, but no log line. Remembers whether the unit starts outside the
+    /// landing zone (`turn_started_off_landing`) and whether an awake enemy is in sight now
+    /// (`awake_enemy_at_turn_start`). A squad unit that the blight destroys loses its turn, and the
+    /// next unit's turn starts (unless the game is over).
     fn begin_turn(&mut self) {
         let e = self.active_unit();
         self.awake_enemy_at_turn_start = self.awake_enemy_in_sight();
-        if self.is_dormant(e) {
+        self.turn_started_off_landing = !self.is_landing(self.pos(e));
+        if self.is_unaware(e) {
             return;
         }
         let max_ap = self.stats(e).max_ap;
@@ -1366,12 +1480,12 @@ impl Game {
         self.units.iter().any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
     }
 
-    /// True when at least one living enemy that is not dormant stands on a visible hex. Only these
-    /// enemies make a squad unit discard its unplayed hand: a dormant enemy does nothing on its turn.
+    /// True when at least one living enemy that hunts stands on a visible hex. Only these enemies make
+    /// a squad unit discard its unplayed hand: a dormant or roaming enemy does not attack.
     fn awake_enemy_in_sight(&self) -> bool {
         self.units
             .iter()
-            .any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e) && !self.is_dormant(*e))
+            .any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e) && !self.is_unaware(*e))
     }
 
     /// Lowers AP of `e` by `cost`. Returns the AP left.
@@ -1396,6 +1510,7 @@ impl Game {
     fn destroy(&mut self, e: Entity, killer: Option<Entity>) {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
+        let apex = self.is_apex(e);
         if let Some(i) = self.order.iter().position(|x| *x == e) {
             self.order.remove(i);
             if i < self.active {
@@ -1407,7 +1522,12 @@ impl Game {
         if enemy {
             self.kills += 1;
         }
-        self.log(format!("{name} is destroyed."));
+        if apex {
+            self.apex_alive = false;
+            self.log(format!("The {name} is destroyed. Return to the landing zone."));
+        } else {
+            self.log(format!("{name} is destroyed."));
+        }
         if let Some(killer) = killer.filter(|_| enemy) {
             self.count_kill(killer);
         }
@@ -1427,10 +1547,9 @@ impl Game {
         self.extracted.push((id, name.clone()));
         let names: Vec<&str> = self.extracted.iter().map(|(_, n)| n.as_str()).collect();
         let msg = format!(
-            "{name} extracts at {here} and leaves the planet. Extracted: {}. Kills: {}/{}.",
+            "{name} extracts at {here} and leaves the planet. Extracted: {}. The {APEX_NAME} is {}.",
             names.join(", "),
-            self.kills,
-            Self::KILLS_REQUIRED
+            if self.apex_alive { "alive" } else { "dead" }
         );
         self.log(msg.clone());
         self.refresh();
@@ -1443,7 +1562,7 @@ impl Game {
     }
 
     /// The game ends when no squad unit is left on the map: DEFEAT when none was extracted,
-    /// VICTORY when at least one was extracted after `KILLS_REQUIRED` kills, RETREAT otherwise.
+    /// VICTORY when at least one was extracted and the apex is dead, RETREAT otherwise.
     fn check_outcome(&mut self) {
         if self.outcome.is_some() {
             return;
@@ -1453,10 +1572,10 @@ impl Game {
         }
         let outcome = if self.extracted.is_empty() {
             Outcome::Defeat
-        } else if self.kills >= Self::KILLS_REQUIRED {
-            Outcome::Victory
-        } else {
+        } else if self.apex_alive {
             Outcome::Retreat
+        } else {
+            Outcome::Victory
         };
         self.outcome = Some(outcome);
         let text = format!("{}: {}", outcome.to_string().to_uppercase(), self.outcome_reason());
@@ -1469,16 +1588,12 @@ impl Game {
         let units = if n == 1 { "unit" } else { "units" };
         match self.outcome {
             Some(Outcome::Victory) => format!(
-                "{} Blightlings destroyed ({} required) and {n} squad {units} extracted. Minerals carried home: {}.",
-                self.kills,
-                Self::KILLS_REQUIRED,
+                "the {APEX_NAME} is destroyed and {n} squad {units} extracted. Minerals carried home: {}.",
                 self.minerals
             ),
             Some(Outcome::Retreat) => format!(
-                "{n} squad {units} extracted after only {} of {} required kills. A retreat is not a win. \
-                 Minerals carried home: {}.",
-                self.kills,
-                Self::KILLS_REQUIRED,
+                "{n} squad {units} extracted, but the {APEX_NAME} is alive. A retreat is not a win. Minerals carried \
+                 home: {}.",
                 self.minerals
             ),
             Some(Outcome::Defeat) => format!("all squad units are destroyed. Minerals lost: {}.", self.minerals),
@@ -1901,7 +2016,7 @@ impl Game {
                 break;
             }
             let in_sight_before = self.enemies_in_sight();
-            let dormant_before: Vec<Entity> = self.units.iter().copied().filter(|x| self.is_dormant(*x)).collect();
+            let dormant_before: Vec<Entity> = self.units.iter().copied().filter(|x| self.is_unaware(*x)).collect();
             self.apply(&mv);
             steps += 1;
             let labels = |list: Vec<Entity>| list.into_iter().map(|x| self.label(x)).collect::<Vec<_>>().join(", ");
@@ -1912,7 +2027,7 @@ impl Game {
             let mut seen = in_sight_before.clone();
             seen.extend(self.enemies_in_sight().into_iter().filter(|x| !in_sight_before.contains(x)));
             let woke: Vec<Entity> =
-                self.by_id(seen.into_iter().filter(|x| dormant_before.contains(x) && !self.is_dormant(*x)).collect());
+                self.by_id(seen.into_iter().filter(|x| dormant_before.contains(x) && !self.is_unaware(*x)).collect());
             if self.pos(e) == to {
                 stops.push(format!("reached {to}"));
             }
@@ -1940,8 +2055,9 @@ impl Game {
         msg
     }
 
-    /// The signs of hidden enemies: for each living enemy out of sight, the nearest living squad
-    /// unit (tie: lowest id) senses it when it is at most `SENSE_RANGE` hexes away. A sign holds
+    /// The signs of hidden enemies: for each living enemy out of sight (not the apex, see
+    /// `apex_sign`), the nearest living squad unit (tie: lowest id) senses it when it is at most
+    /// `SENSE_RANGE` hexes away. A sign holds
     /// only that unit, the direction (`vision::direction`), the distance band and the number of
     /// enemies that share these three (signs are merged). Sorted by unit
     /// id, then band, then direction (`vision::DIRECTION_NAMES` order). Recomputed from the
@@ -1955,7 +2071,7 @@ impl Game {
         let senses = self
             .units
             .iter()
-            .filter(|e| self.unit(**e).faction == Faction::Enemy && !self.in_sight(**e))
+            .filter(|e| self.unit(**e).faction == Faction::Enemy && !self.is_apex(**e) && !self.in_sight(**e))
             .filter_map(|enemy| {
                 let at = self.pos(*enemy);
                 let unit = squad.iter().copied().min_by_key(|s| self.pos(*s).distance(at))?;
@@ -1995,7 +2111,7 @@ impl Game {
     }
 
     /// The far sign: after the first kill, when no normal sign exists for the whole squad
-    /// (`signs`), the squad unit and the hidden enemy that are nearest to each other (tie: lowest
+    /// (`signs`), the squad unit and the hidden Blightling that are nearest to each other (tie: lowest
     /// unit id, then lowest enemy id). `None` otherwise, and when the game is over. Recomputed from
     /// the current state; no randomness.
     pub(crate) fn far_sign(&self) -> Option<FarSign> {
@@ -2004,7 +2120,7 @@ impl Game {
         }
         let of = |faction: Faction| self.units.iter().copied().filter(move |e| self.unit(*e).faction == faction);
         let (unit, enemy) = of(Faction::Squad)
-            .flat_map(|s| of(Faction::Enemy).filter(|e| !self.in_sight(*e)).map(move |e| (s, e)))
+            .flat_map(|s| of(Faction::Enemy).filter(|e| !self.is_apex(*e) && !self.in_sight(*e)).map(move |e| (s, e)))
             .min_by_key(|(s, e)| (self.pos(*s).distance(self.pos(*e)), self.unit(*s).id, self.unit(*e).id))?;
         let (from, at) = (self.pos(unit), self.pos(enemy));
         Some(FarSign {
@@ -2206,25 +2322,27 @@ impl Game {
     fn strike_description(&self, verb: &str, me: Entity, t: Entity, dmg: u32) -> (String, HitChance) {
         let hit = self.hit_chance(me, t);
         let text = format!(
-            "{verb} {} at {}, distance {}, HP {}/{}, {dmg} damage, {}.",
+            "{verb} {} at {}, distance {}, HP {}/{}, {} damage{}, {}.",
             self.label(t),
             self.pos(t),
             self.pos(me).distance(self.pos(t)),
             self.vitals(t).hp,
             self.stats(t).max_hp,
+            self.damage_on(me, t, dmg),
+            self.carapace_note(me, t, dmg),
             hit.describe()
         );
         (text, hit)
     }
 
-    /// ` [wakes Blightling f]` when a squad unit on `to` would wake a dormant enemy that is in
+    /// ` [wakes Blightling f]` when a squad unit on `to` would wake a dormant or roaming enemy in
     /// sight (within `ALERT_RANGE`), with every such enemy by id. Empty otherwise. A dormant enemy
     /// out of sight is never named.
     fn wake_mark(&self, to: Hex) -> String {
         let names: Vec<String> = self
             .enemies_in_sight()
             .into_iter()
-            .filter(|e| self.is_dormant(*e) && self.pos(*e).distance(to) <= Self::ALERT_RANGE)
+            .filter(|e| self.is_unaware(*e) && self.pos(*e).distance(to) <= Self::ALERT_RANGE)
             .map(|e| self.unit(e).name.clone())
             .collect();
         if names.is_empty() { String::new() } else { format!(" [wakes {}]", names.join(", ")) }
@@ -2286,13 +2404,12 @@ impl Game {
                     Action::Mutate { bonus } => format!("Choose the bonus {}: {}.", bonus.name(), bonus.effect()),
                     Action::Extract => {
                         let name = &self.unit(me).name;
-                        let result = if self.kills >= Self::KILLS_REQUIRED { "VICTORY" } else { "RETREAT (not a win)" };
+                        let (state, result) =
+                            if self.apex_alive { ("alive", "RETREAT (not a win)") } else { ("dead", "VICTORY") };
                         format!(
                             "Extract {name} at the landing zone: {name} leaves the map for good and the next unit acts. \
-                             When no squad unit is left on the map, the run ends: VICTORY with at least {} kills, \
-                             otherwise RETREAT. Kills now: {} ({result} if the run ended now).",
-                            Self::KILLS_REQUIRED,
-                            self.kills
+                             When no squad unit is left on the map, the run ends: VICTORY if the {APEX_NAME} is dead, \
+                             otherwise RETREAT. The {APEX_NAME} is {state} ({result} if the run ended now)."
                         )
                     }
                     Action::EndTurn => {
@@ -2411,16 +2528,17 @@ impl Game {
             .collect()
     }
 
-    /// The RETURN line for the LEGAL ACTIONS text, after `KILLS_REQUIRED` kills while squad units
+    /// The RETURN line for the LEGAL ACTIONS text, after the death of the apex while squad units
     /// are still on the map: `RETURN: nearest landing hex (1, -1); send one call: go 1 -1; extract;
     /// go 0 2; go -1 1 (one go for each unit, in turn order: Ada, Cog, Brask)`. Each squad unit, in the order of its next turn, gets the nearest
     /// free landing hex that no unit before it got (fewest `go` steps over known hexes, else hex
     /// distance; tie: lowest hex). A unit already on the landing zone gets `extract`. A unit that
-    /// reaches its hex with AP left gets `go q r; extract`, so the next `go` runs for the next
-    /// unit; otherwise its `go` uses all AP and its turn ends by itself. The first hex is the one
-    /// of the active unit. `None` before the kills, when the game is over or for an enemy turn.
+    /// reaches its hex this turn (also with its last AP) gets `go q r; extract`, so the next `go` runs
+    /// for the next unit; otherwise its `go` uses all AP and its turn ends by itself. The first hex is
+    /// the one of the active unit. `None` while the apex is alive, when the game is over or for an
+    /// enemy turn.
     pub fn return_hint(&self) -> Option<String> {
-        if self.outcome.is_some() || self.kills < Self::KILLS_REQUIRED {
+        if self.outcome.is_some() || self.apex_alive {
             return None;
         }
         let active = self.active_unit();
@@ -2459,7 +2577,7 @@ impl Game {
             names.push(self.unit(e).name.clone());
             match steps {
                 Some(0) => parts.push("extract".to_string()),
-                Some(s) if s < ap => parts.push(format!("go {} {}; extract", target.q, target.r)),
+                Some(s) if s <= ap => parts.push(format!("go {} {}; extract", target.q, target.r)),
                 _ => parts.push(format!("go {} {}", target.q, target.r)),
             }
         }
@@ -2473,10 +2591,11 @@ impl Game {
 
     /// Does one action for the active squad unit. When an action other than `end_turn` leaves the
     /// unit with 0 AP and the game is not over, its turn ends automatically, exactly like a manual
-    /// `end_turn` (same events, unplayed cards discarded): at 0 AP `end_turn` is the only legal
-    /// action anyway. If the turn passes to enemies, their turns run automatically until a squad
-    /// unit is active or the game is over. Returns the action's own short result text (never the
-    /// automatic end-turn text); everything that happened is in `events`.
+    /// `end_turn` (same events, unplayed cards discarded). Exception: a unit that came to the landing
+    /// zone (`may_extract_at_zero_ap`) stays active, so it can still `extract`. If the turn passes to
+    /// enemies, their turns run automatically until a squad unit is active or the game is over.
+    /// Returns the action's own short result text (never the automatic end-turn text); everything that
+    /// happened is in `events`.
     pub fn act(&mut self, action: &Action) -> Result<String, String> {
         if let Some(outcome) = self.outcome {
             return Err(format!("The game is over: {outcome}."));
@@ -2496,6 +2615,7 @@ impl Game {
         if !matches!(action, Action::EndTurn | Action::Extract)
             && self.outcome.is_none()
             && self.vitals(self.active_unit()).ap == 0
+            && !self.may_extract_at_zero_ap()
         {
             self.end_turn();
         }
@@ -2503,12 +2623,18 @@ impl Game {
         Ok(msg)
     }
 
+    /// True when the turn of the active squad unit does not end by itself at 0 AP: the unit stands on
+    /// a landing hex, and it started this turn outside the landing zone or the apex is dead.
+    fn may_extract_at_zero_ap(&self) -> bool {
+        self.is_landing(self.pos(self.active_unit())) && (self.turn_started_off_landing || !self.apex_alive)
+    }
+
     /// What the squad can see now that decides whether a batch of actions goes on
     /// (`batch_stop_reason`). Holds only what players see.
     pub fn batch_watch(&self) -> BatchWatch {
         let enemies = self.enemies_in_sight();
         let ids = |dormant: bool| -> Vec<u32> {
-            enemies.iter().filter(|e| self.is_dormant(**e) == dormant).map(|e| self.unit(*e).id).collect()
+            enemies.iter().filter(|e| self.is_unaware(**e) == dormant).map(|e| self.unit(*e).id).collect()
         };
         let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
         BatchWatch {
@@ -2524,7 +2650,8 @@ impl Game {
     }
 
     /// Why a batch of actions stops after the actions since `before` (`batch_watch`): the game is
-    /// over, an enemy in sight woke, an awake enemy came into sight, a squad unit lost HP or died,
+    /// over, an enemy in sight woke, an awake enemy or the apex (roaming or not) came into sight, a
+    /// squad unit lost HP or died,
     /// an enemy died, or a squad unit reached a new mutation level. `None` when the batch goes on (a
     /// missed attack alone does not stop it).
     /// Names only enemies in sight, so a stop never tells about a hidden enemy.
@@ -2536,20 +2663,25 @@ impl Game {
         }
         let name = |id: u32| self.entity_by_id(id).map(|e| self.label(e)).unwrap_or_default();
         let new_awake: Vec<u32> = now.awake_in_sight.iter().copied().filter(|id| !before.awake_in_sight.contains(id)).collect();
-        let came: Vec<u32> = new_awake.into_iter().filter(|id| !before.dormant_in_sight.contains(id)).collect();
+        let came: Vec<u32> =
+            new_awake.into_iter().filter(|id| *id != APEX_ID && !before.dormant_in_sight.contains(id)).collect();
+        let apex_seen = |w: &BatchWatch| w.awake_in_sight.contains(&APEX_ID) || w.dormant_in_sight.contains(&APEX_ID);
         // A dormant enemy the squad saw that is awake now, in sight or not (a step can take it
         // out of sight).
         let woke: Vec<u32> = before
             .dormant_in_sight
             .iter()
             .copied()
-            .filter(|id| self.entity_by_id(*id).is_some_and(|e| !self.is_dormant(e)))
+            .filter(|id| self.entity_by_id(*id).is_some_and(|e| !self.is_unaware(e)))
             .collect();
         if !woke.is_empty() {
             why.push(format!("enemy woke: {}", woke.into_iter().map(name).collect::<Vec<_>>().join(", ")));
         }
         if !came.is_empty() {
             why.push(format!("awake enemy came into sight: {}", came.into_iter().map(name).collect::<Vec<_>>().join(", ")));
+        }
+        if apex_seen(&now) && !apex_seen(before) {
+            why.push(format!("the {APEX_NAME} came into sight"));
         }
         let extracted_now: Vec<u32> = self.extracted.iter().map(|(id, _)| *id).collect();
         for (id, unit, hp) in &before.squad_hp {
@@ -2671,8 +2803,8 @@ impl Game {
         }
     }
 
-    /// An attack or jab by `e` on `t` for `dmg` damage (less on a unit with Scale Plates) that costs
-    /// `cost` AP, hit or miss.
+    /// An attack or jab by `e` on `t` for `dmg` damage (less on a unit with Scale Plates and on the
+    /// apex, see `damage_on`) that costs `cost` AP, hit or miss.
     /// Uses up an Aim of `e`. Logs and returns the event, for example
     /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 0.`
     fn strike(&mut self, e: Entity, t: Entity, verb: &str, dmg: u32, cost: u32) -> String {
@@ -2690,15 +2822,16 @@ impl Game {
             self.log(msg.clone());
             return msg;
         }
-        let dmg = self.damage_on(t, dmg);
+        let carapace = self.carapace_note(e, t, dmg);
+        let dmg = self.damage_on(e, t, dmg);
         let hp = self.damage(t, dmg);
         let max_hp = self.stats(t).max_hp;
-        let msg = format!("{head}, HIT for {dmg} damage. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
+        let msg = format!("{head}, HIT for {dmg} damage{carapace}. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
         self.log(msg.clone());
         if hp == 0 {
             self.destroy(t, Some(e));
         } else {
-            // Damage wakes a dormant enemy.
+            // Damage wakes a dormant or roaming enemy.
             self.wake(t, "is hit");
         }
         msg
@@ -2718,7 +2851,7 @@ impl Game {
             .copied()
             .filter(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
             .map(|enemy| {
-                if self.is_dormant(enemy) {
+                if self.is_unaware(enemy) {
                     return Threat { enemy, move_to: None, target: None, in_range: Vec::new() };
                 }
                 let plan = ai::plan_attack(self, enemy, self.stats(enemy).max_ap);
@@ -2766,6 +2899,14 @@ impl Game {
                 );
                 continue;
             }
+            if self.is_roaming(t.enemy) {
+                out += &format!(
+                    "{head}: roaming, does not attack: it moves 1 hex on its turn; it starts to hunt when a squad unit \
+                     comes within {} hexes or when it is damaged.\n",
+                    Self::ALERT_RANGE
+                );
+                continue;
+            }
             let Some(target) = t.target else {
                 out += &format!(
                     "{head}: no squad unit in range {}; it walks toward the nearest squad unit.\n",
@@ -2788,7 +2929,7 @@ impl Game {
                 "{head}: {verb} {}: {}, {} damage",
                 self.label(target),
                 hit.describe(),
-                self.damage_on(target, self.stats(t.enemy).damage)
+                self.damage_on(t.enemy, target, self.stats(t.enemy).damage)
             );
             let others: Vec<String> = t
                 .in_range
@@ -2804,11 +2945,31 @@ impl Game {
         out
     }
 
+    /// One turn of the roaming apex: 1 hex toward its waypoint (`apex::roam_step`), without AP and
+    /// without an attack. Logged only when the start or the end hex is in sight. When it comes near
+    /// the squad it starts to hunt (`refresh`), from its next turn on.
+    fn roam(&mut self) {
+        let e = self.active_unit();
+        let here = self.pos(e);
+        let occupied: BTreeSet<Hex> = self.units.iter().map(|u| self.pos(*u)).collect();
+        let waypoint = self.world.get::<Apex>(e).and_then(|a| a.waypoint);
+        let Some((goal, to)) = apex::roam_step(&self.map, here, &occupied, waypoint, &mut self.apex_rng) else {
+            return;
+        };
+        self.world.get_mut::<Apex>(e).expect("the apex").waypoint = Some(goal);
+        self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+        self.log_step(e, here, &format!("The {APEX_NAME} roams to {to}."));
+        self.refresh();
+    }
+
     /// Runs enemy turns until a squad unit is active or the game is over. A dormant enemy's turn
-    /// passes at once: no action, no AP, no log line.
+    /// passes at once: no action, no AP, no log line. The roaming apex moves 1 hex (`roam`).
     fn run_enemy_turns(&mut self) {
         while self.outcome.is_none() && self.unit(self.active_unit()).faction == Faction::Enemy {
-            if self.is_dormant(self.active_unit()) {
+            if self.is_unaware(self.active_unit()) {
+                if self.is_roaming(self.active_unit()) {
+                    self.roam();
+                }
                 self.advance();
                 continue;
             }
@@ -2818,8 +2979,12 @@ impl Game {
         }
     }
 
-    /// Map glyph of a unit: the id for squad units, `a`, `b`, `c`, ... for enemies (ids 4, 5, 6, ...).
+    /// Map glyph of a unit: the id for squad units, `a`, `b`, `c`, ... for Blightlings (ids 4, 5, 6,
+    /// ...), `APEX_GLYPH` for the apex.
     fn glyph(&self, e: Entity) -> char {
+        if self.is_apex(e) {
+            return APEX_GLYPH;
+        }
         let u = self.unit(e);
         let glyph = match u.faction {
             Faction::Squad => char::from_digit(u.id, 10),
@@ -2870,8 +3035,33 @@ impl Game {
              the next sector counter-clockwise (E, NE, NW, W, SW, SE, E); hidden enemies with the same unit, direction and band \
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
              means no hidden enemy within {SENSE_RANGE} hexes. After the first kill, if no sign shows, a far sign \
-             shows the nearest hidden enemy.\n",
+             shows the nearest hidden enemy. These signs never show the {APEX_NAME}: it has its own APEX SIGN line.\n",
             Self::ALERT_RANGE
+        )
+    }
+
+    /// `APEX: ...`: the apex, its roaming, its carapace and its sign, built from the constants.
+    fn apex_rules() -> String {
+        format!(
+            "APEX: the {APEX_NAME} [{APEX_ID}] (map '{APEX_GLYPH}') is the target of the hunt: HP {}, damage {}, speed {}, \
+             {} AP, range {}. At the start it roams: it moves 1 hex on each of its turns, stays {} or more hexes away from \
+             (0, 0) and does not attack; it does not count as an awake enemy for the card discard. It starts to hunt when \
+             a squad unit comes within {} hexes of it or when it is damaged, and then it hunts the squad for the rest of \
+             the game. CARAPACE: each squad hit on it (attack or jab) does {APEX_CARAPACE} less damage; each mutation \
+             level of the attacker ignores 1 point of the carapace; the minimum is {} damage. So grow before you hunt: \
+             an attack ({} damage) does {} damage at mutation level 0, 1, 2. While it is alive and out of sight, the \
+             APEX SIGN line gives its direction (sectors as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ \
+             hexes) from the nearest squad unit.\n",
+            apex::APEX_HP,
+            apex::APEX_DAMAGE,
+            apex::APEX_SPEED,
+            apex::APEX_AP,
+            apex::APEX_RANGE,
+            apex::ROAM_MIN_DISTANCE,
+            Self::ALERT_RANGE,
+            apex::MIN_APEX_HIT,
+            Self::SQUAD_DAMAGE,
+            [0, 1, 2].map(|level| apex::hit_damage(Self::SQUAD_DAMAGE, level).to_string()).join(", ")
         )
     }
 
@@ -2899,9 +3089,10 @@ impl Game {
         )
     }
 
-    /// `ENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none`. With enemies in
-    /// sight and out of sight: `ENEMIES: 5 remain: 1 in sight, 4 out of sight (3 more kills
-    /// needed) | in sight: 1 | extracted: none`.
+    /// `ENEMIES: 7 remain (goal: destroy the Brassback, then extract) | in sight: 0 | extracted: none`.
+    /// With enemies in sight and out of sight: `ENEMIES: 6 remain: 1 in sight, 5 out of sight (goal:
+    /// ...) | in sight: 1 | extracted: none`. After the death of the apex: `(the Brassback is dead:
+    /// extract to win)`. The apex is one of the enemies.
     fn enemies_line(&self) -> String {
         let remain = self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy).count();
         let in_sight = self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy && self.in_sight(**e)).count();
@@ -2911,11 +3102,10 @@ impl Game {
         } else {
             format!("{remain} remain")
         };
-        let need = Self::KILLS_REQUIRED.saturating_sub(self.kills);
-        let progress = if need > 0 {
-            format!("{need} more kills needed")
+        let progress = if self.apex_alive {
+            format!("goal: destroy the {APEX_NAME}, then extract")
         } else {
-            format!("{} kills done: extract to win", self.kills)
+            format!("the {APEX_NAME} is dead: extract to win")
         };
         let names = self.extracted();
         let extracted = if names.is_empty() { "none".to_string() } else { names.join(", ") };
@@ -2969,7 +3159,11 @@ impl Game {
             minerals: self.minerals,
             blight: BlightView { level: self.blight, limit: MUTATION_LIMIT, rounds_left: self.blight_rounds_left() },
             kills: self.kills,
-            kills_required: Self::KILLS_REQUIRED,
+            apex: ApexView {
+                state: self.apex_state(),
+                sign: self.apex_sign(),
+                hp: self.apex().filter(|e| self.in_sight(*e)).map(|e| self.vitals(e).hp),
+            },
             enemies_remaining: enemies,
             hidden_enemies: enemies
                 - self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy && self.in_sight(**e)).count() as u32,
@@ -2981,6 +3175,7 @@ impl Game {
                 .map(|t| ThreatView {
                     enemy: self.unit(t.enemy).id,
                     dormant: self.is_dormant(t.enemy),
+                    roaming: self.is_roaming(t.enemy),
                     move_to: t.move_to,
                     target: t.target.map(|e| self.unit(e).id),
                     in_range: t
@@ -3009,11 +3204,12 @@ impl Game {
         serde_json::to_value(snap).expect("snapshot")
     }
 
-    /// Squad units: `aimed`, `braced` (from the deck). Enemies: `dormant` or `hunting`.
+    /// Squad units: `aimed`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting`.
     fn statuses(&self, e: Entity) -> Vec<&'static str> {
         match self.deck(e) {
             Some(d) => d.statuses(),
             None if self.is_dormant(e) => vec!["dormant"],
+            None if self.is_roaming(e) => vec!["roaming"],
             None => vec!["hunting"],
         }
     }
@@ -3041,10 +3237,10 @@ impl Game {
         self.head_text() + &self.rules_text() + &self.play_text()
     }
 
-    /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING,
+    /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING, APEX,
     /// BLIGHT, MUTATION and Goal lines), for the result of each action: the first line, the ENEMIES line,
-    /// the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, the map and
-    /// the LANDING ZONE line, then `Rules: call observe.`.
+    /// the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, the map
+    /// and the LANDING ZONE line, then `Rules: call observe.`.
     /// Every line that changes during play is the same as in `render_text`.
     pub fn render_text_compact(&self) -> String {
         self.head_text() + &self.play_text() + "Rules: call observe.\n"
@@ -3064,14 +3260,14 @@ impl Game {
             let v = self.vitals(a);
             let piles = self.active_piles().map(|(d, x)| format!(" | piles: draw {d}, discard {x}")).unwrap_or_default();
             out += &format!(
-                "ROUND {} | active unit: {} [{}] | AP {}/{}{piles} | KILLS {}/{} | {}\n",
+                "ROUND {} | active unit: {} [{}] | AP {}/{}{piles} | KILLS {} | APEX {} | {}\n",
                 self.round,
                 u.name,
                 u.id,
                 v.ap,
                 self.stats(a).max_ap,
                 self.kills,
-                Self::KILLS_REQUIRED,
+                self.apex_state().name(),
                 self.blight_text()
             );
         }
@@ -3080,7 +3276,7 @@ impl Game {
     }
 
     /// The fixed rules lines of `render_text`: RULES, HIT CHANCE, CARDS, VISION, DORMANT,
-    /// SENSING, BLIGHT, MUTATION and Goal. They depend only on the constants.
+    /// SENSING, APEX, BLIGHT, MUTATION and Goal. They depend only on the constants.
     fn rules_text(&self) -> String {
         let mut out = String::new();
         out += &format!(
@@ -3102,6 +3298,8 @@ impl Game {
              mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
+             exception: on a landing-zone hex it goes on at 0 AP when the unit started this turn outside the landing \
+             zone or the {APEX_NAME} is dead (then use extract or end_turn); \
              {SPEED_RULE}.\n",
             Action::MOVE_AP,
             Action::CLIMB_AP,
@@ -3122,18 +3320,19 @@ impl Game {
         let card_rules: Vec<String> = Card::ALL.into_iter().map(Card::rules_text).collect();
         out += &format!("CARDS: {} {DECK_CYCLE_TEXT}\n", card_rules.join(" "));
         out += &Self::vision_rules();
+        out += &Self::apex_rules();
         out += &Self::blight_rules();
         out += &format!(
-            "Goal: destroy at least {k} Blightlings, then extract every living squad unit at the landing zone (L) \
-             with 'extract'. The run ends when no squad unit is left on the map: VICTORY with at least {k} kills, \
-             RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed.\n",
-            k = Self::KILLS_REQUIRED
+            "Goal: destroy the {APEX_NAME}, then extract every living squad unit at the landing zone (L) with \
+             'extract'. The run ends when no squad unit is left on the map: VICTORY when the {APEX_NAME} is dead and at \
+             least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the {APEX_NAME} is \
+             alive, DEFEAT when all squad units are destroyed. Blightling kills are optional: they give mutation.\n"
         );
         out
     }
 
     /// The part of `render_text` that changes during play: the turn order, UNITS, blight warnings,
-    /// minerals, THREATS, SIGNS or FAR SIGN, the map and the LANDING ZONE line.
+    /// minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, the map and the LANDING ZONE line.
     fn play_text(&self) -> String {
         let active = self.outcome.is_none().then(|| self.active_unit());
         let mut out = String::new();
@@ -3205,14 +3404,16 @@ impl Game {
         out += &self.signs_text();
         // After the first kill, when there are no signs: the nearest hidden enemy.
         out += &self.far_sign_text();
+        // Always while the apex is alive and out of sight.
+        out += &self.apex_sign_text();
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
                 the first glyph of a row is the first q listed)\n";
         out += &format!(
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
-             b = id 5, ... f = id 9)   L landing zone (plain; extract here); the UNITS list shows the terrain under \
-             each unit\n"
+             b = id 5, ... f = id 9)   {APEX_GLYPH} the {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract \
+             here); the UNITS list shows the terrain under each unit\n"
         );
         out += &format!(
             "Fog: remembered hexes (seen before, not in sight now; units there are not shown): {} plain   {} scrub   \
@@ -3293,7 +3494,7 @@ impl Game {
         }
         if self.order.iter().any(|e| !self.in_sight(*e)) {
             // Worded so that it never contains the name of a Blightling ("Blightling a" ...).
-            line += " | unknown enemy = a hidden Blightling; it acts at this place";
+            line += " | unknown enemy = a hidden enemy; it acts at this place";
         }
         line + "\n"
     }
@@ -3411,7 +3612,15 @@ impl Game {
         self.world.entity_mut(e).insert(Dormant);
     }
 
-    /// The enemies that are dormant, by id.
+    /// `Game::new` with the apex taken off the map (it still counts as alive), for tests of rules
+    /// that have nothing to do with it.
+    pub(crate) fn test_without_apex(seed: u64) -> Game {
+        let mut g = Game::new(seed);
+        g.test_remove(APEX_ID);
+        g
+    }
+
+    /// The Blightlings that are dormant, by id.
     pub(crate) fn test_dormant_ids(&self) -> Vec<u32> {
         self.by_id(self.units.clone()).into_iter().filter(|e| self.is_dormant(*e)).map(|e| self.unit(e).id).collect()
     }
@@ -3465,6 +3674,7 @@ impl Game {
         let max_ap = self.stats(e).max_ap;
         self.world.get_mut::<Vitals>(e).expect("vitals").ap = max_ap;
         self.awake_enemy_at_turn_start = self.awake_enemy_in_sight();
+        self.turn_started_off_landing = !self.is_landing(self.pos(e));
     }
 
     /// Sets the blight level outside the normal clock.
@@ -3522,8 +3732,11 @@ impl Game {
             if let Some(mutation) = self.world.get::<Mutation>(*e) {
                 copy.insert(mutation.clone());
             }
-            if self.is_dormant(*e) {
+            if self.is_unaware(*e) {
                 copy.insert(Dormant);
+            }
+            if let Some(apex) = self.world.get::<Apex>(*e) {
+                copy.insert(*apex);
             }
             new_of.push((*e, copy.id()));
         }
@@ -3537,6 +3750,8 @@ impl Game {
             seed: self.seed,
             rng: self.rng.clone(),
             offer_rng: self.offer_rng.clone(),
+            apex_rng: self.apex_rng.clone(),
+            apex_alive: self.apex_alive,
             map: self.map.clone(),
             events: self.events.clone(),
             outcome: self.outcome,
@@ -3547,6 +3762,7 @@ impl Game {
             extracted: self.extracted.clone(),
             blight: self.blight,
             awake_enemy_at_turn_start: self.awake_enemy_at_turn_start,
+            turn_started_off_landing: self.turn_started_off_landing,
             forced_rolls: self.forced_rolls.clone(),
         }
     }
@@ -3558,6 +3774,9 @@ mod tests {
 
     /// Slice 7: mutation levels, bonuses, the late blight warning, the go route text.
     mod mutation_tests;
+
+    /// Slice 8: the apex monster, extract at 0 AP, the new goal.
+    mod apex_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -3665,10 +3884,11 @@ mod tests {
             let a = Game::new(seed);
             let b = Game::new(seed);
             // Positions at spawn: every enemy is dormant, so nobody has moved yet.
+            // The apex is not a Blightling: it has its own spawn rule and rng.
             let positions = |g: &Game| -> Vec<(u32, Hex)> {
                 g.units
                     .iter()
-                    .filter(|e| g.unit(**e).faction == Faction::Enemy)
+                    .filter(|e| g.unit(**e).faction == Faction::Enemy && !g.is_apex(**e))
                     .map(|e| (g.unit(*e).id, g.pos(*e)))
                     .collect()
             };
@@ -3747,6 +3967,7 @@ mod tests {
                 "Blightling b",
                 "Cog",
                 "Blightling c",
+                "Brassback",
                 "Brask",
                 "Blightling d",
                 "Blightling e",
@@ -3754,21 +3975,21 @@ mod tests {
             ]
         );
         let speeds: Vec<u32> = g.order.iter().map(|e| g.stats(*e).speed).collect();
-        assert_eq!(speeds, [6, 5, 5, 4, 4, 3, 3, 3, 2]);
+        assert_eq!(speeds, [6, 5, 5, 4, 4, 4, 3, 3, 3, 2]);
         // The text shows hidden enemies as `unknown enemy`; the order keeps its size.
         // It starts at the active unit (`*`); the units that already acted come last, as `done`.
         let text = g.render_text();
         assert_eq!(
             turn_order_line(&text),
-            "Turn order (next to act first): * Ada [1] > unknown enemy > Cog [3] > unknown enemy > Brask [2] > \
-             unknown enemy > unknown enemy > unknown enemy (acted: unknown enemy; still to act: unknown enemy > \
-             Cog [3] > unknown enemy > Brask [2] > unknown enemy > unknown enemy > unknown enemy) | unknown enemy = \
-             a hidden Blightling; it acts at this place"
+            "Turn order (next to act first): * Ada [1] > unknown enemy > Cog [3] > unknown enemy > unknown enemy > \
+             Brask [2] > unknown enemy > unknown enemy > unknown enemy (acted: unknown enemy; still to act: unknown \
+             enemy > Cog [3] > unknown enemy > unknown enemy > Brask [2] > unknown enemy > unknown enemy > unknown \
+             enemy) | unknown enemy = a hidden enemy; it acts at this place"
         );
         // The JSON keeps the order of the whole round.
         assert_eq!(
             g.snapshot()["turn_order"],
-            serde_json::json!([null, 1, null, 3, null, 2, null, null, null])
+            serde_json::json!([null, 1, null, 3, null, null, 2, null, null, null])
         );
         // Later in the round: Cog is next, Ada is done.
         let mut g = g;
@@ -3777,9 +3998,9 @@ mod tests {
         let line = turn_order_line(&text);
         assert!(
             line.starts_with(
-                "Turn order (next to act first): * Cog [3] > unknown enemy > Brask [2] > unknown enemy > unknown \
-                 enemy > unknown enemy (acted: unknown enemy > Ada [1] > unknown enemy; still to act: unknown \
-                 enemy > Brask [2] > unknown enemy > unknown enemy > unknown enemy) | "
+                "Turn order (next to act first): * Cog [3] > unknown enemy > unknown enemy > Brask [2] > unknown enemy \
+                 > unknown enemy > unknown enemy (acted: unknown enemy > Ada [1] > unknown enemy; still to act: \
+                 unknown enemy > unknown enemy > Brask [2] > unknown enemy > unknown enemy > unknown enemy) | "
             ),
             "{line}"
         );
@@ -3797,7 +4018,7 @@ mod tests {
             let texts = g.test_event_texts();
             assert!(!texts[1..].iter().any(|t| t.contains("Blightling")), "{texts:?}");
             assert!(texts[0].starts_with("The squad lands on the planet"), "{texts:?}");
-            assert!(texts[0].ends_with("Destroy at least 3 Blightlings and extract at the landing zone."), "{texts:?}");
+            assert!(texts[0].ends_with("Destroy the Brassback and extract at the landing zone."), "{texts:?}");
             assert_eq!(g.outcome(), None);
             assert_eq!(g.round(), 1);
         }
@@ -3882,7 +4103,7 @@ mod tests {
 
     #[test]
     fn blightling_stats() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         // Blightlings a, b and c in sight; d, e and f stay hidden.
         g.test_clear_map();
         g.test_place(4, Hex::new(-2, 0));
@@ -4236,18 +4457,24 @@ mod tests {
         assert!(
             rules.ends_with(
                 "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
-                 speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy \
-                 moves up to 3 hexes per turn."
+                 exception: on a landing-zone hex it goes on at 0 AP when the unit started this turn outside the \
+                 landing zone or the Brassback is dead (then use extract or end_turn); speed only sets the turn order; \
+                 every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn."
             ),
             "{rules}"
         );
         assert!(rules.contains("extract = 0 AP, squad only, on a landing-zone hex (L): the unit leaves the map for good;"));
         assert!(!text.contains("Rule: "));
         assert!(text.contains(
-            "Goal: destroy at least 3 Blightlings, then extract every living squad unit at the landing zone (L) with \
-             'extract'. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT \
-             (not a win) with fewer, DEFEAT when all squad units are destroyed.\n"
+            "Goal: destroy the Brassback, then extract every living squad unit at the landing zone (L) with 'extract'. \
+             The run ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 \
+             squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the Brassback is alive, \
+             DEFEAT when all squad units are destroyed. Blightling kills are optional: they give mutation.\n"
         ));
+        let apex = text.lines().find(|l| l.starts_with("APEX: ")).expect("an APEX line");
+        for part in ["the Brassback [10] (map 'A')", "within 4 hexes of it or when it is damaged", "does 1, 2, 3 damage at mutation level 0, 1, 2"] {
+            assert!(apex.contains(part), "{part}: {apex}");
+        }
         assert!(text.contains("\" scrub (cover: -25% to hit a unit on it)"));
         // The fog and alert rules, built from the constants.
         let vision = text.lines().find(|l| l.starts_with("VISION: ")).expect("a VISION line");
@@ -4282,7 +4509,7 @@ mod tests {
 
     #[test]
     fn dead_unit_removed_from_order_and_map() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         assert_eq!(active_name(&g), "Ada");
 
         // Blightling a acts before Ada in the order: removing it must keep Ada active.
@@ -4303,7 +4530,8 @@ mod tests {
         assert_eq!(g.snapshot()["kills"], 1);
         let text = g.render_text();
         assert!(!text.contains("Blightling a"));
-        assert!(text.contains("\nENEMIES: 5 remain (2 more kills needed) | in sight: 0 | extracted: none\n"), "{text}");
+        let line = "\nENEMIES: 5 remain (goal: destroy the Brassback, then extract) | in sight: 0 | extracted: none\n";
+        assert!(text.contains(line), "{text}");
 
         // Blightling c acts after Cog: it dies before its turn, so its turn is skipped.
         g.act(&Action::EndTurn).unwrap();
@@ -4325,12 +4553,20 @@ mod tests {
         assert_eq!(g.kills(), 2);
     }
 
-    /// Destroys Blightlings a, b and c outside the rules: the 3 kills needed for a victory.
+    /// Destroys Blightlings a, b and c outside the rules. This is not enough for a victory.
     fn three_kills(g: &mut Game) {
         for id in [4, 5, 6] {
             g.test_damage(id, 99);
         }
-        assert_eq!(g.kills(), Game::KILLS_REQUIRED);
+        assert_eq!(g.kills(), 3);
+    }
+
+    /// Destroys the apex outside the rules (also in a game of `Game::test_without_apex`).
+    fn kill_apex(g: &mut Game) {
+        if g.apex().is_some() {
+            g.test_damage(APEX_ID, 99);
+        }
+        g.apex_alive = false;
     }
 
     #[test]
@@ -4345,8 +4581,8 @@ mod tests {
         assert_eq!(
             info.description,
             "Extract Ada at the landing zone: Ada leaves the map for good and the next unit acts. When no squad unit \
-             is left on the map, the run ends: VICTORY with at least 3 kills, otherwise RETREAT. Kills now: 0 \
-             (RETREAT (not a win) if the run ended now)."
+             is left on the map, the run ends: VICTORY if the Brassback is dead, otherwise RETREAT. The Brassback is \
+             alive (RETREAT (not a win) if the run ended now)."
         );
         // Every landing-zone hex allows it; other hexes do not.
         for h in Game::landing_zone() {
@@ -4376,11 +4612,11 @@ mod tests {
         let mut g = Game::new(1);
         let first = g.events().len();
         let msg = g.test_act("extract");
-        assert_eq!(msg, "Ada extracts at (0, 0) and leaves the planet. Extracted: Ada. Kills: 0/3.");
+        assert_eq!(msg, "Ada extracts at (0, 0) and leaves the planet. Extracted: Ada. The Brassback is alive.");
         assert!(g.entity_by_id(1).is_none());
         assert_eq!(g.unit_at(ORIGIN), None);
         assert!(!names_in_order(&g).contains(&"Ada"));
-        assert_eq!(names_in_order(&g).len(), 8);
+        assert_eq!(names_in_order(&g).len(), 9);
         // Blightling b (dormant) passes; Cog is next.
         assert_eq!(active_name(&g), "Cog");
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
@@ -4411,13 +4647,16 @@ mod tests {
     }
 
     #[test]
-    fn victory_needs_three_kills_and_extraction() {
+    fn victory_needs_a_dead_apex_and_extraction() {
         let mut g = Game::new(1);
-        three_kills(&mut g);
-        // Kills alone do not end the game.
+        kill_apex(&mut g);
+        // The kill alone does not end the game.
         assert_eq!(g.outcome(), None);
-        assert!(g.render_text().contains("\nENEMIES: 3 remain (3 kills done: extract to win) | in sight: 0"));
-        assert!(info_for(&g, "extract").description.ends_with("Kills now: 3 (VICTORY if the run ended now)."));
+        assert_eq!(*g.test_event_texts().last().unwrap(), "The Brassback is destroyed. Return to the landing zone.");
+        assert!(g.render_text().contains("\nENEMIES: 6 remain (the Brassback is dead: extract to win) | in sight: 0"));
+        assert!(
+            info_for(&g, "extract").description.ends_with("The Brassback is dead (VICTORY if the run ended now).")
+        );
         g.test_act("extract"); // Ada
         g.test_act("extract"); // Cog
         assert_eq!(g.outcome(), None);
@@ -4425,12 +4664,12 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"VICTORY: 3 Blightlings destroyed (3 required) and 3 squad units extracted. Minerals carried home: 0.")
+            Some(&"VICTORY: the Brassback is destroyed and 3 squad units extracted. Minerals carried home: 0.")
         );
         assert!(g.legal_actions().is_empty());
         assert_eq!(g.act(&Action::EndTurn), Err("The game is over: victory.".to_string()));
         let text = g.render_text();
-        assert!(text.starts_with("GAME OVER: VICTORY | round 1 | 3 Blightlings destroyed (3 required) and 3 squad"), "{text}");
+        assert!(text.starts_with("GAME OVER: VICTORY | round 1 | the Brassback is destroyed and 3 squad"), "{text}");
         assert!(!text.lines().any(|l| l.starts_with("THREATS")), "{text}");
         let snap = g.snapshot();
         assert_eq!(snap["outcome"], "victory");
@@ -4440,7 +4679,7 @@ mod tests {
 
         // Units that died count as neither: one extracted unit is enough.
         let mut g = Game::new(1);
-        three_kills(&mut g);
+        kill_apex(&mut g);
         g.test_damage(2, 99);
         g.test_damage(3, 99);
         assert_eq!(g.outcome(), None);
@@ -4448,15 +4687,15 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"VICTORY: 3 Blightlings destroyed (3 required) and 1 squad unit extracted. Minerals carried home: 0.")
+            Some(&"VICTORY: the Brassback is destroyed and 1 squad unit extracted. Minerals carried home: 0.")
         );
     }
 
     #[test]
-    fn retreat_with_fewer_than_three_kills() {
+    fn retreat_when_the_apex_is_alive() {
+        // Three Blightling kills alone do not give a victory.
         let mut g = Game::new(1);
-        g.test_damage(4, 99);
-        g.test_damage(5, 99);
+        three_kills(&mut g);
         for _ in 0..3 {
             g.test_act("extract");
         }
@@ -4465,12 +4704,12 @@ mod tests {
         assert_eq!(
             g.test_event_texts().last(),
             Some(
-                &"RETREAT: 3 squad units extracted after only 2 of 3 required kills. A retreat is not a win. Minerals \
+                &"RETREAT: 3 squad units extracted, but the Brassback is alive. A retreat is not a win. Minerals \
                   carried home: 0."
             )
         );
         assert_eq!(g.act(&Action::EndTurn), Err("The game is over: retreat.".to_string()));
-        assert!(g.render_text().starts_with("GAME OVER: RETREAT | round 1 | 3 squad units extracted after only 2"));
+        assert!(g.render_text().starts_with("GAME OVER: RETREAT | round 1 | 3 squad units extracted, but the Brassback"));
         assert_eq!(g.snapshot()["outcome"], "retreat");
     }
 
@@ -4485,6 +4724,7 @@ mod tests {
             // Kills do not help: without an extracted unit, the loss of the squad is a defeat.
             if seed == 1 {
                 three_kills(&mut g);
+                kill_apex(&mut g);
             }
             assert!(g.snapshot()["outcome"].is_null());
             let mut turns = 0;
@@ -4587,9 +4827,9 @@ mod tests {
 
     #[test]
     fn replay_under_fog_with_moves_mine_and_extract() {
-        // Seed 5 as generated (dormant enemies, fog), plus a rock next to Ada on the landing zone.
+        // Seed 5 without the apex (dormant enemies, fog), plus a rock next to Ada on the landing zone.
         let setup = || {
-            let mut g = Game::new(5);
+            let mut g = Game::test_without_apex(5);
             g.test_set_terrain(Hex::new(0, -1), Terrain::Rock);
             g
         };
@@ -4680,7 +4920,7 @@ mod tests {
 
     #[test]
     fn fog_hides_enemies_out_of_sight() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         g.test_clear_map();
         // Blightling a 7 hexes west of Ada: out of sight (range 5) and out of alert range.
         let far = Hex::new(-7, 0);
@@ -4695,7 +4935,8 @@ mod tests {
         // Six hidden enemies in the order, then the note.
         let order = turn_order_line(&text);
         assert_eq!(order.split("; still to act: ").next().unwrap().matches("unknown enemy").count(), 6, "{order}");
-        assert!(text.contains("\nENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none\n"), "{text}");
+        let line = "\nENEMIES: 6 remain (goal: destroy the Brassback, then extract) | in sight: 0 | extracted: none\n";
+        assert!(text.contains(line), "{text}");
         assert!(text.contains("  No enemy in sight.\n"), "{text}");
         assert!(text.contains("  ? 6 more enemies out of sight ('unknown enemy' in the turn order)\n"), "{text}");
         assert!(!action_texts(&g).iter().any(|t| t.ends_with(" 4")), "{:?}", action_texts(&g));
@@ -4724,7 +4965,8 @@ mod tests {
         assert_eq!(order.split("; still to act: ").next().unwrap().matches("unknown enemy").count(), 5, "{order}");
         assert!(
             text.contains(
-                "\nENEMIES: 6 remain: 1 in sight, 5 out of sight (3 more kills needed) | in sight: 1 | extracted: none\n"
+                "\nENEMIES: 6 remain: 1 in sight, 5 out of sight (goal: destroy the Brassback, then extract) | in sight: \
+                 1 | extracted: none\n"
             ),
             "{text}"
         );
@@ -5316,7 +5558,8 @@ mod tests {
         let rules = text.lines().find(|l| l.starts_with("RULES:")).expect("a RULES line");
         assert!(rules.contains("card = 1 AP, play with 'play <card> [target]'"), "{rules}");
         assert!(rules.contains("a unit draws up to 2 cards at the start of its turn"), "{rules}");
-        assert!(rules.ends_with(&format!("a squad unit's turn ends automatically when its AP reaches 0; {SPEED_RULE}.")), "{rules}");
+        assert!(rules.contains("a squad unit's turn ends automatically when its AP reaches 0; exception: on a landing-zone hex"));
+        assert!(rules.ends_with(&format!("(then use extract or end_turn); {SPEED_RULE}.")), "{rules}");
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         for c in Card::ALL {
             assert!(cards_line.contains(&c.rules_text()), "{cards_line}");
@@ -5342,8 +5585,8 @@ mod tests {
         assert_eq!(
             lines[0],
             format!(
-                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0/3 | BLIGHT 0/12 (limit \
-                 in 14 rounds; at the limit each unit loses 1 HP per turn)",
+                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0 | APEX roaming | BLIGHT \
+                 0/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2 per own kill)",
                 d.draw.len()
             )
         );
@@ -5389,7 +5632,7 @@ mod tests {
 
     #[test]
     fn map_shows_enemy_letters() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         // All six Blightlings in sight around the squad.
         g.test_clear_map();
         let spots = [(-3, 0), (-2, -1), (0, -3), (3, -3), (3, 1), (-2, 4)];
@@ -6532,7 +6775,7 @@ mod tests {
     /// at (2, 0) with Brask [2] next to it at (3, 0). Cog [3] at (-2, 4), Blightling b [5] at
     /// (-5, 0) and Blightling c [6] at (0, -5) are far away. Ada may flank onto (2, -1) and (1, 1).
     fn flank_setup() -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         g.test_clear_map();
         g.test_make_active(1);
         g.test_place(1, ORIGIN);
@@ -7081,7 +7324,7 @@ mod tests {
     fn threats_hidden_when_game_over() {
         let mut g = flank_setup();
         assert!(g.render_text().contains("THREATS ("));
-        three_kills(&mut g);
+        kill_apex(&mut g);
         g.test_damage(2, 99);
         g.test_damage(3, 99);
         g.test_act("extract");
@@ -7177,8 +7420,8 @@ mod tests {
     #[test]
     fn auto_end_not_after_victory() {
         // Blightlings a and b are dead; c has 3 HP, next to Ada; Brask and Cog are dead. Ada has
-        // 2 AP and the attack hits: the third kill.
-        let mut g = Game::new(1);
+        // 2 AP and the attack hits: the third kill. The apex is alive.
+        let mut g = Game::test_without_apex(1);
         g.test_damage(4, 99);
         g.test_damage(5, 99);
         g.test_damage(2, 99);
@@ -7195,6 +7438,7 @@ mod tests {
         assert!(g.test_event_texts().contains(&"Ada ends the turn (all AP used)."));
         assert_eq!((g.round(), active_name(&g)), (2, "Ada"));
         // The extraction ends the game with AP left: no end-of-turn line after it.
+        kill_apex(&mut g);
         let first = g.events().len();
         let msg = g.test_act("extract");
         assert_eq!(g.outcome(), Some(Outcome::Victory));
@@ -7203,7 +7447,7 @@ mod tests {
             texts,
             [
                 msg.as_str(),
-                "VICTORY: 3 Blightlings destroyed (3 required) and 1 squad unit extracted. Minerals carried home: 0."
+                "VICTORY: the Brassback is destroyed and 1 squad unit extracted. Minerals carried home: 0."
             ]
         );
         assert!(!texts.iter().any(|t| t.contains("ends the turn")), "{texts:?}");
@@ -7250,7 +7494,7 @@ mod tests {
     /// (0, 1). The six Blightlings stand dormant in the far east, at least 11 hexes from the squad
     /// (out of sight, beyond `SENSE_RANGE`).
     fn open_game() -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         g.test_clear_map();
         let far_east = [(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)];
         for (id, (q, r)) in (4..=9).zip(far_east) {
@@ -7602,7 +7846,8 @@ mod tests {
         let text = g.render_text();
         assert!(text.contains("\nSENSING: each hidden enemy within 6 hexes of the squad leaves a sign"), "{text}");
         assert!(text.contains("band (1-3 or 4-6 hexes)") && text.contains("'(N hidden)'"), "{text}");
-        assert!(!text.contains("7-9"), "{text}");
+        // Bands beyond 6 hexes are only for the apex sign and the far sign.
+        assert!(!text.lines().any(|l| l.contains("7-9") && !l.starts_with("APEX: ")), "{text}");
     }
 
     #[test]
@@ -7816,7 +8061,7 @@ mod tests {
             let text = g.render_text();
             let first = text.lines().next().unwrap();
             assert!(first.contains("| piles: draw "), "{first}");
-            assert!(first.contains(" | KILLS 0/3 | "), "{first}");
+            assert!(first.contains(" | KILLS 0 | "), "{first}");
             // The real number of rounds until the limit (round 15).
             let left = 15u32.saturating_sub(g.round());
             assert_eq!(g.blight_rounds_left(), left, "round {}", g.round());
@@ -7824,9 +8069,13 @@ mod tests {
                 assert_eq!(left, 12 - level);
             }
             if level < limit {
-                let s = if left == 1 { "" } else { "s" };
-                let header = format!("BLIGHT {level}/12 (limit in {left} round{s}; at the limit each unit loses 1 HP per turn)");
+                let header = format!(
+                    "BLIGHT {level}/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2 per \
+                     own kill)"
+                );
                 assert!(first.ends_with(&header), "{first}");
+                // Only a unit at its own limit burns, not each unit.
+                assert!(!first.contains("each unit"), "{first}");
             } else {
                 assert!(first.ends_with("BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)"), "{first}");
             }
@@ -7838,7 +8087,10 @@ mod tests {
         assert_eq!(g.snapshot()["blight"]["rounds_left"], 0);
         let texts = g.test_event_texts();
         assert!(
-            texts.contains(&"The blight grows: BLIGHT 1/12 (limit in 11 rounds; at the limit each unit loses 1 HP per turn)."),
+            texts.contains(
+                &"The blight grows: BLIGHT 1/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: \
+                  blight + 2 per own kill)."
+            ),
             "{texts:?}"
         );
         assert!(texts.contains(&"The blight grows: BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)."));
@@ -8260,7 +8512,8 @@ mod tests {
         g.test_act("go -1 0");
         let (full, compact) = (g.render_text(), g.render_text_compact());
         assert!(compact.contains("\nSIGNS: "), "{compact}");
-        let rules = ["RULES:", "HIT CHANCE:", "CARDS:", "VISION:", "DORMANT:", "SENSING:", "BLIGHT:", "MUTATION:", "Goal:"];
+        let rules =
+            ["RULES:", "HIT CHANCE:", "CARDS:", "VISION:", "DORMANT:", "SENSING:", "APEX:", "BLIGHT:", "MUTATION:", "Goal:"];
         for prefix in rules {
             assert!(full.lines().any(|l| l.starts_with(prefix)), "{prefix} in full");
             assert!(!compact.lines().any(|l| l.starts_with(prefix)), "{prefix} in compact");
@@ -8422,14 +8675,15 @@ mod tests {
             }
             checked += 1;
             let tag = wake_tag_names(&info.description);
-            let dormant_in_sight: Vec<Entity> = g.enemies_in_sight().into_iter().filter(|e| g.is_dormant(*e)).collect();
+            // Dormant Blightlings and the roaming apex.
+            let dormant_in_sight: Vec<Entity> = g.enemies_in_sight().into_iter().filter(|e| g.is_unaware(*e)).collect();
             let mut copy = g.test_clone();
             let first = copy.events().len();
             copy.apply(&action);
             let woke: BTreeSet<String> = dormant_in_sight
                 .iter()
                 .filter_map(|e| copy.units.iter().copied().find(|x| copy.unit(*x).id == g.unit(*e).id))
-                .filter(|x| !copy.is_dormant(*x))
+                .filter(|x| !copy.is_unaware(*x))
                 .map(|x| copy.unit(x).name.clone())
                 .collect();
             let events: Vec<&str> = copy.test_event_texts()[first..].to_vec();
@@ -8602,12 +8856,13 @@ mod tests {
         let mut g = open_game();
         let line = |g: &Game| g.render_text().lines().find(|l| l.starts_with("ENEMIES: ")).unwrap().to_string();
         // None in sight: the old text.
-        assert_eq!(line(&g), "ENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none");
+        assert_eq!(line(&g), "ENEMIES: 6 remain (goal: destroy the Brassback, then extract) | in sight: 0 | extracted: none");
         g.test_place(4, Hex::new(-5, 0));
         g.test_remove(5);
         assert_eq!(
             line(&g),
-            "ENEMIES: 5 remain: 1 in sight, 4 out of sight (3 more kills needed) | in sight: 1 | extracted: none"
+            "ENEMIES: 5 remain: 1 in sight, 4 out of sight (goal: destroy the Brassback, then extract) | in sight: 1 | \
+             extracted: none"
         );
         // The UNITS list says the same number out of sight.
         assert!(g.render_text().contains("  ? 4 more enemies out of sight ("));
@@ -8615,12 +8870,12 @@ mod tests {
         for id in [6, 7, 8, 9] {
             g.test_remove(id);
         }
-        assert_eq!(line(&g), "ENEMIES: 1 remain (3 more kills needed) | in sight: 1 | extracted: none");
+        assert_eq!(line(&g), "ENEMIES: 1 remain (goal: destroy the Brassback, then extract) | in sight: 1 | extracted: none");
     }
 
     #[test]
     fn turn_order_lists_acted_and_still_to_act() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         // Blightling a acted before Ada; remove all enemies, so 3 squad units are left.
         for id in 4..=9 {
             g.test_remove(id);
@@ -8635,7 +8890,7 @@ mod tests {
         g.test_act("end_turn");
         assert_eq!(order(&g), "Turn order (next to act first): * Brask [2] (acted: Ada [1] > Cog [3])");
         // One unit alone: no parentheses.
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_apex(1);
         for id in [2, 3, 4, 5, 6, 7, 8, 9] {
             g.test_remove(id);
         }
@@ -8643,35 +8898,46 @@ mod tests {
     }
 
     #[test]
-    fn return_hint_after_three_kills() {
+    fn return_hint_after_the_apex_kill() {
         let mut g = open_game();
-        g.test_place(1, Hex::new(-4, 0));
+        g.test_place(1, Hex::new(-5, 0));
         assert_eq!(g.return_hint(), None);
         three_kills(&mut g);
-        // Ada needs 3 steps (all her AP) to (-1, 0); Cog and Brask stand on the landing zone.
-        let hint = g.return_hint().expect("a RETURN line at 3 kills");
+        assert_eq!(g.return_hint(), None, "Blightling kills do not send the squad home");
+        kill_apex(&mut g);
+        // Ada needs 4 steps to (-1, 0), more than her AP; Cog and Brask stand on the landing zone.
+        let hint = g.return_hint().expect("a RETURN line after the apex kill");
         assert_eq!(
             hint,
             "RETURN: nearest landing hex (-1, 0); send one call: go -1 0; extract; extract (one go for each unit, in \
              turn order: Ada, Cog, Brask)"
         );
         assert!(g.is_landing(Hex::new(-1, 0)));
-        // 2 steps with 3 AP: the go leaves AP, so extract follows it.
-        g.test_place(1, Hex::new(-3, 0));
-        let hint = g.return_hint().unwrap();
-        assert!(hint.starts_with("RETURN: nearest landing hex (-1, 0); send one call: go -1 0; extract; extract; extract ("), "{hint}");
-        // The line works: one call (as a batch, one action at a time) ends the run with a victory.
+        // 3 steps with 3 AP: she can extract with 0 AP, so extract follows the go.
         g.test_place(1, Hex::new(-4, 0));
         let hint = g.return_hint().unwrap();
-        let call = hint.split("send one call: ").nth(1).unwrap().split(" (").next().unwrap().to_string();
-        for part in call.split("; ") {
-            g.test_act(part);
-        }
-        // Ada's go ended her turn: Cog and Brask extracted. Next round Ada extracts on her hex.
+        assert!(hint.starts_with("RETURN: nearest landing hex (-1, 0); send one call: go -1 0; extract; extract; extract ("), "{hint}");
+        // Both lines work: one call, as a batch, one action at a time.
+        let send = |g: &mut Game| {
+            let hint = g.return_hint().unwrap();
+            let call = hint.split("send one call: ").nth(1).unwrap().split(" (").next().unwrap().to_string();
+            for part in call.split("; ") {
+                g.test_act(part);
+            }
+        };
+        let mut near = g.test_clone();
+        send(&mut near);
+        assert_eq!(near.outcome(), Some(Outcome::Victory));
+        g.test_place(1, Hex::new(-5, 0));
+        send(&mut g);
+        // Ada's go ended her turn: Cog and Brask extracted. Next round Ada walks the last step.
         assert_eq!(active_name(&g), "Ada");
         let hint = g.return_hint().unwrap();
-        assert_eq!(hint, "RETURN: nearest landing hex (-1, 0); send one call: extract (one go for each unit, in turn order: Ada)");
-        g.test_act("extract");
+        assert_eq!(
+            hint,
+            "RETURN: nearest landing hex (-1, 0); send one call: go -1 0; extract (one go for each unit, in turn order: Ada)"
+        );
+        send(&mut g);
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(g.return_hint(), None);
     }
@@ -9005,7 +9271,7 @@ mod tests {
             g.test_set_terrain(Hex::new(0, -1), Terrain::Rock);
             g.test_act("mine 0 -1");
             if kills {
-                three_kills(&mut g);
+                kill_apex(&mut g);
             }
             for _ in 0..3 {
                 g.test_act("extract");

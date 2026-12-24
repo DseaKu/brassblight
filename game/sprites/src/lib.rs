@@ -325,11 +325,10 @@ mod tests {
     fn manifest_and_sprites_agree() {
         let manifest = manifest().unwrap();
         for entry in &manifest {
-            assert!(sprite(&entry.id).is_some(), "manifest id '{}' has no sprite", entry.id);
             assert!(STATUSES.contains(&entry.status.as_str()), "{}: status '{}'", entry.id, entry.status);
             assert!(!entry.description.trim().is_empty(), "{}", entry.id);
-            // A placeholder exists, so the asset is at least a draft.
-            assert_ne!(entry.status, "needs-sprite", "{}", entry.id);
+            // `needs-sprite` says that there is no sprite yet. With a sprite the asset is at least a draft.
+            assert_eq!(sprite(&entry.id).is_none(), entry.status == "needs-sprite", "{}: '{}'", entry.id, entry.status);
         }
         for id in ids() {
             assert_eq!(manifest.iter().filter(|e| e.id == id).count(), 1, "sprite '{id}' needs exactly one manifest entry");

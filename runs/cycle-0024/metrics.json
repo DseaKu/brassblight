@@ -1,0 +1,100 @@
+{
+  "cycle": 24,
+  "sessions": [
+    {
+      "action_kinds": {
+        "attack": 16,
+        "end_turn": 11,
+        "extract": 3,
+        "flank": 1,
+        "go": 13,
+        "mine": 2,
+        "mutate": 9,
+        "play": 20
+      },
+      "actions": 75,
+      "agent_ok": true,
+      "agent_seconds": 111,
+      "agent_turns": 43,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 1,
+      "rejected": 2,
+      "seed": 636833863
+    },
+    {
+      "action_kinds": {
+        "attack": 15,
+        "end_turn": 6,
+        "extract": 4,
+        "flank": 1,
+        "go": 9,
+        "mine": 1,
+        "move": 11,
+        "mutate": 7,
+        "play": 14
+      },
+      "actions": 68,
+      "agent_ok": true,
+      "agent_seconds": 107,
+      "agent_turns": 44,
+      "limit_reached": false,
+      "max_round": 11,
+      "player": 2,
+      "rejected": 3,
+      "seed": 291269611
+    },
+    {
+      "action_kinds": {
+        "attack": 16,
+        "end_turn": 19,
+        "extract": 3,
+        "flank": 1,
+        "go": 21,
+        "mine": 1,
+        "move": 14,
+        "mutate": 9,
+        "play": 13
+      },
+      "actions": 97,
+      "agent_ok": true,
+      "agent_seconds": 132,
+      "agent_turns": 57,
+      "limit_reached": false,
+      "max_round": 16,
+      "player": 3,
+      "rejected": 2,
+      "seed": 945705366
+    },
+    {
+      "action_kinds": {
+        "attack": 9,
+        "climb": 1,
+        "end_turn": 22,
+        "flank": 2,
+        "go": 12,
+        "mine": 3,
+        "move": 4,
+        "mutate": 9,
+        "play": 10
+      },
+      "actions": 72,
+      "agent_ok": true,
+      "agent_seconds": 102,
+      "agent_turns": 47,
+      "limit_reached": false,
+      "max_round": 13,
+      "player": 4,
+      "rejected": 2,
+      "seed": 600141114
+    }
+  ],
+  "totals": {
+    "actions": 312,
+    "agents_ok": 4,
+    "limit_reached": 0,
+    "max_round": 16,
+    "rejected_actions": 9,
+    "sessions": 4
+  }
+}

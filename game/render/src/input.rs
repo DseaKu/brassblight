@@ -292,6 +292,8 @@ mod tests {
                     let hex = view.unit(*target).unwrap().pos;
                     assert_eq!(click_action(&legal, &units, hex, None).as_ref(), Some(a));
                 }
+                // A text-mode action: no click and no key.
+                Action::Mutate { .. } => continue,
                 _ => {}
             }
             assert!(input_hint(a, &legal, &units, &hand).is_some(), "{a}");

@@ -1,7 +1,7 @@
 //! What the renderer draws, read from the JSON state of `Game::snapshot` (the same state the text
 //! mode shows) plus the events and the legal actions. No game rules here.
 
-use brassblight_core::{Action, Card, Game, HitChance, Hex};
+use brassblight_core::{Action, Card, Game, HitChance, Hex, apex};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -37,10 +37,12 @@ impl UnitView {
     }
 
     /// The map label, as in the text mode: the id for squad units, the letter for enemies
-    /// (`Blightling a` -> `a`).
+    /// (`Blightling a` -> `a`) and `A` for the Brassback.
     pub fn glyph(&self) -> String {
         if self.is_squad() {
             self.id.to_string()
+        } else if self.id == apex::APEX_ID {
+            apex::APEX_GLYPH.to_string()
         } else {
             self.name.rsplit(' ').next().unwrap_or(&self.name).to_string()
         }
@@ -51,7 +53,7 @@ impl UnitView {
         format!("{} [{}]", self.name, self.id)
     }
 
-    /// The sprite id of this unit.
+    /// The sprite id of this unit. The Brassback has no sprite yet: it uses the Blightling sprite.
     pub fn sprite_id(&self) -> &'static str {
         if !self.is_squad() {
             return "blightling";
@@ -105,6 +107,9 @@ pub struct ThreatView {
     /// A dormant enemy does nothing on its next turn.
     #[serde(default)]
     pub dormant: bool,
+    /// The roaming Brassback does not attack on its next turn.
+    #[serde(default)]
+    pub roaming: bool,
     pub move_to: Option<Hex>,
     pub target: Option<u32>,
     pub in_range: Vec<InRangeView>,
@@ -154,6 +159,15 @@ pub struct BlightView {
     pub rounds_left: u32,
 }
 
+/// The Brassback: what it does, and its sign while it is alive and out of sight (no position).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ApexView {
+    /// `roaming`, `hunting` or `dead`.
+    pub state: String,
+    #[serde(default)]
+    pub sign: Option<SignView>,
+}
+
 impl TileView {
     pub fn hex(&self) -> Hex {
         Hex::new(self.q, self.r)
@@ -184,7 +198,7 @@ pub struct View {
     #[serde(default)]
     pub blight: BlightView,
     pub kills: u32,
-    pub kills_required: u32,
+    pub apex: ApexView,
     pub enemies_remaining: u32,
     pub hidden_enemies: u32,
     pub extracted: Vec<u32>,
@@ -279,7 +293,11 @@ mod tests {
         assert_eq!(view.tiles.len(), HexMap::hex_count(Game::MAP_RADIUS));
         // At the start every enemy is far away and out of sight: only the squad is listed.
         assert_eq!(view.units.len(), 3);
-        assert_eq!((view.enemies_remaining, view.hidden_enemies, view.kills, view.kills_required), (6, 6, 0, 3));
+        // Six Blightlings and the Brassback.
+        assert_eq!((view.enemies_remaining, view.hidden_enemies, view.kills), (7, 7, 0));
+        assert_eq!(view.apex.state, "roaming");
+        let sign = view.apex.sign.as_ref().expect("a sign of the hidden Brassback");
+        assert!(view.unit(sign.unit).is_some_and(UnitView::is_squad), "{sign:?}");
         assert!(view.extracted.is_empty());
         let ada = view.unit(1).unwrap();
         assert_eq!((ada.name.as_str(), ada.glyph(), ada.sprite_id()), ("Ada", "1".to_string(), "ada"));
@@ -290,9 +308,9 @@ mod tests {
         assert!(view.unit(4).is_none());
         // The active unit and the turn order match the game; hidden enemies are `None`.
         assert_eq!(view.active().map(|u| u.label()), game.active_label());
-        assert_eq!(view.turn_order.len(), 9);
+        assert_eq!(view.turn_order.len(), 10);
         assert!(view.turn_order.contains(&Some(1)));
-        assert_eq!(view.turn_order.iter().filter(|x| x.is_none()).count(), 6);
+        assert_eq!(view.turn_order.iter().filter(|x| x.is_none()).count(), 7);
         // Every unit stands on a visible map hex.
         for u in &view.units {
             assert_eq!(view.unit_at(u.pos).map(|x| x.id), Some(u.id));
@@ -344,6 +362,17 @@ mod tests {
                 assert!(hit.describe().starts_with(&format!("{}% to hit (base 75", hit.chance)));
             }
         }
+    }
+
+    #[test]
+    fn the_brassback_has_the_glyph_of_the_text_mode() {
+        // The squad unit Ada as a template for the enemy entry.
+        let mut unit = Game::new(1).snapshot()["units"][0].clone();
+        (unit["id"], unit["name"], unit["faction"]) = (10.into(), "Brassback".into(), "enemy".into());
+        let mut unit: UnitView = serde_json::from_value(unit).unwrap();
+        assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), "Brassback [10]".into(), "blightling"));
+        (unit.id, unit.name) = (4, "Blightling a".into());
+        assert_eq!(unit.glyph(), "a");
     }
 
     #[test]

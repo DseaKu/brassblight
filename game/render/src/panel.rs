@@ -4,6 +4,7 @@ use crate::input::input_hint;
 use crate::session::Session;
 use crate::view::{View, legal_actions};
 use brassblight_core::Hex;
+use brassblight_core::apex::APEX_NAME;
 
 /// How many of the last events the panel shows.
 pub const EVENTS_SHOWN: usize = 10;
@@ -44,6 +45,19 @@ pub fn signs_line(view: &View) -> Option<String> {
     (!signs.is_empty()).then(|| format!("Signs: {}", signs.join(", ")))
 }
 
+/// The goal, with the apex sign while the Brassback is alive and out of sight, for example `goal:
+/// destroy the Brassback, NE of Cog 10-12`.
+fn goal_text(view: &View) -> String {
+    if view.apex.state == "dead" {
+        return format!("the {APEX_NAME} is dead: extract at L to win");
+    }
+    let sign = view.apex.sign.as_ref().map(|s| {
+        let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
+        format!(", {} of {who} {}", s.direction, s.band)
+    });
+    format!("goal: destroy the {APEX_NAME}{}", sign.unwrap_or_default())
+}
+
 /// All panel lines for the current state of `session`.
 pub fn panel_lines(session: &Session) -> Vec<Line> {
     let game = &session.game;
@@ -54,9 +68,9 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
     if let Some(outcome) = &view.outcome {
         let extracted = view.extracted.len();
         let (why, style) = match outcome.as_str() {
-            "victory" => (format!("{} kills and {extracted} squad unit(s) extracted.", view.kills), Style::Good),
+            "victory" => (format!("the {APEX_NAME} is destroyed and {extracted} squad unit(s) extracted."), Style::Good),
             "retreat" => (
-                format!("{extracted} squad unit(s) extracted after only {}/{} kills. Not a win.", view.kills, view.kills_required),
+                format!("{extracted} squad unit(s) extracted, but the {APEX_NAME} is alive. Not a win."),
                 Style::Bad,
             ),
             _ => ("All squad units are destroyed.".to_string(), Style::Bad),
@@ -64,12 +78,11 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         out.push(line(format!("GAME OVER: {} - {why} Press R to restart.", outcome.to_uppercase()), style));
     }
 
-    let need = view.kills_required.saturating_sub(view.kills);
-    let goal = if need > 0 { format!("{need} more kills needed") } else { "kills done: extract at L to win".to_string() };
     out.push(line(
         format!(
-            "Enemies: {} remain ({goal}), {} out of sight   Extracted: {}",
+            "Enemies: {} remain ({}), {} out of sight   Extracted: {}",
             view.enemies_remaining,
+            goal_text(&view),
             view.hidden_enemies,
             view.extracted.len()
         ),
@@ -130,13 +143,14 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
             let Some(enemy) = view.unit(t.enemy) else { continue };
             let text = match (t.target.and_then(|id| view.unit(id)), t.target_hit()) {
                 _ if t.dormant => format!("{}: dormant, does nothing until the squad comes near", enemy.label()),
+                _ if t.roaming => format!("{}: roaming, does not attack until the squad comes near", enemy.label()),
                 (Some(target), Some(hit)) => {
                     let step = t.move_to.map(|h| format!(" after a move to {h}")).unwrap_or_default();
                     format!("{} -> {}{step}: {}", enemy.label(), target.label(), hit.describe())
                 }
                 _ => format!("{}: no squad unit in reach, it walks closer", enemy.label()),
             };
-            out.push(line(text, if t.dormant { Style::Dim } else { Style::Bad }));
+            out.push(line(text, if t.dormant || t.roaming { Style::Dim } else { Style::Bad }));
         }
         if let Some(text) = signs_line(&view) {
             out.push(line(text, Style::Accent));
@@ -185,11 +199,22 @@ mod tests {
         assert!(t.iter().any(|l| l.starts_with("Hand: [1] ")), "{t:?}");
         assert!(t.contains(&"UNITS") && t.contains(&"LEGAL ACTIONS (click a hex or press a key)"));
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
-        // Fog: no enemy in sight at the start; the count and the turn order still show all six.
+        // Fog: no enemy in sight at the start; the count and the turn order still show all seven.
         assert!(t.contains(&"No enemy in sight."), "{t:?}");
-        assert!(t.contains(&"Enemies: 6 remain (3 more kills needed), 6 out of sight   Extracted: 0"), "{t:?}");
+        let view = View::from_game(&s.game);
+        let sign = view.apex.sign.as_ref().expect("a sign of the Brassback");
+        let who = &view.unit(sign.unit).unwrap().name;
+        let line = format!(
+            "Enemies: 7 remain (goal: destroy the Brassback, {} of {who} {}), 7 out of sight   Extracted: 0",
+            sign.direction, sign.band
+        );
+        assert!(t.contains(&line.as_str()), "{line}: {t:?}");
         let order = t.iter().find(|l| l.starts_with("Turn order: ")).unwrap();
-        assert_eq!(order.matches('?').count(), 6, "{order}");
+        assert_eq!(order.matches('?').count(), 7, "{order}");
+        // After the death of the Brassback the line says what to do.
+        let mut dead = view.clone();
+        (dead.apex.state, dead.apex.sign) = ("dead".to_string(), None);
+        assert_eq!(goal_text(&dead), "the Brassback is dead: extract at L to win");
         // Every legal action is listed with its key or click; extract with key X, end_turn with key E.
         let n = s.game.legal_actions().len();
         let first = t.iter().position(|l| l.starts_with("LEGAL ACTIONS")).unwrap() + 1;
@@ -267,10 +292,10 @@ mod tests {
         let over = lines.iter().find(|l| l.text.starts_with("GAME OVER: ")).expect("a game over line");
         assert_eq!(
             over.text,
-            "GAME OVER: RETREAT - 3 squad unit(s) extracted after only 0/3 kills. Not a win. Press R to restart."
+            "GAME OVER: RETREAT - 3 squad unit(s) extracted, but the Brassback is alive. Not a win. Press R to restart."
         );
         assert_eq!(over.style, Style::Bad);
-        assert!(texts(&lines).contains(&"Enemies: 6 remain (3 more kills needed), 6 out of sight   Extracted: 3"));
+        assert!(texts(&lines).contains(&"Enemies: 7 remain (goal: destroy the Brassback), 7 out of sight   Extracted: 3"));
         // No legal actions and no threats when the game is over.
         assert!(!texts(&lines).iter().any(|l| l.starts_with("LEGAL ACTIONS") || l.starts_with("THREATS")));
     }

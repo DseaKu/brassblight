@@ -29,7 +29,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) somewhere on it. Goal: destroy at least 3 Blightlings, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY with at least 3 kills, RETREAT (not a win) with fewer, DEFEAT when all squad units are destroyed. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. After the first kill, if no sign shows, a far sign shows the nearest hidden enemy. The FAR SIGN line gives a direction and a distance band (7-9, 10-12 or 13+ hexes). Enemies start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows KILLS k/3 and the BLIGHT counter with the rounds left until the limit ('BLIGHT 5/12 (limit in 7 rounds; ...)'): it rises by 1 at the start of each round from round 4 (round 4 = 1) up to 12; at 12 each squad unit loses 1 HP at the start of each of its turns, so do not stay on the planet too long. Mutation makes your units stronger: the mutation of a squad unit (in UNITS: 'mutation 5/12 (level 1, next at 6)') is the BLIGHT level plus 2 for each enemy that this unit destroyed itself (the last hit). At mutation 3, 6 and 9 the unit reaches a mutation level and gets an offer of 3 bonuses; 'mutate <key>' (0 AP, only the active unit, e.g. 'mutate hide') chooses one, and the offer stays until the unit chooses. The keys: hide (+4 max HP and +4 HP), claw (+1 damage on the basic attack), eye (+10 to hit), plates (each enemy hit does 1 less damage), heart (+1 max AP, -2 speed, from the next turn or round on), regrow (+1 HP at the start of each turn, below the limit). A unit whose own mutation is 12 or more loses 1 HP at the start of each of its turns, so a unit with kills burns earlier than the BLIGHT counter says. A BLIGHT WARNING line names a unit that the blight kills this round, next round, or before the unit can reach the landing zone, with the death round. The LANDING ZONE line under the map lists the landing hexes and the units on them. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes; when the way is longer than the straight distance, the result says so ('Route: 7 steps (straight distance 4).'). go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy does not count; with no awake enemy in sight the unit keeps them and only tops up to 2; it also keeps them when no awake enemy was in sight at the start of its turn and it has fewer than 2 AP left (an enemy came into sight or woke during the turn); a card costs 1 AP (aim, brace, jab).'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack, and with a MUTATION line when the active unit has a free bonus to choose. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral (minerals are not used in this fight; the squad carries them to the ship when it extracts, and a defeat loses them); scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'mutate hide', 'extract', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, a squad unit loses HP or dies, an enemy dies, or a squad unit reaches a new mutation level; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. A turn ends by itself when AP are 0. Do not add end_turn after such an action. The batch also stops before an end_turn, a play or a mutate when the turn passed to another unit by itself since the previous action (not after an end_turn; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. After 3 kills, a RETURN line at the end of the actions list gives one call that brings the squad to the landing zone. In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]', and one with no enemy in range ends with '[no target in range now: aim ends with this turn]'. In the actions list, a move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. Speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) and one apex monster, the Brassback [10] ('A' on the map), somewhere on it. Goal: destroy the Brassback, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the Brassback is alive, DEFEAT when all squad units are destroyed. Blightling kills are optional: they give mutation. The Brassback is strong: it has much more HP than a Blightling, and its carapace takes 2 damage off each squad hit (minimum 1 damage); each mutation level of the attacker ignores 1 point of the carapace, so grow before you hunt. At the start it roams: it moves 1 hex per turn, stays 6 or more hexes away from (0, 0) and does not attack. It starts to hunt when a squad unit comes within 4 hexes of it or when it is damaged; then it hunts for the rest of the game. While it is alive and out of sight, the APEX SIGN line gives its direction and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank; each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. After the first kill, if no sign shows, a far sign shows the nearest hidden enemy. The FAR SIGN line gives a direction and a distance band (7-9, 10-12 or 13+ hexes). SIGNS and FAR SIGN never show the Brassback. Blightlings start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows the number of KILLS, the state of the Brassback (APEX roaming, hunting or dead) and the BLIGHT counter ('BLIGHT 5/12 (rises each round; ...)'): it rises by 1 at the start of each round from round 4 (round 4 = 1) up to 12; at 12 each squad unit loses 1 HP at the start of each of its turns, so do not stay on the planet too long. Mutation makes your units stronger: the mutation of a squad unit (in UNITS: 'mutation 5/12 (level 1, next at 6)') is the BLIGHT level plus 2 for each enemy that this unit destroyed itself (the last hit). At mutation 3, 6 and 9 the unit reaches a mutation level and gets an offer of 3 bonuses; 'mutate <key>' (0 AP, only the active unit, e.g. 'mutate hide') chooses one, and the offer stays until the unit chooses. The keys: hide (+4 max HP and +4 HP), claw (+1 damage on the basic attack), eye (+10 to hit), plates (each enemy hit does 1 less damage), heart (+1 max AP, -2 speed, from the next turn or round on), regrow (+1 HP at the start of each turn, below the limit). A unit whose own mutation is 12 or more loses 1 HP at the start of each of its turns, so a unit with kills burns earlier than the BLIGHT counter says. A BLIGHT WARNING line names a unit that the blight kills this round, next round, or before the unit can reach the landing zone, with the death round. The LANDING ZONE line under the map lists the landing hexes and the units on them. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex: one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes; when the way is longer than the straight distance, the result says so ('Route: 7 steps (straight distance 4).'). go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy is in sight, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy does not count; with no awake enemy in sight the unit keeps them and only tops up to 2; it also keeps them when no awake enemy was in sight at the start of its turn and it has fewer than 2 AP left (an enemy came into sight or woke during the turn); a card costs 1 AP (aim, brace, jab).'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack, and with a MUTATION line when the active unit has a free bonus to choose. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral (minerals are not used in this fight; the squad carries them to the ship when it extracts, and a defeat loses them); scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'mutate hide', 'extract', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, the Brassback comes into sight, a squad unit loses HP or dies, an enemy dies, or a squad unit reaches a new mutation level; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the Brassback is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play or a mutate when the turn passed to another unit by itself since the previous action (not after an end_turn; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. After the death of the Brassback, a RETURN line at the end of the actions list gives one call that brings the squad to the landing zone. In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]', and one with no enemy in range ends with '[no target in range now: aim ends with this turn]'. In the actions list, a move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. Speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn. When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy is in sight) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
 
 /// The most actions in one `act` call (separated by `;`).
 const MAX_BATCH: usize = 6;
@@ -56,7 +56,7 @@ fn legal_actions_text(game: &Game) -> Option<String> {
     for note in game.action_notes() {
         text += &format!("{note}\n");
     }
-    // After the kills: the way back to the landing zone as one batch.
+    // After the death of the apex: the way back to the landing zone as one batch.
     if let Some(hint) = game.return_hint() {
         text += &format!("{hint}\n");
     }
@@ -159,7 +159,7 @@ impl Session {
 
     /// Several actions in one call, in order, each exactly like its own `act` call (own log
     /// line, own count toward `max_actions`). The batch stops after an action that is rejected,
-    /// ends the game, wakes an enemy in sight, brings an awake enemy into sight, costs a squad
+    /// ends the game, wakes an enemy in sight, brings an awake enemy or the apex into sight, costs a squad
     /// unit HP or its life, kills an enemy, or brings a squad unit to a new mutation level
     /// (`Game::batch_stop_reason`), and before an action when the session's action limit is
     /// reached. It also stops before an `end_turn`, a `play ...` or a `mutate ...` when the active
@@ -319,17 +319,17 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, kills still needed, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), each squad unit's mutation, mutation level, bonuses and open offer (JSON 'mutation', 'mutation_level', 'mutations' and 'mutation_offer'), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more), or after the first kill a FAR SIGN line when there are no signs (JSON 'far_sign'), BLIGHT WARNING lines (JSON 'blight_warnings') and the LANDING ZONE line under the map. The first line also shows KILLS k/3 and the BLIGHT counter with the rounds left until the limit (JSON 'blight': level, limit and rounds_left). Only observe shows the rules; the act result shows the same state without them.",
+            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, the goal, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), each squad unit's mutation, mutation level, bonuses and open offer (JSON 'mutation', 'mutation_level', 'mutations' and 'mutation_offer'), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more), or after the first kill a FAR SIGN line when there are no signs (JSON 'far_sign'), an APEX SIGN line with the direction and distance band of the Brassback while it is alive and out of sight (JSON 'apex': state 'roaming', 'hunting' or 'dead', sign, and hp when it is in sight), BLIGHT WARNING lines (JSON 'blight_warnings') and the LANDING ZONE line under the map. The first line also shows the number of KILLS, the state of the Brassback (APEX) and the BLIGHT counter (JSON 'blight': level, limit and rounds_left). Only observe shows the rules; the act result shows the same state without them.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: mutation bonuses to choose from an open offer ('mutate <key>', 0 AP, listed first with the effect), moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack. A MUTATION line at the end says that the active unit has a free bonus to choose. A move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'.",
+            "description": "List all legal actions for the active unit, with AP cost: mutation bonuses to choose from an open offer ('mutate <key>', 0 AP, listed first with the effect), moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, damage (on the Brassback also what its carapace takes off, e.g. 'carapace -2'), hit chance and its modifiers), cards in hand ('play aim', 'play brace', 'play jab <unit id>' on an adjacent enemy only, with hit chance), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack. A MUTATION line at the end says that the active unit has a free bonus to choose. A move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit, or several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, a squad unit loses HP or dies, an enemy dies, or a squad unit reaches a new mutation level, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done). A turn ends by itself when AP are 0. Do not add end_turn after such an action. The batch also stops before an end_turn, a play or a mutate when the turn passed to another unit by itself since the previous action (not after an end_turn); other actions (go, move, attack, ...) run for the new active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'mutate hide', 'extract' or 'end_turn'. 'mutate <key>' (0 AP) chooses a bonus from the open mutation offer of the active unit. 'go <q> <r>' (not listed) repeats moves toward a known hex along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map. An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy is in sight), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "Do one action for the active unit, or several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, an awake enemy comes into sight, the Brassback comes into sight, a squad unit loses HP or dies, an enemy dies, or a squad unit reaches a new mutation level, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done). A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the Brassback is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play or a mutate when the turn passed to another unit by itself since the previous action (not after an end_turn); other actions (go, move, attack, ...) run for the new active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'mutate hide', 'extract' or 'end_turn'. 'mutate <key>' (0 AP) chooses a bonus from the open mutation offer of the active unit. 'go <q> <r>' (not listed) repeats moves toward a known hex along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map (VICTORY only when the Brassback is dead). An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy is in sight), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "action": { "type": "string", "description": "Action text, or up to 6 action texts separated by ';' (e.g. 'go 0 5; go 1 4'): 'move <q> <r>' (absolute target hex), 'go <q> <r>' (absolute known hex; repeated moves up to the unit's AP),'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim', 'play brace', 'play jab <unit id>' (an adjacent enemy), 'mutate <key>' (a key of the active unit's offer: hide, claw, eye, plates, heart or regrow; 0 AP), 'extract' (on a landing-zone hex) or 'end_turn'." } },
@@ -437,7 +437,7 @@ mod tests {
         assert!(!is_error);
         assert!(text.starts_with("RECENT EVENTS (last 15; use the log tool for more)\n"), "{text}");
         assert!(text.contains("[round 0] The squad lands on the planet"), "{text}");
-        assert!(text.contains("Destroy at least 3 Blightlings and extract at the landing zone.\n"), "{text}");
+        assert!(text.contains("Destroy the Brassback and extract at the landing zone.\n"), "{text}");
         // Blightling a (speed 6) had its turn before Ada, but it is dormant and out of sight.
         assert!(!text.contains("Blightling a's turn"), "{text}");
         assert!(text.contains("[round 1] Round 1: Ada's turn (3 AP)."), "{text}");
@@ -764,11 +764,13 @@ mod tests {
         let mut s = session(1);
         let (text, is_error) = s.call("observe", &json!({}));
         assert!(!is_error);
-        assert!(text.contains("\nENEMIES: 6 remain (3 more kills needed) | in sight: 0 | extracted: none\n"), "{text}");
+        // Six Blightlings and the Brassback.
+        let line = "\nENEMIES: 7 remain (goal: destroy the Brassback, then extract) | in sight: 0 | extracted: none\n";
+        assert!(text.contains(line), "{text}");
         assert!(
             text.contains(
-                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw 4, discard 0 | KILLS 0/3 | BLIGHT 0/12 (limit \
-                 in 14 rounds; at the limit each unit loses 1 HP per turn)\n"
+                "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw 4, discard 0 | KILLS 0 | APEX roaming | BLIGHT 0/12 \
+                 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2 per own kill)\n"
             ),
             "{text}"
         );
@@ -791,8 +793,8 @@ mod tests {
         assert!(tiles.iter().any(|t| t["visibility"] == "unseen" && t.get("terrain").is_none()));
         assert!(tiles.iter().any(|t| t["visibility"] == "visible" && t["terrain"].is_string()));
         assert_eq!(tiles.iter().filter(|t| t["landing"] == true).count(), 12);
-        assert_eq!(json["enemies_remaining"], 6);
-        assert_eq!(json["kills_required"], 3);
+        assert_eq!(json["enemies_remaining"], 7);
+        assert!(json.get("kills_required").is_none());
         assert_eq!(json["blight"], json!({ "level": 0, "limit": 12, "rounds_left": 14 }));
         assert_eq!(json["units"].as_array().unwrap().len(), 3);
         // The actions header shows the piles of the active unit, and extract is listed.
@@ -935,16 +937,19 @@ mod tests {
         let (text, is_error) = act(&mut s, "go 0 0");
         assert!(!is_error, "{text}");
         assert!(text.starts_with("RESULT: Ada goes toward (0, 0): 3 steps, now at (0, 0), AP left: 0."), "{text}");
-        // Her turn ended with the last AP: Cog and Brask extract first, then Ada.
-        for name in ["Cog", "Brask"] {
+        // She came to the landing zone with her last AP: she can still extract in this turn.
+        let list = legal_list(&text);
+        assert!(list.starts_with("LEGAL ACTIONS for Ada [1], AP 0/3 "), "{list}");
+        assert!(list.contains("\n  extract ") && list.contains("\n  end_turn "), "{list}");
+        let mut last = String::new();
+        for name in ["Ada", "Cog", "Brask"] {
             let (text, is_error) = act(&mut s, "extract");
             assert!(!is_error && text.starts_with(&format!("RESULT: {name} extracts at ")), "{text}");
+            last = text;
         }
-        let (text, is_error) = act(&mut s, "extract");
-        assert!(!is_error && text.starts_with("RESULT: Ada extracts at (0, 0)"), "{text}");
-        assert!(text.contains("GAME OVER: RETREAT"), "{text}");
+        assert!(last.contains("GAME OVER: RETREAT"), "{last}");
         let (text, _) = s.call("observe", &json!({}));
-        assert!(text.contains("\"extracted\":[3,2,1]"), "{text}");
+        assert!(text.contains("\"extracted\":[1,3,2]"), "{text}");
     }
 
     #[test]
@@ -1698,6 +1703,102 @@ mod tests {
         assert!(!is_error && text.starts_with(&format!("RESULT: {name} mutates: ")), "{text}");
         assert!(!text.contains("\nMUTATION: "), "{text}");
         assert!(text.contains(&format!("\n      bonuses: {}\n", offer[0])), "{text}");
+    }
+
+    // ----- Slice 8: the apex monster -----
+
+    #[test]
+    fn batch_stops_when_the_brassback_comes_into_sight() {
+        // Each call: the active unit goes to the reachable hex nearest to the apex sign direction, then
+        // ends its turn. The scripts read only what players see.
+        for seed in 1..=30 {
+            let mut s = session(seed);
+            for _ in 0..60 {
+                if s.game.outcome().is_some() {
+                    break;
+                }
+                let ap = s.game.active_ap().unwrap().0 as i32;
+                let ((_, here), _) = active_and_taken(&s);
+                let sign = s.game.snapshot()["apex"]["sign"]["direction"].as_str().map(str::to_string);
+                let names = ["E", "NE", "NW", "W", "SW", "SE"];
+                let step = names.iter().position(|n| Some(*n) == sign.as_deref()).map(|i| brassblight_core::hex::DIRECTIONS[i]);
+                let mut options = go_candidates(&s, ap);
+                if let Some(d) = step {
+                    let goal = Hex::new(here.q + 9 * d.q, here.r + 9 * d.r);
+                    options.sort_by_key(|h| (h.distance(goal), *h));
+                }
+                let Some(to) = options.first().copied() else {
+                    act(&mut s, "end_turn");
+                    continue;
+                };
+                let before = s.actions;
+                let (text, _) = act(&mut s, &format!("go {} {}; end_turn; end_turn", to.q, to.r));
+                if text.starts_with("1) ERROR: ") {
+                    act(&mut s, "end_turn");
+                    continue;
+                }
+                if text.contains("the Brassback came into sight") {
+                    let stopped = stop_line(&text);
+                    assert!(stopped.contains(". Not run: ") && stopped.ends_with("end_turn"), "{stopped}");
+                    assert!(s.actions - before < 3, "{text}");
+                    // It is on the map, in the list of units and no longer a sign.
+                    let snap = s.game.snapshot();
+                    assert!(snap["units"].as_array().unwrap().iter().any(|u| u["id"] == 10 && u["name"] == "Brassback"));
+                    assert!(snap["apex"]["sign"].is_null() && snap["apex"]["hp"].is_u64(), "{}", snap["apex"]);
+                    assert!(!text.contains("\nAPEX SIGN: "), "{text}");
+                    println!("seed {seed}: {stopped}");
+                    return;
+                }
+            }
+        }
+        panic!("no batch stopped for the Brassback in seeds 1-30");
+    }
+
+    #[test]
+    fn observe_shows_the_apex_sign() {
+        let mut s = session(1);
+        let (text, _) = s.call("observe", &json!({}));
+        let line = text.lines().find(|l| l.starts_with("APEX SIGN: ")).expect("an APEX SIGN line");
+        let state: Value = serde_json::from_str(text.split_once("\nJSON STATE\n").unwrap().1).unwrap();
+        let apex = &state["apex"];
+        assert_eq!(apex["state"], "roaming");
+        assert!(apex["hp"].is_null(), "{apex}");
+        let sign = &apex["sign"];
+        let unit = state["units"].as_array().unwrap().iter().find(|u| u["id"] == sign["unit"]).unwrap();
+        assert_eq!(
+            line,
+            format!(
+                "APEX SIGN: the Brassback is to the {} of {} [{}], {} hexes away",
+                sign["direction"].as_str().unwrap(),
+                unit["name"].as_str().unwrap(),
+                sign["unit"],
+                sign["band"].as_str().unwrap()
+            )
+        );
+        // The rules of the apex are in observe, and the act result has the sign without the rules.
+        assert!(text.contains("\nAPEX: the Brassback [10]"), "{text}");
+        let (text, _) = act(&mut s, "end_turn");
+        assert!(text.contains("\nAPEX SIGN: ") && !text.contains("\nAPEX: "), "{text}");
+    }
+
+    #[test]
+    fn slice8_texts_explain_the_apex() {
+        for part in ["destroy the Brassback", "APEX SIGN", "carapace", "grow before you hunt", "the Brassback comes into sight"] {
+            assert!(INSTRUCTIONS.contains(part), "{part}");
+        }
+        assert!(tool_description("observe").contains("APEX SIGN"));
+        assert!(tool_description("actions").contains("carapace"));
+        let exception = "on a landing-zone hex (L) the turn goes on at 0 AP";
+        for text in [INSTRUCTIONS.to_string(), tool_description("act")] {
+            assert!(text.contains(exception) && text.contains("the Brassback comes into sight"), "{text}");
+        }
+        // The old goal is gone from all texts for players.
+        for text in [INSTRUCTIONS.to_string(), tools().to_string()] {
+            assert!(!text.contains("3 kills") && !text.contains("k/3") && !text.contains("kills still needed"), "{text}");
+        }
+        // The numbers in the text are the ones of the rules.
+        let carapace = format!("its carapace takes {} damage off each squad hit", brassblight_core::apex::APEX_CARAPACE);
+        assert!(INSTRUCTIONS.contains(&carapace));
     }
 
     #[test]

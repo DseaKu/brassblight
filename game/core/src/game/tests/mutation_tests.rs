@@ -445,8 +445,9 @@ fn plates_take_one_damage_off_each_enemy_hit() {
     // At least 1 damage.
     let mut g = open_game();
     give(&mut g, 1, Bonus::Plates);
-    assert_eq!([1, 2, 4].map(|n| g.damage_on(g.test_entity(1), n)), [1, 1, 3]);
-    assert_eq!(g.damage_on(g.test_entity(2), 4), 4);
+    let enemy = g.test_entity(5);
+    assert_eq!([1, 2, 4].map(|n| g.damage_on(enemy, g.test_entity(1), n)), [1, 1, 3]);
+    assert_eq!(g.damage_on(enemy, g.test_entity(2), 4), 4);
 }
 
 #[test]
@@ -545,7 +546,8 @@ fn hunt_policy(g: &Game) -> Action {
     }
     let me = g.active_unit();
     let (here, ap) = (g.pos(me), g.vitals(me).ap);
-    let home = g.kills() >= Game::KILLS_REQUIRED || g.round() >= 17 || !g.blight_warnings().is_empty();
+    // The goal of slice 7 was 3 kills.
+    let home = g.kills() >= 3 || g.round() >= 17 || !g.blight_warnings().is_empty();
     if home && legal.contains(&Action::Extract) {
         return Action::Extract;
     }

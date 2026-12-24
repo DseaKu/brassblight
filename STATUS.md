@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-23 22:49 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 03:17 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-23 22:49: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟢 **RUNNING**: cycle 0024, commit (since 03:17, 0 min)
 
-**Next step:** Slice 8: the apex monster "Brassback", and two extract and blight fixes
+**Next step:** Slice 9: salvage wrecks, two strong cards, and three usability fixes
 
-**This run:** started 2026-12-23 22:31, 1 cycles finished, usage $8.08 of $40, time 19 min of 8 h.  
-**Today:** usage $13.73.  
-**Subscription:** session 52% (resets 2026-12-24 02:50, threshold 85%), week 33% (resets 2026-12-29 04:00, threshold 90%). Measured 22:49.
+**This run:** started 2026-12-23 22:50, 1 cycles finished, usage $10.72 of $40, time 4 h 27 min of 8 h.  
+**Today:** usage $10.72.  
+**Subscription:** session 29% (resets 2026-12-24 07:50, threshold 85%), week 35% (resets 2026-12-29 04:00, threshold 90%). Measured 03:17.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0024 | 2026-12-24 02:52 | 26 min | ok | $8.67 (1x) | $1.26 | $0.79 | **$10.72** | Slice 9: salvage wrecks, two strong cards, and three usability fixes |
 | 0023 | 2026-12-23 22:31 | 19 min | ok | $5.98 (1x) | $1.42 | $0.68 | **$8.08** | Slice 8: the apex monster "Brassback", and two extract and blight fixes |
 | 0022 | 2026-12-23 22:04 | 14 min | ok | $3.47 (1x) | $1.28 | $0.91 | **$5.66** | Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix |
 | 0021 | 2026-12-14 19:22 | 17 min | ok | $4.34 (1x) | $1.29 | $0.34 | **$5.98** | Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text |
@@ -25,13 +26,13 @@ _Updated 2026-12-23 22:49 (local time on the dev PC). Written by the harness; do
 | 0015 | 2026-12-10 23:00 | 4 min | ok | - | $0.21 | $0.97 | **$1.18** | Flank bonus +10 instead of +20 |
 | 0014 | 2026-12-10 22:53 | 4 min | ok | - | $0.35 | $1.18 | **$1.53** | A squad unit's turn ends automatically when its AP reaches 0 |
 | 0013 | 2026-12-10 18:23 | 4 min | ok | - | $0.20 | $0.93 | **$1.13** | Blightlings get 12 HP and deal 3 damage |
-| 0012 | 2026-12-10 18:12 | 6 min | ok | - | $0.23 | $1.52 | **$1.75** | Enemies use their spare AP to step to a better attack, and THREATS shows the step |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-23 | 2 | $13.73 | 45 min | 4 h 33 min |
+| 2026-12-24 | 1 | $10.72 | 31 min | - |
+| 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
 | 2026-12-12 | 2 | $16.20 | 39 min | - |
@@ -42,13 +43,13 @@ _Updated 2026-12-23 22:49 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 2 | $9.45 | 13% | 12 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 30% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 19% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 2 | $1.59 | 2% | 2 min |
-| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 20% | 3 min |
+| builder | claude-opus-5-6 / medium | 3 | $18.13 | 22% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 26% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 17% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 3 | $2.38 | 3% | 2 min |
+| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 18% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 20 | $5.77 | 8% | 3 min |
+| player | haiku / low | 24 | $7.04 | 9% | 3 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 5% | 1 min |
 
 ---
