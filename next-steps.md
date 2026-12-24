@@ -1,102 +1,107 @@
-# Next step: Slice 19: make supply caches pay off with one-use items, and clear blight texts
+# Next step: Slice 20: replace the bore item with a steam trap, and make the carapace text clear
 
 ## Why
-- **MVP 1–4 features are in the build.** This step improves the run rewards of design §3.2. It supports pillar 2, "Grow before you hunt".
-- **Caches do not pay off.**
-  - `slice18_measurements`: `grow` wins 30 of 100 games. `loot` wins 10 of 100 games.
-  - The builder did not examine the cause.
-  - `loot` searches all 4 caches and then 2 wrecks. The walk time is a possible cause.
-- **Cache cards can block a hand.**
-  - p3 log: Cog gets `bore, bore`. Cog then discards `jab, brace` because of the hand limit.
-  - Cog then keeps `bore, bore` for the remaining turns. Cog draws no new cards.
-  - The apex is not in range, so `bore` has no use.
-  - Design §3.2 has one-use items. Items outside the deck fix this problem.
-- **Players use few caches.**
-  - Each player searches only 1 cache.
-  - No player plays `surge` or `bore`.
-- **Players do not know when a unit turns.**
-  - p2 and p4 ask for the number of rounds.
-  - p3 does not know why mutation rises without kills.
-- **Two other texts confuse players.**
-  - p1 and p2 do not understand `damage -0`. The p2 log shows that the damage math is correct.
-  - p2 and p4 do not know if a roaming apex stops `repair`.
+- **MVP 1–4 features are in the build.** This step uses design §3.2: "One-use items, for example traps". It supports pillar 1, "Hunt the apex", and pillar 2, "Grow before you hunt".
+- **Caches still do not pay off.** `slice19_measurements` gives `grow` 30 victories and `loot2` 23 victories. Slice 19 missed its target.
+- **`bore` is a weak item and a trap for the player.**
+  - On Rustmoor, the carapace is 1. A unit with mutation level 1 ignores it fully.
+  - `play bore` stays legal for this unit (`game.rs`, `Card::Bore`). The code checks only for an apex with a carapace in sight.
+  - The player then loses 1 AP and 1 use for no effect.
+  - In p1 and p3, Brask finds `bore x3` and never plays it.
+- **The fight repeats the same actions.**
+  - p4: "many turns were the same attack-attack-end cycle".
+  - p3: "Many turns were one or two attacks with misses".
+  - A trap adds a choice of position.
+- **All 4 players do not understand the carapace note.** They ask why "mutation level 1 ignores it".
+- **The boiler text is not exact.** p4 sees the new speed at once. The text says "from the next turn".
 
 ## Tasks
 
-### A. One-use items (`cards.rs`, `cache.rs`, `game.rs`)
-1. A card cache puts 2 uses of `surge` or `bore` into a new unit list, `items`.
-   - Items are not in the hand, the draw pile or the discard pile.
-   - Items do not count for the hand limit.
-   - `end_turn`, `salvage` and the hand limit do not discard items.
-2. `play surge` and `play bore` keep their names, AP costs and conditions.
-   - Each play removes 1 use.
-   - The effect still ends with the turn.
-3. Only the unit that searches can use its items. A turned pilot and a new expedition have no items.
-4. Show the items:
-   - UNITS in text mode, for example `items: bore x2`.
-   - JSON: `items` for each unit.
-   - Window mode: the panel. The player plays an item in the same way as a card.
-5. Update these texts to say "one-use item": the rules lines, the `search` description, the result message and the illegal reasons.
+### A. Replace `bore` with `trap` (`cards.rs`, `cache.rs`, `game.rs`)
+1. Remove `bore`: the card, its rules, its texts, its script rule in `apex_tests.rs` and its tests.
+2. Every planet then has these caches: `surge`, `trap`, boiler and barrel.
+3. A `trap` cache gives `ITEM_USES` uses, in the same way as the other one-use item.
 
-### B. Make the growth pay off
-6. In `apex_tests.rs`, add the script `loot2`.
-   - It searches the 2 caches nearest to (0, 0).
-   - It then plays as `grow`.
-7. Add the ignored test `slice19_measurements`. It reports the full result text for `grow`, `loot2` and `loot`.
-   - Use Rustmoor and seeds 1–100.
-8. Target: `loot2` wins at least as many games as `grow`.
-9. First, measure with only Tasks 1–5. If `loot2` misses the target, add these changes one at a time. Keep each change, and stop at the target.
-   1. Set the cache distance to 3–6.
-   2. Give 3 uses for each card cache.
-   3. `search` also gives the unit +4 HP, up to its max HP. All texts must say this.
-10. Report the numbers after each change. Write them in the doc comment of the test.
-    - If all changes miss the target, keep them and report this.
+### B. Trap rules
+4. Add the action `play trap <q> <r>`. It costs 1 AP and 1 use.
+5. The target hex must be adjacent to the unit and passable. It must have no unit and no trap.
+6. The action list shows each legal target hex.
+7. A trap stays on the map until an enemy triggers it.
+8. A trap triggers when an enemy completes a move to the trap hex or to an adjacent hex.
+   - This applies to Blightlings, the apex and turned pilots. It does not apply to squad units.
+   - Put the check in the common move code. Then hunt moves and roam moves both use it.
+   - One move triggers only one trap.
+9. The effect:
+   - The enemy takes `TRAP_DAMAGE` = 4. This damage ignores the carapace.
+   - The enemy loses all its remaining AP, and its turn ends.
+   - A roaming apex starts to hunt. A dormant enemy wakes.
+10. The event always appears, also outside sight. Example: `The trap at (2, -1) snaps: Brassback [10] takes 4 damage. HP 24/28.`
+11. A trap can kill.
+    - The unit that placed the trap gets the kill and the mutation. A unit that left the map gets nothing.
+    - The squad collects the materials as usual.
+    - **Caution:** `destroy` assumes that the active unit never dies in its own turn. A trap breaks this rule. Correct the turn order for this case.
 
-### C. Texts
-11. **Turn estimate** (`game.rs`, `panel.rs`):
-    - For each squad unit, show the rounds until it turns without new kills.
-    - Example: `mutation 12, turns in 3 rounds without kills`.
-    - Use the same rule as the blight. Include the rounds before the blight starts.
-    - Add the value to the JSON state.
-12. **Carapace:** If the carapace takes off 0 damage, use this form: `carapace 1: no effect (mutation level 2 ignores it)`.
-    - Name the piercer in the same way, if it applies.
-    - Keep the present form if the carapace takes off damage.
-13. **Awake rule:** In the rules text for `repair` and for the hand, add one sentence. A dormant enemy and a roaming apex are not awake.
-    - Check this against the code first.
+### C. Show the traps
+12. **Text mode:** Show each trap on the map with an unused glyph, for example `T`. Add a TRAPS line.
+13. **JSON:** Add `traps` with the position and the unit id of the owner.
+14. **THREATS:** If a trap stops the planned path of an enemy, show `[trap at (q, r) stops it]`. Do not show an attack or `(lethal)` for this enemy.
+15. **Window mode:**
+    - Add a `trap` sprite in `game/sprites`. Add its entry to `assets/manifest.toml` with status `draft`.
+    - The player presses the item key and then clicks a target hex. `Esc` cancels.
+    - The panel shows the trap items.
+
+### D. Measure
+16. Change the script rules in `apex_tests.rs`. A unit with a trap places it if all these conditions apply:
+    - The apex hunts, is in sight and is 5 hexes or less from the unit.
+    - A legal target hex is 2 hexes or more from the apex.
+    - No other trap is on the map.
+    - The script then selects the legal target hex nearest to the apex.
+17. Add the ignored test `slice20_measurements` for `grow`, `loot2` and `loot`. Use Rustmoor and seeds 1–100.
+    - Also report the number of traps that the units place and trigger.
+18. Target: `loot2` wins at least as many games as `grow`, and 60 games or fewer.
+19. If `loot2` wins fewer games than `grow`, set `TRAP_DAMAGE` to 6. If it wins more than 60, set it to 3.
+20. Write the numbers in the doc comment of the test. If you miss the target, report this.
+
+### E. Texts
+21. Change the carapace note for the mutation case. Example: `carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)`.
+22. Add this fact to the level-up event on planets with a carapace. Example: `Cog reaches mutation level 1 (its hits now ignore 1 carapace point).`
+23. Change the boiler text: `+1 max AP from the next turn of the unit on and -2 speed from the next round on (speed sets only the turn order)`. Check this against the code first.
+24. Update the rules text, the tool descriptions and `game/render/README.md` for the trap.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- You can change old test expectations only for the items, the new texts and the cache values of Task 9.
+- You can change old test expectations only for `bore`, the trap and the new texts.
 - **Core tests to add:**
-  - `search` on a card cache does not change the hand, the draw pile or the discard pile.
-  - Items stay after `end_turn`, after `salvage` and after the start of the next turn.
-  - Each `play surge` and `play bore` removes 1 use. With 0 uses, the action is illegal.
-  - A unit with items draws cards as usual.
-  - A new expedition has no items.
-  - The turn estimate is correct before and after the blight starts.
-  - A unit with an estimate of 1 turns at its turn in the next round.
-  - The carapace note has the correct form for full and partial effect.
-  - If you use Task 9.3, `search` does not give more than max HP.
+  - `play trap` removes 1 use and 1 AP.
+  - It is illegal on a non-adjacent hex, a blocked hex, a unit hex and a trap hex.
+  - An enemy move next to a trap triggers it. A squad move does not.
+  - The trap damage ignores the carapace.
+  - The triggered enemy makes no attack in that turn.
+  - A trap starts the hunt of a roaming apex.
+  - A trap kills an active enemy. The next unit then gets its turn.
+  - A trap kills the apex. The game shows the return message.
+  - The owner gets the kill mutation.
+  - THREATS shows the trap stop.
+  - Two runs with the same seed and actions give the same result.
 - **Render tests to add:**
-  - The panel shows the items and the turn estimate.
-  - The player can play an item in the window mode.
+  - The map shows a trap.
+  - The player places a trap with the item key and a click.
   - The panel does not cut the warnings in random games.
-- Make one screenshot of a unit with items. Report what you see.
-- Update `game/render/README.md`.
+- Make one screenshot with a trap on the map. Report what you see.
 
 ## Out of scope
-- Changes to the apex, Blightling, squad, market, mutation or blight values.
+- Changes to the apex, Blightling, squad, market, mutation, blight or carapace values.
 - Changes to the hand limit, the keep rule or the deck contents.
-- Traps, the escape device, ship upgrades, sensors and saved games.
-- New enemy types, new AI behaviour and changes to the apex roam.
-- New sprites, sound and animations.
+- Enemy AI that avoids traps. Other trap types.
+- The escape device, ship upgrades, sensors and saved games.
+- New enemy types, new animations and sound.
 - A change of a manifest status to `approved`.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
 - These player reports need no change:
-  - p1, flank is not explained: the HIT CHANCE rules line explains it.
-  - p3, the Brask deck looks stuck: a full kept hand draws no cards. This is the intended rule.
-  - p3, `CACHES` does not show `searched`: the code shows it.
-  - p4, `play aim` without a target: the warning is correct.
-  - p4, successful actions in an error block: the batch contains a rejected action.
+  - p1, the Regrowth warning: the offer text shows the current mutation of the unit.
+  - p1, "1 bonus to choose" at level 3: one choice is open.
+  - p2, `aim` without a target: the action list already shows the warning.
+  - p3, `go` uses all AP before `search`: this is the normal AP rule.
+  - p3 and p4, lost cards at the end of a turn: the keep rule stays.

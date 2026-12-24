@@ -183,32 +183,32 @@ fn the_events_and_the_outcome_name_the_apex_and_give_its_parts() {
 // ----- Carapace -----
 
 #[test]
-fn the_carapace_note_also_shows_0() {
+fn the_carapace_note_says_when_it_has_no_effect() {
     // (planet, mutation level, note of an attack, note of a jab)
     let cases = [
         (
             Planet::Rustmoor,
             1,
-            " (carapace 1, mutation level 1 ignores 1: damage -0)",
-            " (carapace 1, mutation level 1 ignores 1: damage -0)",
+            ", carapace 1: no effect (mutation level 1 ignores it)",
+            ", carapace 1: no effect (mutation level 1 ignores it)",
         ),
         (
             Planet::Rustmoor,
             2,
-            " (carapace 1, mutation level 2 ignores 1: damage -0)",
-            " (carapace 1, mutation level 2 ignores 1: damage -0)",
+            ", carapace 1: no effect (mutation level 2 ignores it)",
+            ", carapace 1: no effect (mutation level 2 ignores it)",
         ),
         (
             Planet::Ironreach,
             2,
             " (carapace 3, mutation level 2 ignores 2: damage -1)",
-            " (carapace 3, mutation level 2 ignores 2: damage -0, minimum 1 damage)",
+            ", carapace 3: no effect (minimum 1 damage)",
         ),
         (
             Planet::Ironreach,
             3,
-            " (carapace 3, mutation level 3 ignores 3: damage -0)",
-            " (carapace 3, mutation level 3 ignores 3: damage -0)",
+            ", carapace 3: no effect (mutation level 3 ignores it)",
+            ", carapace 3: no effect (mutation level 3 ignores it)",
         ),
         (Planet::Fumefen, 0, "", ""),
     ];

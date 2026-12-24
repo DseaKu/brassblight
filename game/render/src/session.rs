@@ -326,7 +326,7 @@ impl Session {
         let command = match self.campaign.expedition() {
             Some(game) => {
                 let view = View::from_game(game);
-                key_command(key, view.active().map(|u| u.hand()).unwrap_or_default(), &legal_actions(game))
+                key_command(key, &view.active().map(|u| u.playable()).unwrap_or_default(), &legal_actions(game))
             }
             None => match key {
                 Key::Launch => return self.ship_act(ShipAction::Launch),
@@ -935,6 +935,49 @@ mod tests {
         s.key(Key::Search);
         assert!(s.message.contains(" searches the supply cache at "), "{}", s.message);
         assert!(s.game().caches().iter().any(|c| c.searched));
+    }
+
+    /// The number key after the hand plays the one-use item: one use goes, the hand stays, and without a use
+    /// the key has no function.
+    #[test]
+    fn a_number_key_plays_an_item() {
+        let mut s = Session::flying(1);
+        let surge = |c: &&crate::view::CacheView| c.content == "surge" && !c.searched;
+        // The first seed in which a unit searches a surge cache and has AP left.
+        let found = (1..=40).any(|seed| {
+            s = Session::flying(seed);
+            let Some(at) = View::from_game(s.game()).caches.iter().find(surge).map(|c| c.pos) else { return false };
+            for _ in 0..40 {
+                if s.campaign.expedition().is_none() {
+                    return false;
+                }
+                if legal_actions(s.game()).contains(&Action::Search) {
+                    s.key(Key::Search);
+                    return s.campaign.expedition().is_some()
+                        && View::from_game(s.game()).active().is_some_and(|u| !u.items.is_empty());
+                }
+                if s.campaign.expedition_act(&Action::Go { to: at }).is_err() {
+                    s.campaign.expedition_act(&Action::EndTurn).unwrap();
+                }
+            }
+            false
+        });
+        assert!(found, "a unit with surge and AP");
+        let active = |s: &Session| View::from_game(s.game()).active().unwrap().clone();
+        let before = active(&s);
+        let uses = before.items[0].uses;
+        let slot = before.hand().len() + 1;
+        // The panel names the same key.
+        let (_, rows) = screen_rows(&s);
+        assert!(rows.iter().any(|r| r.text.starts_with(&format!("key {slot} ")) && r.text.contains("play surge")), "{rows:#?}");
+        for left in (0..uses).rev() {
+            s.key(Key::Slot(slot));
+            let unit = active(&s);
+            assert_eq!((unit.id, unit.hand()), (before.id, before.hand()), "{}", s.message);
+            assert_eq!(unit.items.first().map_or(0, |i| i.uses), left, "{}", s.message);
+        }
+        s.key(Key::Slot(slot));
+        assert_eq!(s.message, format!("No card in hand slot {slot}."));
     }
 
     #[test]

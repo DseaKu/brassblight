@@ -167,15 +167,15 @@ fn an_open_offer_shows_the_number_of_bonuses_to_choose() {
     g.test_set_blight(9);
     g.update_mutation_level(ada);
     for left in [", 3 bonuses to choose)", ", 2 bonuses to choose)", ", 1 bonus to choose)"] {
-        let text = format!("mutation 9/15 (level 3, all 3 bonus levels reached{left}");
+        let text = format!("mutation 9/15, turns in 6 rounds without kills (level 3, all 3 bonus levels reached{left}");
         assert!(line(&g).contains(&text), "{text}: {}", line(&g));
         choose(&mut g);
     }
-    assert!(line(&g).contains("mutation 9/15 (level 3, all 3 bonus levels reached) "), "{}", line(&g));
+    assert!(line(&g).contains(" without kills (level 3, all 3 bonus levels reached) "), "{}", line(&g));
     // Also for an unstable unit.
     let mut g = game_with(Model::Strider, None, &[]);
     g.test_set_blight(13);
     g.update_mutation_level(ada);
-    let text = "mutation 13 (unstable, turns at 15, level 3, 3 bonuses to choose)";
+    let text = "mutation 13, turns in 2 rounds without kills (unstable, turns at 15, level 3, 3 bonuses to choose)";
     assert!(line(&g).contains(text), "{}", line(&g));
 }

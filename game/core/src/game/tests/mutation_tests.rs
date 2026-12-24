@@ -354,16 +354,72 @@ fn mutate_is_listed_first_and_blocks_nothing() {
     assert_eq!(g.mutation_note(), None);
 }
 
+/// The estimate of each unit names the round in which it really turns, in each turn of a game without new
+/// kills: before the blight starts, while it rises, and up to the last round.
+#[test]
+fn the_turn_estimate_names_the_round_in_which_the_unit_turns() {
+    // (unit, kills, estimate in round 1): the blight is 1 in round 6, so the mutation is 15 in round 20 - 2 per kill.
+    let units = [(1, 1, 17), (2, 3, 13), (3, 0, 19)];
+    let mut g = open_game();
+    for (id, kills, rounds) in units {
+        state_mut(&mut g, id).kills = kills;
+        assert_eq!(g.turns_in(g.test_entity(id)), Some(rounds), "unit {id}");
+    }
+    // Each squad turn until round 14, in which Brask turns.
+    let brask = g.test_entity(2);
+    while g.round() < 14 {
+        let round = g.round();
+        for (id, _, rounds) in units {
+            let expected = 1 + rounds - round;
+            assert_eq!(g.turns_in(g.test_entity(id)), Some(expected), "unit {id}, round {round}");
+            let snap = g.snapshot();
+            let unit = snap["units"].as_array().unwrap().iter().find(|u| u["id"] == id).unwrap();
+            assert_eq!(unit["turns_in"], expected);
+        }
+        assert!(!g.is_turned(brask));
+        // The estimate is 1 in the round before the turn.
+        assert_eq!(g.turns_in(brask) == Some(1), round == 13);
+        g.test_act("end_turn");
+    }
+    assert_eq!((active_name(&g), g.is_turned(brask), g.turns_in(brask)), ("Ada", false, Some(0)));
+    while !g.is_turned(brask) {
+        g.test_act("end_turn");
+    }
+    // Brask has the last turn of the round, so the round of the event counts.
+    let turned = g.events().iter().find(|e| e.text.starts_with("Brask mutates completely at ")).expect("an event").round;
+    assert_eq!((turned, g.turns_in(brask)), (14, None));
+}
+
+#[test]
+fn the_turn_estimate_is_never_before_the_next_turn_of_the_unit() {
+    // Mutation 15 after a kill: the active unit turns in the next round, a unit still to act in this round.
+    let mut g = open_game();
+    g.test_set_blight(TURN_LIMIT);
+    assert_eq!([1, 2].map(|id| g.turns_in(g.test_entity(id))), [Some(1), Some(0)]);
+    let line = |g: &Game, id: u32| lines_with(g, &format!("  [{id}] ")).remove(0);
+    assert!(line(&g, 1).contains("mutation 15, turns in 1 round (unstable"), "{}", line(&g, 1));
+    assert!(line(&g, 2).contains("mutation 15, turns in this round (unstable"), "{}", line(&g, 2));
+    // The same round as in the BLIGHT WARNING.
+    for w in g.blight_warnings() {
+        assert_eq!(Some(w.turn_round - g.round()), g.turns_in(g.test_entity(w.unit)));
+    }
+    // One round before the limit; an enemy has no estimate.
+    g.test_set_blight(TURN_LIMIT - 1);
+    assert!(line(&g, 2).contains("mutation 14, turns in 1 round without kills (unstable"), "{}", line(&g, 2));
+    assert_eq!(g.turns_in(g.test_entity(4)), None);
+}
+
 #[test]
 fn state_and_rules_show_the_mutation() {
     let mut g = open_game();
     let line = |g: &Game, id: u32| lines_with(g, &format!("  [{id}] ")).remove(0);
-    assert!(line(&g, 1).ends_with("  range 4  mutation 0/15 (level 0, next at 3) <- active"), "{}", line(&g, 1));
+    assert!(line(&g, 1).ends_with("  range 4  mutation 0/15, turns in 19 rounds without kills (level 0, next at 3) <- active"), "{}", line(&g, 1));
     g.test_set_blight(1);
     state_mut(&mut g, 3).kills = 2;
     let cog = g.test_entity(3);
     g.update_mutation_level(cog);
-    assert!(line(&g, 3).ends_with("  mutation 5/15 (level 1, next at 6, 1 bonus to choose)"), "{}", line(&g, 3));
+    let text = "  mutation 5/15, turns in 10 rounds without kills (level 1, next at 6, 1 bonus to choose)";
+    assert!(line(&g, 3).ends_with(text), "{}", line(&g, 3));
     let offer = state(&g, 3).offer.clone();
     let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions());
     assert!(g.render_text_compact().lines().any(|l| l == shown), "{shown}");
@@ -379,22 +435,19 @@ fn state_and_rules_show_the_mutation() {
     assert_eq!(unit["mutation_offer"], serde_json::json!([]));
     // At level 3 (the last bonus level), then unstable, then at the turn limit and above.
     g.test_set_blight(5);
-    assert!(line(&g, 3).contains("mutation 9/15 (level 3, all 3 bonus levels reached)"), "{}", line(&g, 3));
+    let shows = |g: &Game, text: &str| assert!(line(g, 3).contains(text), "{text}: {}", line(g, 3));
+    shows(&g, "mutation 9/15, turns in 6 rounds without kills (level 3, all 3 bonus levels reached)");
     g.test_set_blight(7);
-    assert!(line(&g, 3).contains("mutation 11/15 (level 3, all 3 bonus levels reached)"), "{}", line(&g, 3));
+    shows(&g, "mutation 11/15, turns in 4 rounds without kills (level 3, all 3 bonus levels reached)");
     g.test_set_blight(9);
-    assert!(line(&g, 3).contains("mutation 13 (unstable, turns at 15, level 3)"), "{}", line(&g, 3));
+    shows(&g, "mutation 13, turns in 2 rounds without kills (unstable, turns at 15, level 3)");
     // Regrowth is off from mutation 12 on.
     g.test_set_blight(8);
-    assert!(line(&g, 3).contains("mutation 12 (unstable, turns at 15, level 3)"), "{}", line(&g, 3));
+    shows(&g, "mutation 12, turns in 3 rounds without kills (unstable, turns at 15, level 3)");
     state_mut(&mut g, 3).bonuses = vec![Bonus::Regrow];
-    assert!(line(&g, 3).contains("mutation 12 (unstable, turns at 15, level 3; Regrowth is off)"), "{}", line(&g, 3));
+    shows(&g, "mutation 12, turns in 3 rounds without kills (unstable, turns at 15, level 3; Regrowth is off)");
     g.test_set_blight(12);
-    let text = line(&g, 3);
-    assert!(
-        text.contains("mutation 16 (unstable, turns at the start of its next turn, level 3; Regrowth is off)"),
-        "{text}"
-    );
+    shows(&g, "mutation 16, turns in 1 round (unstable, turns at the start of its next turn, level 3; Regrowth is off)");
     g.test_set_blight(5);
     assert!(!line(&g, 3).contains("Regrowth is off"), "{}", line(&g, 3));
     // Enemies have no mutation.

@@ -187,10 +187,12 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
             g.test_act("mutate claw");
         }
         // The Brassback has carapace 1, so a higher level ignores no more than level 1.
-        let ignored = if level > 0 { format!(", mutation level {level} ignores 1") } else { String::new() };
-        let note = format!(" (carapace 1{ignored}: damage -{})", Game::SQUAD_DAMAGE + u32::from(claw) - damage);
-        let minimum = if level < 1 { ", minimum 1 damage" } else { "" };
-        let jab = format!("1 damage (carapace 1{ignored}: damage -0{minimum})");
+        let no_effect = format!(", carapace 1: no effect (mutation level {level} ignores it)");
+        let (note, jab) = if level > 0 {
+            (no_effect.clone(), format!("1 damage{no_effect}"))
+        } else {
+            (" (carapace 1: damage -1)".to_string(), "1 damage, carapace 1: no effect (minimum 1 damage)".to_string())
+        };
         let info = info_for(&g, "attack 10");
         assert!(info.description.contains(&format!(", {damage} damage{note}, ")), "{}", info.description);
         // A jab always does at least 1 damage, and the carapace never raises it.
@@ -211,9 +213,9 @@ fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() 
     // (mutation level, action, damage and note)
     let cases = [
         (0, "attack 10", "2 damage (carapace 1: damage -1)"),
-        (0, "play jab 10", "1 damage (carapace 1: damage -0, minimum 1 damage)"),
-        (1, "attack 10", "3 damage (carapace 1, mutation level 1 ignores 1: damage -0)"),
-        (2, "attack 10", "3 damage (carapace 1, mutation level 2 ignores 1: damage -0)"),
+        (0, "play jab 10", "1 damage, carapace 1: no effect (minimum 1 damage)"),
+        (1, "attack 10", "3 damage, carapace 1: no effect (mutation level 1 ignores it)"),
+        (2, "attack 10", "3 damage, carapace 1: no effect (mutation level 2 ignores it)"),
     ];
     for (level, action, text) in cases {
         let mut g = open_game_with_apex(Hex::new(-1, 0));
@@ -238,6 +240,28 @@ fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() 
     for part in ["The HP of the apex does not change its carapace.", note] {
         assert!(rules.contains(part), "{part}: {rules}");
     }
+}
+
+// ----- The awake rule -----
+
+/// The texts say that a dormant enemy and a roaming apex are not awake: they stop no repair, and the unit keeps
+/// its hand. A hunting apex on the same hex does both.
+#[test]
+fn a_roaming_apex_and_a_dormant_enemy_are_not_awake() {
+    let mut g = open_game_with_apex(Hex::new(-5, 0));
+    g.test_place(4, Hex::new(5, -5));
+    assert!(g.is_roaming(g.test_entity(APEX_ID)) && g.is_dormant(g.test_entity(4)));
+    assert!(g.in_sight(g.test_entity(APEX_ID)) && g.in_sight(g.test_entity(4)));
+    g.test_set_hp(1, 3);
+    assert_eq!(g.hand_fate(3), HandFate::KeepNoEnemy);
+    assert!(action_texts(&g).contains(&"repair".to_string()));
+    let text = g.render_text();
+    assert!(text.contains("a dormant enemy and a roaming apex are not awake, so they do not stop a repair"), "{text}");
+    assert_eq!(text.to_lowercase().matches("a dormant enemy and a roaming apex are not awake").count(), 3);
+    g.test_wake(APEX_ID);
+    g.test_set_awake_enemy_at_turn_start(true);
+    assert_eq!(g.hand_fate(3), HandFate::Discard);
+    assert!(g.test_rejection("repair").contains("the awake enemy Brassback [10] is too near (distance 5)"));
 }
 
 // ----- The turn number -----
@@ -412,11 +436,14 @@ enum Script {
     Rush,
     /// Salvages the `GROW_WRECKS` wrecks nearest to the landing zone first, then goes to the apex.
     Grow,
+    /// Searches the `LOOT2_CACHES` supply caches nearest to (0, 0) first, then plays like `Grow` (slice 19).
+    Loot2,
     /// Searches all supply caches first, then plays like `Grow` (slice 18).
     Loot,
 }
 
-/// The scripts of the balance tables. `Loot` is only in `slice18_measurements`.
+const LOOT2_CACHES: usize = 2;
+/// The scripts of the balance tables. `Loot2` and `Loot` are only in the measurements of slices 18 and 19.
 const SCRIPTS: [Script; 2] = [Script::Rush, Script::Grow];
 const GROW_WRECKS: usize = 2;
 /// From this round on the scripts go home: one round before the blight turns every unit.
@@ -427,6 +454,7 @@ impl Script {
         match self {
             Script::Rush => "rush",
             Script::Grow => "grow",
+            Script::Loot2 => "loot2",
             Script::Loot => "loot",
         }
     }
@@ -438,12 +466,16 @@ impl Script {
             return Vec::new();
         }
         let near = |h: &Hex| (h.distance(ORIGIN), *h);
-        if self == Script::Loot {
-            let mut caches: Vec<Hex> = g.caches().iter().filter(|c| !c.searched).map(|c| c.pos).collect();
-            caches.sort_by_key(near);
-            if !caches.is_empty() {
-                return caches;
-            }
+        let wanted = match self {
+            Script::Loot => g.caches().len(),
+            Script::Loot2 => LOOT2_CACHES,
+            Script::Rush | Script::Grow => 0,
+        };
+        let mut caches: Vec<Cache> = g.caches().to_vec();
+        caches.sort_by_key(|c| near(&c.pos));
+        let caches: Vec<Hex> = caches.into_iter().take(wanted).filter(|c| !c.searched).map(|c| c.pos).collect();
+        if !caches.is_empty() {
+            return caches;
         }
         let mut wrecks: Vec<Wreck> = g.wrecks().to_vec();
         wrecks.sort_by_key(|w| near(&w.pos));
@@ -470,7 +502,7 @@ fn site_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
 /// possible, else on the enemy with the lowest HP; patch a unit that misses all the HP of a patch; else jab;
 /// else repair when the unit misses all the HP of a repair and no unit has a blight warning; else brace; else
 /// walk (or climb) to the target: an open site of the plan (`Script::open_sites`), then the apex. Only `Loot`
-/// gets Surge and Bore, so these rules do not change `Rush` and `Grow`. The script
+/// and `Loot2` get Surge and Bore, so these rules do not change `Rush` and `Grow`. The script
 /// reads the map and the position of the apex directly: the signs give a player nearly the same. After
 /// the apex kill, at a blight warning or from `HOME_ROUND` on, the squad goes home and extracts.
 fn apex_policy(g: &Game, script: Script) -> Action {
@@ -736,6 +768,31 @@ fn slice17_tuning_table() {
 fn slice18_measurements() {
     std::thread::scope(|s| {
         for script in [Script::Grow, Script::Loot] {
+            s.spawn(move || {
+                let result = measure_apex(1..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
+                println!("{}", result.text);
+            });
+        }
+    });
+}
+
+/// The supply caches of slice 19 (one-use items) on Rustmoor. Target: `loot2` wins at least as many games as
+/// `grow`. No change of the step meets it, so the step keeps all of them.
+///
+/// Victories of 100 for `(grow, loot2, loot)` after each change (each row also has the changes above it):
+///
+/// | Change | grow | loot2 | loot |
+/// |---|---|---|---|
+/// | slice 18: 2 cards in the hand, distance 4-8 | 30 | - | 10 |
+/// | one-use items, 2 uses | 30 | 18 | 3 |
+/// | cache distance 3-6 | 30 | 22 | 18 |
+/// | 3 uses | 30 | 23 | 24 |
+/// | `search` gives +4 HP | 30 | 23 | 24 |
+#[test]
+#[ignore = "numbers for the report, no check"]
+fn slice19_measurements() {
+    std::thread::scope(|s| {
+        for script in [Script::Grow, Script::Loot2, Script::Loot] {
             s.spawn(move || {
                 let result = measure_apex(1..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
                 println!("{}", result.text);

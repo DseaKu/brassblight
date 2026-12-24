@@ -1,6 +1,7 @@
 //! Supply caches: crates of an earlier expedition. The squad knows the hex and the content of each one
-//! from the start. A squad unit on a cache can search it one time: a card cache puts `CACHE_CARDS` cards
-//! into its hand, and a perk cache gives this unit a perk. Cards and perks are only for this run.
+//! from the start. A squad unit on a cache can search it one time: an item cache gives
+//! this unit `ITEM_USES` uses of a one-use item, and a perk cache gives it a perk. Items and perks are only
+//! for this run. Each search also gives the unit `SEARCH_HP` HP, up to its max HP.
 //!
 //! This module has the constants, the contents, the perks and the placement. `Game` applies the `search`
 //! action.
@@ -18,12 +19,14 @@ use std::fmt;
 /// The number of caches of a map.
 pub const CACHE_COUNT: usize = 4;
 /// Caches are at a distance in this range from (0, 0).
-pub const CACHE_MIN_DISTANCE: i32 = 4;
-pub const CACHE_MAX_DISTANCE: i32 = 8;
+pub const CACHE_MIN_DISTANCE: i32 = 3;
+pub const CACHE_MAX_DISTANCE: i32 = 6;
 /// Caches are at least this far from each other, when the map has such a hex.
 pub const CACHE_SPACING: i32 = 4;
-/// The number of cards that one card cache gives.
-pub const CACHE_CARDS: usize = 2;
+/// The uses of the item that one item cache gives.
+pub const ITEM_USES: usize = 3;
+/// HP that each `search` also gives to the unit, up to its max HP.
+pub const SEARCH_HP: u32 = 4;
 /// The glyph on the map in the text mode.
 pub const CACHE_GLYPH: char = 'C';
 /// Max AP that the perk boiler gives, and the speed that it takes.
@@ -75,28 +78,28 @@ pub fn perk_keys(perks: &[Perk]) -> String {
     perks.iter().map(|p| p.key()).collect::<Vec<_>>().join(", ")
 }
 
-/// What a cache gives. In the JSON state it is the key of the card or of the perk.
+/// What a cache gives. In the JSON state it is the key of the item or of the perk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheContent {
-    /// `CACHE_CARDS` copies of this card.
-    Cards(Card),
+    /// `ITEM_USES` uses of this one-use item.
+    Item(Card),
     Perk(Perk),
 }
 
 impl CacheContent {
     pub fn key(self) -> &'static str {
         match self {
-            CacheContent::Cards(card) => card.key(),
+            CacheContent::Item(item) => item.key(),
             CacheContent::Perk(perk) => perk.key(),
         }
     }
 }
 
-/// `2 surge cards` or `perk boiler`.
+/// `one-use item surge x2` or `perk boiler`.
 impl fmt::Display for CacheContent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CacheContent::Cards(card) => write!(f, "{CACHE_CARDS} {card} cards"),
+            CacheContent::Item(item) => write!(f, "one-use item {item} x{ITEM_USES}"),
             CacheContent::Perk(perk) => write!(f, "perk {perk}"),
         }
     }
@@ -117,13 +120,13 @@ pub struct Cache {
     pub searched: bool,
 }
 
-/// The contents on a planet whose apex has this carapace. Bore has no use without a carapace, so both card
+/// The contents on a planet whose apex has this carapace. Bore has no use without a carapace, so both item
 /// caches then have surge.
 pub fn contents(carapace: u32) -> [CacheContent; CACHE_COUNT] {
     let second = if carapace > 0 { Card::Bore } else { Card::Surge };
     [
-        CacheContent::Cards(Card::Surge),
-        CacheContent::Cards(second),
+        CacheContent::Item(Card::Surge),
+        CacheContent::Item(second),
         CacheContent::Perk(Perk::Boiler),
         CacheContent::Perk(Perk::Barrel),
     ]

@@ -1,6 +1,7 @@
 //! What the renderer draws, read from the JSON state of `Game::snapshot` (the same state the text
 //! mode shows) plus the events and the legal actions. No game rules here.
 
+use brassblight_core::cards::ItemUses;
 use brassblight_core::game::turned_glyph;
 use brassblight_core::{Action, Bonus, Card, Game, HitChance, Hex, apex};
 use serde::Deserialize;
@@ -46,6 +47,13 @@ pub struct UnitView {
     /// states.
     #[serde(default)]
     pub perks: Option<Vec<String>>,
+    /// The one-use items with the uses left. Empty for enemies and in older JSON states without it.
+    #[serde(default)]
+    pub items: Vec<ItemUses>,
+    /// The rounds until a squad unit turns into an enemy without new kills (0 = in this round). `None` for
+    /// enemies and in older JSON states without it.
+    #[serde(default)]
+    pub turns_in: Option<u32>,
 }
 
 impl UnitView {
@@ -123,6 +131,11 @@ impl UnitView {
 
     pub fn hand(&self) -> &[Card] {
         self.cards.as_ref().map(|c| c.hand.as_slice()).unwrap_or_default()
+    }
+
+    /// What the number keys 1-9 play: the cards in the hand, then one entry for each kind of one-use item.
+    pub fn playable(&self) -> Vec<Card> {
+        self.hand().iter().copied().chain(self.items.iter().map(|i| i.item)).collect()
     }
 }
 
@@ -255,7 +268,7 @@ pub const CACHE_SPRITE: &str = "cache";
 #[derive(Clone, Debug, Deserialize)]
 pub struct CacheView {
     pub pos: Hex,
-    /// The key of the card or of the perk that `search` gives.
+    /// The key of the one-use item or of the perk that `search` gives.
     pub content: String,
     pub searched: bool,
 }

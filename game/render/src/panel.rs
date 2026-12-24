@@ -6,6 +6,7 @@ use crate::rows::{TextArea, cut_rows, wrap_lines};
 use crate::session::{Choice, Session};
 use crate::view::{UnitView, View, legal_actions};
 use brassblight_core::apex::APEX_ID;
+use brassblight_core::cards::item_text;
 use brassblight_core::game::MUTATION_LIMIT;
 use brassblight_core::{Action, ApexKind, Card, Game, Hex, ShipAction};
 
@@ -107,18 +108,22 @@ fn goal_text(view: &View) -> String {
     format!("goal: destroy the {apex}{}", sign.unwrap_or_default())
 }
 
-/// `  mut 5/15` for a squad unit, `  mut 13/15 unstable` from `MUTATION_LIMIT` on. At `limit` or more it
-/// turns into an enemy at the start of its next turn: `  mut 16/15 turns next`. Empty for enemies.
+/// The heading above the units. It explains the estimate of `mutation_text`, so that each row stays short.
+const UNITS_HEADING: &str = "UNITS (turns in N = turns into an enemy in N rounds without kills)";
+
+/// `  mut 5/15, turns in 10` for a squad unit, `  mut 13/15 unstable, turns in 2` from `MUTATION_LIMIT` on, and
+/// `, turns this round` when its turn in this round is still to come. Empty for enemies.
 fn mutation_text(unit: &UnitView, limit: u32) -> String {
     let Some(value) = unit.mutation else {
         return String::new();
     };
-    let state = match value {
-        v if v >= limit => " turns next",
-        v if v >= MUTATION_LIMIT => " unstable",
-        _ => "",
+    let state = if value >= MUTATION_LIMIT { " unstable" } else { "" };
+    let turns = match unit.turns_in {
+        Some(0) => ", turns this round".to_string(),
+        Some(n) => format!(", turns in {n}"),
+        None => String::new(),
     };
-    format!("  mut {value}/{limit}{state}")
+    format!("  mut {value}/{limit}{state}{turns}")
 }
 
 /// The apex of the planet with its values, for example `Apex Gearhorn: HP 34, damage 7, speed 5, range 1,
@@ -148,7 +153,7 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
 
     let infos = game.legal_actions();
     let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
-    let hand = view.active().map(|u| u.hand().to_vec()).unwrap_or_default();
+    let hand = view.active().map(|u| u.playable()).unwrap_or_default();
     out.push(line("LEGAL ACTIONS (click a hex or press a key)", Style::Heading).kept());
     let mut short: Vec<String> = Vec::new();
     // The offer above has the mutate actions.
@@ -232,7 +237,12 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         let hand: Vec<String> = a.hand().iter().enumerate().map(|(i, c)| format!("[{}] {}", i + 1, c.key())).collect();
         let piles = a.cards.as_ref().map(|c| format!("   (draw {}, discard {})", c.draw_pile, c.discard_pile));
         let hand = if hand.is_empty() { "empty".to_string() } else { hand.join("  ") };
-        out.push(line(format!("Hand: {hand}{}", piles.unwrap_or_default()), Style::Normal));
+        // The number keys go on after the hand (`UnitView::playable`).
+        let key = a.hand().len() + 1;
+        let items: Vec<String> =
+            a.items.iter().enumerate().map(|(i, u)| format!("[{}] {} x{}", key + i, u.item, u.uses)).collect();
+        let items = if items.is_empty() { String::new() } else { format!("   Items: {}", items.join("  ")) };
+        out.push(line(format!("Hand: {hand}{}{items}", piles.unwrap_or_default()), Style::Normal));
     }
     let legal = legal_actions(game);
     let infos = game.legal_actions();
@@ -249,15 +259,16 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         out.push(line(format!("{}: click a highlighted unit (Esc cancels).", card.name()), Style::Accent));
     }
 
-    out.push(line("UNITS", Style::Heading));
+    out.push(line(UNITS_HEADING, Style::Heading));
     for u in &view.units {
         let status = if u.statuses.is_empty() { String::new() } else { format!("  {}", u.statuses.join(", ")) };
         let offer = if u.has_offer() { " + OFFER" } else { "" };
         let mutation = mutation_text(u, view.blight.limit) + offer;
         let perks = u.perks_text();
         let perks = if perks.is_empty() { perks } else { format!("  perks: {perks}") };
+        let items = if u.items.is_empty() { String::new() } else { format!("  items: {}", item_text(&u.items)) };
         let text = format!(
-            "{} {:<13} HP {:>2}/{:<2} AP {}  {} {}{mutation}{status}{perks}",
+            "{} {:<13} HP {:>2}/{:<2} AP {}  {} {}{mutation}{status}{perks}{items}",
             u.glyph(),
             u.label(),
             u.hp,
@@ -369,6 +380,7 @@ mod tests {
     use super::*;
     use crate::input::Key;
     use brassblight_core::Planet;
+    use brassblight_core::cache::ITEM_USES;
 
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|l| l.text.as_str()).collect()
@@ -383,7 +395,7 @@ mod tests {
         assert!(t.iter().any(|l| l.starts_with("Turn order: ") && l.contains(">Ada [1]<")), "{t:?}");
         assert!(t.contains(&"Active: Ada [1]   AP 3/3   HP 10/10   strider"), "{t:?}");
         assert!(t.iter().any(|l| l.starts_with("Hand: [1] ")), "{t:?}");
-        assert!(t.contains(&"UNITS") && t.contains(&"LEGAL ACTIONS (click a hex or press a key)"));
+        assert!(t.contains(&UNITS_HEADING) && t.contains(&"LEGAL ACTIONS (click a hex or press a key)"));
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
         // Fog: no enemy in sight at the start; the count and the turn order still show all seven.
         assert!(t.contains(&"No enemy in sight."), "{t:?}");
@@ -422,7 +434,7 @@ mod tests {
         assert!(t.iter().any(|l| l.starts_with("Enemies: 7 remain (goal: destroy the Sporemaw, ")), "{t:?}");
         assert!(!t.iter().any(|l| l.contains("Brassback")), "{t:?}");
         // The state above the units has the same number of rows as on Rustmoor.
-        let units = |lines: &[Line]| texts(lines).iter().position(|l| *l == "UNITS");
+        let units = |lines: &[Line]| texts(lines).iter().position(|l| *l == UNITS_HEADING);
         assert_eq!(units(&lines), units(&panel_lines(&Session::flying(1))));
         let mut dead = View::from_game(s.game());
         dead.apex.state = "dead".to_string();
@@ -509,13 +521,25 @@ mod tests {
 
     /// The first game (from seed 1 on) in which a unit searches a perk cache. The squad walks with `go`.
     fn with_perk() -> Game {
+        with_cache(&["boiler", "barrel"])
+    }
+
+    /// The first game (from seed 1 on) in which a unit searches a cache with one of these contents and has AP
+    /// left.
+    fn with_cache(contents: &[&str]) -> Game {
         for seed in 1..=40 {
             let mut game = Game::new(seed);
             let caches = View::from_game(&game).caches;
-            let target = caches.iter().find(|c| ["boiler", "barrel"].contains(&c.content.as_str())).unwrap().pos;
+            let Some(target) = caches.iter().find(|c| contents.contains(&c.content.as_str())).map(|c| c.pos) else {
+                continue;
+            };
             for _ in 0..40 {
+                let unit = game.active_label();
                 if game.act(&Action::Search).is_ok() {
-                    return game;
+                    if game.active_label() == unit {
+                        return game;
+                    }
+                    break;
                 }
                 if game.outcome().is_some() {
                     break;
@@ -665,16 +689,59 @@ mod tests {
         let s = Session::flying(4);
         let lines = panel_lines(&s);
         let ada = texts(&lines).into_iter().find(|l| l.starts_with("1 Ada [1]")).expect("the line of Ada").to_string();
-        assert!(ada.contains("  mut 0/15"), "{ada}");
+        assert!(ada.ends_with("  mut 0/15, turns in 19"), "{ada}");
         let mut unit = View::from_game(s.game()).units[0].clone();
-        let mut text = |mutation: Option<u32>| {
-            unit.mutation = mutation;
+        let mut text = |mutation: Option<u32>, turns_in: Option<u32>| {
+            (unit.mutation, unit.turns_in) = (mutation, turns_in);
             mutation_text(&unit, 15)
         };
-        assert_eq!(text(Some(11)), "  mut 11/15");
-        assert_eq!(text(Some(12)), "  mut 12/15 unstable");
-        assert_eq!(text(Some(16)), "  mut 16/15 turns next");
-        assert_eq!(text(None), "");
+        assert_eq!(text(Some(11), Some(4)), "  mut 11/15, turns in 4");
+        assert_eq!(text(Some(12), Some(3)), "  mut 12/15 unstable, turns in 3");
+        assert_eq!(text(Some(16), Some(1)), "  mut 16/15 unstable, turns in 1");
+        assert_eq!(text(Some(15), Some(0)), "  mut 15/15 unstable, turns this round");
+        assert_eq!(text(None, None), "");
+        // An older JSON state without the estimate still reads.
+        assert_eq!(text(Some(5), None), "  mut 5/15");
+    }
+
+    /// The panel has the estimate of the rules for each squad unit, up to the round in which the units turn.
+    #[test]
+    fn panel_shows_the_turn_estimate_of_the_rules() {
+        let mut game = Game::new(1);
+        let mut rounds = 0;
+        while game.outcome().is_none() {
+            let lines = game_lines(&game, "", None, false);
+            for u in game.snapshot()["units"].as_array().unwrap().iter().filter(|u| u["faction"] == "squad") {
+                let (id, n) = (u["id"].as_u64().unwrap(), u["turns_in"].as_u64().unwrap());
+                let row = lines.iter().find(|l| l.text.starts_with(&format!("{id} "))).unwrap();
+                let part = if n == 0 { ", turns this round".to_string() } else { format!(", turns in {n}") };
+                assert!(row.text.contains(&part), "{part}: {}", row.text);
+            }
+            rounds = game.round();
+            game.act(&Action::EndTurn).unwrap();
+        }
+        assert!(rounds > 5, "the blight starts: round {rounds}");
+    }
+
+    #[test]
+    fn panel_shows_the_items_with_their_keys() {
+        let game = with_item();
+        let view = View::from_game(&game);
+        let unit = view.active().unwrap();
+        let item = &unit.items[0];
+        let (key, name) = (unit.hand().len() + 1, item.item.key());
+        let lines = game_lines(&game, "", None, false);
+        let t = texts(&lines);
+        let hand = t.iter().find(|l| l.starts_with("Hand: ")).unwrap();
+        assert!(hand.ends_with(&format!("   Items: [{key}] {name} x{ITEM_USES}")), "{hand}");
+        assert!(t.iter().any(|l| l.starts_with(&unit.glyph()) && l.ends_with(&format!("  items: {name} x{ITEM_USES}"))), "{t:?}");
+        // Only the unit that searched has items.
+        assert_eq!(t.iter().filter(|l| l.contains("  items: ")).count(), 1, "{t:?}");
+    }
+
+    /// The first game (from seed 1 on) in which the active unit has a surge and AP left.
+    fn with_item() -> Game {
+        with_cache(&["surge"])
     }
 
     /// The panel never has more rows or longer rows than the area, and random walks never cut the
@@ -765,7 +832,7 @@ mod tests {
             (Planet::Rustmoor, "attack 10", " damage (carapace 1"),
             (Planet::Ironreach, "attack 10", " damage (carapace 3"),
             (Planet::Fumefen, "attack 10", "  3 damage"),
-            (Planet::Rustmoor, "play jab 10", "  1 damage (carapace 1"),
+            (Planet::Rustmoor, "play jab 10", "  1 damage, carapace 1: no effect (minimum 1 damage)"),
             (Planet::Rustmoor, "play harpoon 10", "  4 damage (ignores the carapace)"),
         ] {
             let game = with_apex_target(planet, wanted);

@@ -9,7 +9,7 @@ use brassblight_core::{Action, Card, Hex};
 /// A key the render mode reacts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    /// Number keys 1-9: the card in that hand slot.
+    /// Number keys 1-9: the card in that hand slot, or the one-use item after the hand (`UnitView::playable`).
     Slot(usize),
     /// `E`: end the turn.
     EndTurn,
@@ -107,8 +107,8 @@ pub fn far_move(active: Option<Hex>, hex: Hex) -> Option<Action> {
     active.filter(|here| here.distance(hex) >= 2).map(|_| Action::Go { to: hex })
 }
 
-/// What a key press does, given the active unit's hand and the legal actions. Card keys use the
-/// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
+/// What a key press does, given the active unit's hand with its one-use items after it
+/// (`UnitView::playable`) and the legal actions. Card keys use the slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
 /// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `C`
 /// searches only when `search` is legal, `F`
@@ -398,7 +398,7 @@ mod tests {
         let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
         let legal = legal_actions(game);
         assert_eq!(legal.len(), game.legal_actions().len());
-        let hand = view.active().unwrap().hand().to_vec();
+        let hand = view.active().unwrap().playable();
         for a in &legal {
             let hint = input_hint(a, &legal, &units, &hand).unwrap_or_else(|| panic!("no input for {a}"));
             let (mut pending, mut done) = (None, None);
@@ -502,7 +502,7 @@ mod tests {
         let view = View::from_game(&game);
         let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
         let legal = legal_actions(&game);
-        let hand = view.active().unwrap().hand().to_vec();
+        let hand = view.active().unwrap().playable();
         for a in &legal {
             match a {
                 Action::Move { to } => assert_eq!(click_action(&legal, &units, *to, None).as_ref(), Some(a)),

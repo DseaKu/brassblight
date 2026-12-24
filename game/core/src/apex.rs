@@ -89,7 +89,8 @@ pub fn hit_damage(amount: u32, carapace: u32, level: u32) -> u32 {
 }
 
 /// The note about the carapace after the damage of a squad hit of `amount`, for example
-/// ` (carapace 1, mutation level 1 ignores 1: damage -0)`. `level` is the mutation level of the attacker and
+/// ` (carapace 2, mutation level 1 ignores 1: damage -1)`. When the carapace takes off 0 damage, the note says
+/// why, for example `, carapace 1: no effect (mutation level 1 ignores it)`. `level` is the mutation level of the attacker and
 /// `piercer` the points that its piercer upgrade ignores. The number after `carapace` is the carapace of the
 /// apex, and the number after `damage` is the damage that it takes off this hit. The other parts show only
 /// when they apply: the points that the mutation level ignores, the points that the piercer ignores after
@@ -101,6 +102,17 @@ pub fn carapace_note(amount: u32, carapace: u32, level: u32, piercer: u32) -> St
     let by_mutation = level.min(carapace);
     let by_piercer = piercer.min(carapace - by_mutation);
     let left = carapace - by_mutation - by_piercer;
+    let off = amount.saturating_sub(hit_damage(amount, carapace, level + piercer));
+    if off == 0 {
+        let why = match (left, by_mutation, by_piercer) {
+            (0, _, 0) => format!("mutation level {level} ignores it"),
+            (0, 0, _) => "piercer ignores it".to_string(),
+            (0, _, _) => format!("mutation level {level} and piercer ignore it"),
+            // The carapace has points left, but it cannot lower a hit of the minimum damage.
+            _ => format!("minimum {MIN_APEX_HIT} damage"),
+        };
+        return format!(", carapace {carapace}: no effect ({why})");
+    }
     let mut note = format!(" (carapace {carapace}");
     if by_mutation > 0 {
         note += &format!(", mutation level {level} ignores {by_mutation}");
@@ -108,7 +120,7 @@ pub fn carapace_note(amount: u32, carapace: u32, level: u32, piercer: u32) -> St
     if by_piercer > 0 {
         note += &format!(", piercer ignores {by_piercer}");
     }
-    note += &format!(": damage -{}", amount.saturating_sub(hit_damage(amount, carapace, level + piercer)));
+    note += &format!(": damage -{off}");
     if amount.saturating_sub(left) < MIN_APEX_HIT {
         note += &format!(", minimum {MIN_APEX_HIT} damage");
     }
@@ -192,19 +204,22 @@ mod tests {
         // (amount, carapace, mutation level, piercer points, note)
         let cases = [
             (3, 2, 0, 0, " (carapace 2: damage -2)"),
-            (1, 2, 0, 0, " (carapace 2: damage -0, minimum 1 damage)"),
-            (3, 1, 1, 0, " (carapace 1, mutation level 1 ignores 1: damage -0)"),
+            (1, 2, 0, 0, ", carapace 2: no effect (minimum 1 damage)"),
+            (3, 1, 1, 0, ", carapace 1: no effect (mutation level 1 ignores it)"),
+            (3, 1, 2, 0, ", carapace 1: no effect (mutation level 2 ignores it)"),
             (3, 2, 1, 0, " (carapace 2, mutation level 1 ignores 1: damage -1)"),
-            (3, 2, 2, 0, " (carapace 2, mutation level 2 ignores 2: damage -0)"),
-            // A level above the carapace ignores only the points that exist, and the piercer has nothing left.
-            (3, 2, 3, 1, " (carapace 2, mutation level 3 ignores 2: damage -0)"),
+            (3, 2, 2, 0, ", carapace 2: no effect (mutation level 2 ignores it)"),
+            // With a level above the carapace, the piercer has nothing left to ignore.
+            (3, 2, 3, 1, ", carapace 2: no effect (mutation level 3 ignores it)"),
+            (3, 1, 0, 1, ", carapace 1: no effect (piercer ignores it)"),
+            (3, 3, 2, 1, ", carapace 3: no effect (mutation level 2 and piercer ignore it)"),
             (3, 2, 0, 1, " (carapace 2, piercer ignores 1: damage -1)"),
             (3, 3, 1, 1, " (carapace 3, mutation level 1 ignores 1, piercer ignores 1: damage -1)"),
             // The minimum can apply when the carapace takes damage off, and with ignored points.
             (3, 3, 0, 0, " (carapace 3: damage -2, minimum 1 damage)"),
-            (1, 2, 1, 0, " (carapace 2, mutation level 1 ignores 1: damage -0, minimum 1 damage)"),
+            (1, 2, 1, 0, ", carapace 2: no effect (minimum 1 damage)"),
             // A jab with no carapace point left: the minimum does not apply.
-            (1, 2, 2, 0, " (carapace 2, mutation level 2 ignores 2: damage -0)"),
+            (1, 2, 2, 0, ", carapace 2: no effect (mutation level 2 ignores it)"),
             (3, 0, 2, 1, ""),
         ];
         for (amount, carapace, level, piercer, note) in cases {

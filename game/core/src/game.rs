@@ -7,14 +7,14 @@
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
-//! cards and perks (see `cache`), the field repair of a unit (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
+//! one-use items and perks (see `cache`), the field repair of a unit (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
-use crate::cache::{self, CACHE_CARDS, CACHE_GLYPH, Cache, CacheContent, Perk, Perks, perk_keys};
+use crate::cache::{self, CACHE_GLYPH, Cache, CacheContent, Perk, Perks, perk_keys};
 use crate::cards::{
     self, AIM_BONUS, AIM_MIN_AP, BORE_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE,
-    HARPOON_DAMAGE, HARPOON_RANGE, JAB_DAMAGE, PATCH_HP, SURGE_AP, card_keys,
+    HARPOON_DAMAGE, HARPOON_RANGE, ItemUses, JAB_DAMAGE, PATCH_HP, SURGE_AP, card_keys, item_text,
 };
 use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
@@ -254,11 +254,11 @@ pub enum Action {
     Flank { to: Hex },
     /// Attack an enemy at hex distance `1..=range` of the attacker.
     Attack { target: u32 },
-    /// Play a card from the hand. Jab, Harpoon and Patch take a `target` (a unit id).
+    /// Play a card from the hand, or a one-use item. Jab, Harpoon and Patch take a `target` (a unit id).
     Play { card: Card, target: Option<u32> },
     /// Squad only, on a wreck that is not salvaged: discard the hand and take the cards of the wreck.
     Salvage,
-    /// Squad only, on a supply cache that is not searched: take its cards into the hand, or its perk.
+    /// Squad only, on a supply cache that is not searched: take its one-use items or its perk.
     Search,
     /// Squad only: the unit restores up to `REPAIR_HP` HP to itself. Not at full HP, and not with an
     /// awake enemy in sight within `DISCARD_RANGE` of it.
@@ -608,12 +608,16 @@ struct UnitView {
     active: bool,
     /// `null` for enemies (they have no deck).
     cards: Option<CardsView>,
+    /// The one-use items with the uses left. Empty for enemies.
+    items: Vec<ItemUses>,
     /// Squad units: `aimed`, `bore ready`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`; a turned
     /// pilot has `hunting` and `turned`.
     statuses: Vec<&'static str>,
-    /// The personal mutation (`Game::mutation`). `null` for enemies, like the next three fields (but a
+    /// The personal mutation (`Game::mutation`). `null` for enemies, like the next four fields (but a
     /// turned pilot shows its bonuses in `mutations`).
     mutation: Option<u32>,
+    /// The rounds until the unit turns into an enemy without new kills (`Game::turns_in`).
+    turns_in: Option<u32>,
     /// 0 to 3.
     mutation_level: Option<u32>,
     /// The chosen bonuses, by key.
@@ -1267,6 +1271,17 @@ impl Game {
         self.rounds_until_blight(TURN_LIMIT.saturating_sub(KILL_MUTATION * kills))
     }
 
+    /// The rounds from now until squad unit `e` turns into an enemy, at the start of its turn, with the kills
+    /// it has now: until its mutation is at `TURN_LIMIT` (`rounds_until_limit`), or until its next turn when
+    /// that is later (this round when its turn is still to come, else the next round). 0 = in this round.
+    /// `None` for enemies.
+    pub fn turns_in(&self, e: Entity) -> Option<u32> {
+        self.mutation(e)?;
+        // The active unit's turn has started, so it turns in a later round.
+        let acted = self.order.iter().position(|x| *x == e).is_some_and(|i| i <= self.active);
+        Some(self.rounds_until_limit(e).max(u32::from(acted)))
+    }
+
     /// How much the blight rises at the start of the next round (0 or 1), as `start_round` does it.
     fn blight_rise_next_round(&self) -> u32 {
         u32::from(self.round >= MUTATION_PER_ROUND_AFTER && self.blight < TURN_LIMIT)
@@ -1342,8 +1357,9 @@ impl Game {
         self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
     }
 
-    /// `mutation 5/15 (level 1, next at 6)`, for the UNITS line of a squad unit. From `MUTATION_LIMIT`
-    /// on: `mutation 13 (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16 (unstable,
+    /// `mutation 5/15, turns in 10 rounds without kills (level 1, next at 6)`, for the UNITS line of a squad
+    /// unit (the rounds: `turns_in`). From `MUTATION_LIMIT` on: `mutation 13, turns in 2 rounds without kills
+    /// (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16, turns in 1 round (unstable,
     /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
     /// `; Regrowth is off`. An open offer adds the number of bonuses that the unit can choose now, one
     /// after the other: `, 2 bonuses to choose`. Empty for enemies.
@@ -1352,6 +1368,13 @@ impl Game {
             return String::new();
         };
         let level = mutation::level_for(value);
+        // At the limit a kill makes no difference.
+        let without = if value < TURN_LIMIT { " without kills" } else { "" };
+        let turns = match self.turns_in(e).unwrap_or(0) {
+            0 => "turns in this round".to_string(),
+            1 => format!("turns in 1 round{without}"),
+            n => format!("turns in {n} rounds{without}"),
+        };
         let choose = match self.world.get::<Mutation>(e).filter(|m| !m.offer.is_empty()) {
             // Each reached level without a bonus is one choice.
             Some(m) => match (m.level as usize).saturating_sub(m.bonuses.len()) {
@@ -1365,11 +1388,11 @@ impl Game {
                 || format!("all {} bonus levels reached", MUTATION_LEVELS.len()),
                 |at| format!("next at {at}"),
             );
-            return format!("mutation {value}/{TURN_LIMIT} (level {level}, {next}{choose})");
+            return format!("mutation {value}/{TURN_LIMIT}, {turns} (level {level}, {next}{choose})");
         }
         let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
         let when = if value < TURN_LIMIT { TURN_LIMIT.to_string() } else { "the start of its next turn".to_string() };
-        format!("mutation {value} (unstable, turns at {when}, level {level}{choose}{off})")
+        format!("mutation {value}, {turns} (unstable, turns at {when}, level {level}{choose}{off})")
     }
 
     /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
@@ -1509,8 +1532,8 @@ impl Game {
         self.is_apex(target) && self.planet.apex().carapace > 0
     }
 
-    /// ` (carapace 1, mutation level 1 ignores 1: damage -0)`: the damage that the carapace takes off a hit of
-    /// `amount` by `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
+    /// ` (carapace 1: damage -1)` or `, carapace 1: no effect (mutation level 1 ignores it)`: the damage that the
+    /// carapace takes off a hit of `amount` by `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
         if !self.has_carapace(target) {
             return String::new();
@@ -1577,9 +1600,7 @@ impl Game {
     /// A warning for each squad unit on the map, by id, that turns into an enemy in this round or
     /// the next one, or before the round in which it can reach the landing zone (no known route counts
     /// as never). The unit turns at the start of its turn, so an arrival in the turn round is too
-    /// late too. The turn round is the round in which the mutation of the unit reaches `TURN_LIMIT`
-    /// (`rounds_until_limit`), or the round of the unit's next turn when that is later: this round when
-    /// its turn is still to come, else the next round. Empty when the game is over.
+    /// late too. The turn round comes from `turns_in`. Empty when the game is over.
     pub fn blight_warnings(&self) -> Vec<BlightWarning> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -1588,10 +1609,9 @@ impl Game {
         squad
             .into_iter()
             .filter_map(|e| {
-                // The active unit's turn has started, so it turns in a later round, and an arrival in
-                // this round is always in time.
+                // The active unit's turn has started, so an arrival in this round is always in time.
                 let acted = self.order.iter().position(|x| *x == e).is_some_and(|i| i <= self.active);
-                let turn_round = (self.round + self.rounds_until_limit(e)).max(self.round + u32::from(acted));
+                let turn_round = self.round + self.turns_in(e)?;
                 let walk = self.landing_walk(e, acted);
                 let too_late = walk.is_none_or(|(_, arrival)| arrival >= turn_round);
                 (too_late || turn_round <= self.round + 1).then(|| BlightWarning {
@@ -2221,11 +2241,16 @@ impl Game {
                 let Some(deck) = self.deck(e) else {
                     return format!("{name} has no cards");
                 };
-                if !deck.hand.contains(&card) {
-                    reasons.push(format!("{name} has no '{card}' card in hand (hand: {})", card_keys(&deck.hand)));
+                if !deck.holds(card) {
+                    reasons.push(if card.is_item() {
+                        format!("{name} has no one-use item '{card}' (items: {})", item_text(&deck.item_uses()))
+                    } else {
+                        format!("{name} has no '{card}' card in hand (hand: {})", card_keys(&deck.hand))
+                    });
                 }
                 if ap < card.ap_cost() {
-                    reasons.push(format!("{name} has {ap} AP, a card needs {}", card.ap_cost()));
+                    let kind = if card.is_item() { "one-use item" } else { "card" };
+                    reasons.push(format!("{name} has {ap} AP, a {kind} needs {}", card.ap_cost()));
                 }
                 match (card, target) {
                     (Card::Jab | Card::Harpoon | Card::Patch, None) => {
@@ -2270,16 +2295,16 @@ impl Game {
                     (Card::Brace, None) if deck.braced => reasons.push(format!("{name} is already braced")),
                     (Card::Bore, None) => {
                         if deck.bore {
-                            reasons.push(format!("bore is already active for {name}"));
+                            reasons.push(format!("the one-use item bore is already active for {name}"));
                         }
                         if (card.ap_cost()..BORE_MIN_AP).contains(&ap) {
                             reasons.push(format!(
-                                "{name} has {ap} AP, bore needs {BORE_MIN_AP} or more: it ends with the turn, so AP for an \
+                                "{name} has {ap} AP, the one-use item bore needs {BORE_MIN_AP} or more: it ends with the turn, so AP for an \
                                  attack or jab must be left after it"
                             ));
                         }
                         if !self.carapace_in_sight() {
-                            reasons.push("bore needs an apex with a carapace in sight".to_string());
+                            reasons.push("the one-use item bore needs an apex with a carapace in sight".to_string());
                         }
                     }
                     (Card::Brace | Card::Surge, None) => {}
@@ -2495,7 +2520,7 @@ impl Game {
         self.sites_line("WRECKS", self.wrecks.iter().map(part).collect())
     }
 
-    /// `CACHES: (5, -2) 2 surge cards, 5 hexes E of Ada [1]; (-3, 7) searched` with a newline, like
+    /// `CACHES: (5, -2) one-use item surge x2, 5 hexes E of Ada [1]; (-3, 7) searched` with a newline, like
     /// `wrecks_text`. Empty when the game is over.
     fn caches_text(&self) -> String {
         let part = |c: &Cache| {
@@ -2554,9 +2579,9 @@ impl Game {
         self.apex().is_some_and(|a| self.in_sight(a) && self.has_carapace(a))
     }
 
-    /// The active squad unit searches the supply cache under it. New cards go to the front of its hand, and
-    /// the old hand stays: the hand limit at the start of the next turn (`Deck::discard_over_limit`) then
-    /// takes the old cards first. A perk changes the stats of the unit. No randomness.
+    /// The active squad unit searches the supply cache under it. It gets the uses of a one-use item (the piles
+    /// of its deck do not change) or a perk, and up to `cache::SEARCH_HP` HP (`search_gain`). A perk changes the
+    /// stats of the unit. No randomness.
     fn search(&mut self) -> String {
         let e = self.active_unit();
         let (name, here) = (self.unit(e).name.clone(), self.pos(e));
@@ -2565,20 +2590,29 @@ impl Game {
         let content = cache.content;
         let ap = self.spend_ap(e, Action::SEARCH_AP);
         let gain = match content {
-            CacheContent::Cards(card) => {
-                let new = [card; CACHE_CARDS];
+            CacheContent::Item(item) => {
                 let mut deck = self.deck_mut(e);
-                deck.hand.splice(0..0, new);
-                format!("new cards in hand: {}. Hand: {}", card_keys(&new), card_keys(&deck.hand))
+                deck.items.extend([item; cache::ITEM_USES]);
+                format!("{name} gets the {content}. Items of {name}: {}", item_text(&deck.item_uses()))
             }
             CacheContent::Perk(perk) => {
                 self.add_perk(e, perk);
                 format!("{name} gets the perk {perk} ({}) for this run", perk.effect())
             }
         };
-        let msg = format!("{name} searches the supply cache at {here}: {gain}. AP left: {ap}.");
+        let healed = self.search_gain(e);
+        self.world.get_mut::<Vitals>(e).expect("vitals").hp += healed;
+        let (hp, max_hp) = (self.vitals(e).hp, self.stats(e).max_hp);
+        let msg = format!(
+            "{name} searches the supply cache at {here}: {gain}. {healed:+} HP. {name} HP {hp}/{max_hp}. AP left: {ap}."
+        );
         self.log(msg.clone());
         msg
+    }
+
+    /// The HP that a search gives unit `e` now.
+    fn search_gain(&self, e: Entity) -> u32 {
+        cache::SEARCH_HP.min(self.stats(e).max_hp.saturating_sub(self.vitals(e).hp))
     }
 
     /// Gives `perk` to unit `e`. The AP of this turn and the turn order of this round stay as they are.
@@ -3062,7 +3096,7 @@ impl Game {
         // Enemies have no deck, so they never get play actions.
         if let Some(deck) = self.deck(e) {
             for card in Card::ALL {
-                if !deck.hand.contains(&card) || ap < card.ap_cost() {
+                if !deck.holds(card) || ap < card.ap_cost() {
                     continue;
                 }
                 let targets = match card {
@@ -3154,7 +3188,8 @@ impl Game {
         let in_range = self.foes_in_range(me, self.stats(me).range);
         let target = if card == Card::Bore { in_range.contains(&APEX_ID) } else { !in_range.is_empty() };
         if after < Action::ATTACK_AP {
-            Some(format!("[AP after this card: {after}; attack costs {}]", Action::ATTACK_AP))
+            let kind = if card.is_item() { "item" } else { "card" };
+            Some(format!("[AP after this {kind}: {after}; attack costs {}]", Action::ATTACK_AP))
         } else if !target {
             Some(format!("[no target in range now: {card} ends with this turn]"))
         } else {
@@ -3243,16 +3278,22 @@ impl Game {
                         )
                     }
                     Action::Search => match self.cache_at(self.pos(me)).expect("a legal search has a cache").content {
-                        CacheContent::Cards(card) => format!(
-                            "Search the supply cache: take {} into the hand; the old hand stays. The new cards stay in the \
-                             deck of this unit for the run. With more than {HAND_SIZE} cards in hand at the start of its \
-                             next turn, the unit keeps the first {HAND_SIZE} (the new cards are first).",
-                            card_keys(&[card; CACHE_CARDS])
+                        content @ CacheContent::Item(item) => format!(
+                            "Search the supply cache: {0} gets the {content} ('play {item}') and {1:+} HP (HP {2}/{3} now). \
+                             Items are not in the hand: they do not count for the hand limit, and no rule discards them. \
+                             Only {0} can use them, in this run.",
+                            self.unit(me).name,
+                            self.search_gain(me),
+                            self.vitals(me).hp,
+                            self.stats(me).max_hp
                         ),
                         CacheContent::Perk(perk) => format!(
-                            "Search the supply cache: {} gets the perk {perk} ({}) for this run.",
+                            "Search the supply cache: {} gets the perk {perk} ({}) for this run, and {:+} HP (HP {}/{} now).",
                             self.unit(me).name,
-                            perk.effect()
+                            perk.effect(),
+                            self.search_gain(me),
+                            self.vitals(me).hp,
+                            self.stats(me).max_hp
                         ),
                     },
                     Action::Repair => format!(
@@ -3359,11 +3400,6 @@ impl Game {
                     Card::Aim if deck.aimed => Some("aim is already active".to_string()),
                     Card::Aim if ap < AIM_MIN_AP => Some(format!("aim needs {AIM_MIN_AP} AP")),
                     Card::Brace if deck.braced => Some("brace is already active".to_string()),
-                    Card::Bore if deck.bore => Some("bore is already active".to_string()),
-                    Card::Bore if !self.carapace_in_sight() => {
-                        Some("bore needs an apex with a carapace in sight".to_string())
-                    }
-                    Card::Bore if ap < BORE_MIN_AP => Some(format!("bore needs {BORE_MIN_AP} AP")),
                     _ if ap < card.ap_cost() => Some(format!("{card} costs {} AP", card.ap_cost())),
                     _ => None,
                 };
@@ -3388,10 +3424,9 @@ impl Game {
         if (1..Action::ATTACK_AP).contains(&ap) {
             let mut line = format!("NOTE: {ap} AP left; an attack costs {}.", Action::ATTACK_AP);
             let mut by_cost: std::collections::BTreeMap<u32, Vec<&str>> = std::collections::BTreeMap::new();
-            // Aim and Bore are left out: they are not legal with so few AP.
+            // Aim is left out: it is not legal with so few AP.
             let min_ap = |c: &Card| match c {
                 Card::Aim => AIM_MIN_AP,
-                Card::Bore => BORE_MIN_AP,
                 _ => c.ap_cost(),
             };
             for card in deck.hand.iter().filter(|c| ap >= min_ap(c)) {
@@ -3406,6 +3441,10 @@ impl Game {
             }
             for (cost, keys) in by_cost {
                 line += &format!(" Cards that cost {cost} AP: {}.", keys.join(", "));
+            }
+            // Bore needs more AP, so Surge is the only item here.
+            if deck.holds(Card::Surge) {
+                line += &format!(" The one-use item surge costs {} AP.", Card::Surge.ap_cost());
             }
             if fate != HandFate::Discard && !deck.hand.is_empty() {
                 line += &format!(" Ending the turn now keeps the hand ({}).", fate.reason());
@@ -3699,8 +3738,8 @@ impl Game {
                 self.strike(e, t, "attacks", Blow::attack(self.stats(e)), action.ap_cost())
             }
             Action::Play { card, target } => {
-                let discarded = self.deck_mut(e).discard_from_hand(card);
-                debug_assert!(discarded, "{name} played {card} without the card in hand");
+                let used = self.deck_mut(e).use_up(card);
+                debug_assert!(used, "{name} played {card} without the card or the item");
                 match card {
                     Card::Jab => {
                         let t = self.entity_by_id(target.expect("jab target")).expect("jab target");
@@ -4061,8 +4100,9 @@ impl Game {
                  level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
                  more; the minimum is {} damage; '(carapace C, mutation level L ignores M, piercer ignores P: damage -N)' \
                  in an attack: C is the carapace, M and P are the carapace points that the attacker ignores, and N is the \
-                 damage that the carapace takes off; 'minimum {} damage' shows that the minimum applies; a harpoon (see \
-                 WRECK SALVAGE) and the attack or jab after the card bore (see SUPPLY CACHES) ignore the full carapace. \
+                 damage that the carapace takes off; 'minimum {} damage' shows that the minimum applies; 'carapace C: no \
+                 effect (...)' shows that the carapace takes off no damage, and why; a harpoon (see \
+                 WRECK SALVAGE) and the attack or jab after the one-use item bore (see SUPPLY CACHES) ignore the full carapace. \
                  The HP of the apex does not change its carapace. So grow before you hunt: an attack ({} damage) does {} \
                  damage at mutation level {}.",
                 kind.carapace,
@@ -4119,22 +4159,25 @@ impl Game {
         )
     }
 
-    /// `SUPPLY CACHES: ...`: the caches, the search action and the perks, built from the constants. The new
-    /// cards are in the CARDS line.
+    /// `SUPPLY CACHES: ...`: the caches, the search action and the perks, built from the constants. The
+    /// effects of the items are in the CARDS line.
     fn cache_rules(&self) -> String {
         let perks: Vec<String> = Perk::ALL.into_iter().map(|p| format!("{p} = {}", p.effect())).collect();
         format!(
             "SUPPLY CACHES: {} supply caches lie {} to {} hexes from (0, 0) (map '{CACHE_GLYPH}'). The CACHES line shows \
              each one from the start: its hex, its content, and the distance and direction from the nearest squad unit. \
              'go q r' accepts the hex of a cache that is not searched, like a wreck. On the cache, 'search' ({} AP, squad \
-             only, one time for each cache): 2 caches hold cards: the unit takes {CACHE_CARDS} copies into its hand and \
-             keeps its old hand (at the start of its next turn it keeps the first {HAND_SIZE} cards; the new cards are \
-             first); they stay in its deck for the run; for surge and bore see CARDS; 2 caches hold a perk for the unit \
-             that searches: {}. Cards and perks last only for this run. A turned pilot keeps its perks.\n",
+             only, one time for each cache) also gives the unit {:+} HP, up to its max HP. 2 caches hold a one-use item (surge or bore, see CARDS): the unit that searches gets \
+             {} uses, and only this unit can play them. Items ('items' in UNITS) are not cards: they are not in the hand, \
+             they do not count for the hand limit, and no rule discards them; each 'play surge' or 'play bore' removes 1 \
+             use. 2 caches hold a perk for the unit that searches: {}. Items and perks last only for this run. A turned \
+             pilot keeps its perks and loses its items.\n",
             cache::CACHE_COUNT,
             cache::CACHE_MIN_DISTANCE,
             cache::CACHE_MAX_DISTANCE,
             Action::SEARCH_AP,
+            cache::SEARCH_HP,
+            cache::ITEM_USES,
             perks.join("; ")
         )
     }
@@ -4237,8 +4280,10 @@ impl Game {
                         draw_pile: d.draw.len(),
                         discard_pile: d.discard.len(),
                     }),
+                    items: self.deck(*e).map(Deck::item_uses).unwrap_or_default(),
                     statuses: self.statuses(*e),
                     mutation: self.mutation(*e),
+                    turns_in: self.turns_in(*e),
                     mutation_level: self.mutation(*e).map(mutation::level_for),
                     mutations: self.world.get::<Mutation>(*e).map(|m| m.bonuses.clone()),
                     mutation_offer: self
@@ -4422,18 +4467,19 @@ impl Game {
              hexes (through a free hex; no rock or ridge on the way or at the end) onto a free hex next to an enemy \
              that another squad unit already stands next to; attack = {} AP, an enemy within the attacker's \
              range (see 'range' in UNITS; range 1 = adjacent only) and in sight; terrain and units do not block attacks; \
-             jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
+             jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; one-use item (see SUPPLY CACHES) = {} AP, play it like a card; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all unplayed cards \
-             if an awake enemy in sight is {DISCARD_RANGE} hexes or less from it (a dormant enemy does not count), \
-             otherwise it keeps them; it also keeps them when no awake enemy in sight was within {DISCARD_RANGE} hexes at \
+             if an awake enemy in sight is {DISCARD_RANGE} hexes or less from it, \
+             otherwise it keeps them; a dormant enemy and a roaming apex are not awake; it also keeps them when no awake enemy in sight was within {DISCARD_RANGE} hexes at \
              the start of its turn and it has fewer than {} AP left (an enemy came near or woke during the turn); \
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
              salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
-             search = {} AP, squad only, on a supply cache ({CACHE_GLYPH}) that is not searched (see SUPPLY CACHES); \
+             search = {} AP, squad only, on a supply cache ({CACHE_GLYPH}) that is not searched: gives one-use items or a \
+             perk, and HP (see SUPPLY CACHES); \
              repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself (a pilot \
              with the trait mechanic: up to {MECHANIC_REPAIR_HP} HP), not above its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
-             unit (a dormant enemy does not count); \
+             unit; a dormant enemy and a roaming apex are not awake, so they do not stop a repair; \
              mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
@@ -4449,6 +4495,7 @@ impl Game {
             Self::MINERALS_PER_ROCK,
             Action::FLANK_AP,
             Action::ATTACK_AP,
+            cards::CARD_AP,
             cards::CARD_AP,
             Action::ATTACK_AP,
             Action::SALVAGE_AP,
@@ -4527,6 +4574,10 @@ impl Game {
                     d.draw.len(),
                     d.discard.len()
                 );
+                // The one-use items; no line without one.
+                if !d.items.is_empty() {
+                    out += &format!("      items: {}\n", item_text(&d.item_uses()));
+                }
             }
             // The mech model and the trait: squad units and turned pilots.
             if let Some(model) = self.world.get::<Model>(*e) {
@@ -4907,6 +4958,12 @@ impl Game {
         self.deck_mut(e).hand = hand.to_vec();
     }
 
+    /// Sets the one-use items of squad unit `id`, one entry for each use.
+    pub(crate) fn test_set_items(&mut self, id: u32, items: &[Card]) {
+        let e = self.test_entity(id);
+        self.deck_mut(e).items = items.to_vec();
+    }
+
     /// A copy of the whole game (the ECS world is copied unit by unit), to try an action without
     /// changing this game.
     pub(crate) fn test_clone(&self) -> Game {
@@ -5007,7 +5064,7 @@ mod tests {
     /// Slice 14: the mech models and the traits of the market in an expedition.
     mod market_tests;
 
-    /// Slice 18: supply caches, `search`, surge, bore, perks, `ActionInfo::warning`.
+    /// Slices 18 and 19: supply caches, `search`, surge, bore, items, perks, `ActionInfo::warning`.
     mod cache_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
@@ -5682,9 +5739,10 @@ mod tests {
         assert!(rules.contains("hit chance applies"), "{rules}");
         assert!(
             rules.contains(
-                "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn; \
+                "card = 1 AP, play with 'play <card> [target]'; one-use item (see SUPPLY CACHES) = 1 AP, play it like a \
+                 card; a unit draws up to 2 cards at the start of its turn; \
                  at the end of it the unit discards all unplayed cards if an awake enemy in sight is 6 hexes or less \
-                 from it (a dormant enemy does not count), otherwise it keeps them;"
+                 from it, otherwise it keeps them; a dormant enemy and a roaming apex are not awake;"
             ),
             "{rules}"
         );
@@ -7223,8 +7281,8 @@ mod tests {
         assert!(
             cards_line.ends_with(
                 "At the end of its turn a unit discards all unplayed cards if an awake enemy in sight is 6 hexes or \
-                 less from it (a dormant enemy does not count); otherwise it keeps them and next turn only draws up to \
-                 the hand size. It also keeps them when an enemy came near or woke during its turn and too few AP \
+                 less from it; otherwise it keeps them and next turn only draws up to \
+                 the hand size. A dormant enemy and a roaming apex are not awake. It also keeps them when an enemy came near or woke during its turn and too few AP \
                  are left for an attack. A played card goes to the discard pile. When the draw pile is empty, the \
                  discard pile is shuffled into a new draw pile."
             ),
@@ -8017,8 +8075,8 @@ mod tests {
         assert!(
             rules.contains(&format!(
                 "a unit draws up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all \
-                 unplayed cards if an awake enemy in sight is {DISCARD_RANGE} hexes or less from it (a dormant enemy \
-                 does not count), otherwise it keeps them;"
+                 unplayed cards if an awake enemy in sight is {DISCARD_RANGE} hexes or less from it, otherwise it keeps \
+                 them;"
             )),
             "{rules}"
         );

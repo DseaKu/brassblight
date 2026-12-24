@@ -8,8 +8,8 @@
 //! - **Harpoon** (only from a wreck): an attack on an enemy in sight within `HARPOON_RANGE` hexes for
 //!   `HARPOON_DAMAGE`, with the normal hit chance. It ignores the carapace of the apex.
 //! - **Patch** (only from a wreck): `PATCH_HP` HP for the unit itself or an adjacent squad unit.
-//! - **Surge** (only from a supply cache): `SURGE_AP` AP for the unit in this turn.
-//! - **Bore** (only from a supply cache): the unit's next attack or jab in this turn ignores the full
+//! - **Surge** (one-use item from a supply cache): `SURGE_AP` AP for the unit in this turn.
+//! - **Bore** (one-use item from a supply cache): the unit's next attack or jab in this turn ignores the full
 //!   carapace of the apex. Legal only with `BORE_MIN_AP` AP or more and an apex with a carapace in sight.
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
@@ -19,6 +19,10 @@
 //! keeps them, and the next draw only tops the hand up to `HAND_SIZE` (walking and scouting turns do
 //! not burn the deck). It also keeps them when an enemy came near or woke during its turn
 //! and fewer AP than an attack costs are left.
+//!
+//! Surge and Bore are one-use items (`Card::is_item`). A unit plays them like cards, but they are in
+//! `Deck::items` and never in a pile: no rule discards them, and they do not count for the hand limit.
+//! Each play removes one use.
 
 use crate::rng::Rng;
 use bevy_ecs::prelude::*;
@@ -52,12 +56,14 @@ pub const DISCARD_RANGE: i32 = 6;
 pub const CARD_AP: u32 = 1;
 /// Where a Harpoon and a Patch come from, and where a unit can play them.
 pub const WRECK_CARD_TEXT: &str = "You get this card only from a wreck. You can play it on any hex.";
-/// Where a Surge and a Bore come from, and where a unit can play them.
-pub const CACHE_CARD_TEXT: &str = "You get this card only from a supply cache. You can play it on any hex.";
+/// What a Surge and a Bore are, where they come from, and where a unit can play them.
+pub const ITEM_TEXT: &str = "This is a one-use item from a supply cache, not a card in the hand. You can play it on any hex.";
+/// Which enemies are not awake (`Game::awake_enemies_in_sight`), for the rules about the hand and `repair`.
+pub const AWAKE_RULE: &str = "A dormant enemy and a roaming apex are not awake.";
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
 pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an awake enemy in \
-     sight is 6 hexes or less from it (a dormant enemy does not count); otherwise it keeps them and next turn only \
-     draws up to the hand size. It also keeps them when an enemy came near or woke during its turn and too few AP \
+     sight is 6 hexes or less from it; otherwise it keeps them and next turn only \
+     draws up to the hand size. A dormant enemy and a roaming apex are not awake. It also keeps them when an enemy came near or woke during its turn and too few AP \
      are left for an attack. \
      A played card goes to the discard pile. \
      When the draw pile is empty, the discard pile is shuffled into a new draw pile.";
@@ -116,6 +122,11 @@ impl Card {
         CARD_AP
     }
 
+    /// True for a one-use item (Surge and Bore): it is in `Deck::items` and never in the hand.
+    pub fn is_item(self) -> bool {
+        matches!(self, Card::Surge | Card::Bore)
+    }
+
     /// Jab, Harpoon and Patch need a target unit id; the other cards take no target.
     pub fn needs_target(self) -> bool {
         matches!(self, Card::Jab | Card::Harpoon | Card::Patch)
@@ -150,11 +161,11 @@ impl Card {
                  with less than max HP. {WRECK_CARD_TEXT}"
             ),
             Card::Surge => format!(
-                "surge ({cost} AP): this unit gets {SURGE_AP} AP in this turn (also above its max AP). {CACHE_CARD_TEXT}"
+                "surge ({cost} AP): this unit gets {SURGE_AP} AP in this turn (also above its max AP). {ITEM_TEXT}"
             ),
             Card::Bore => format!(
                 "bore ({cost} AP): the next attack or jab of this unit in this turn, on any enemy, ignores the full \
-                 carapace; only with {BORE_MIN_AP} AP or more and an apex with a carapace in sight. {CACHE_CARD_TEXT}"
+                 carapace; only with {BORE_MIN_AP} AP or more and an apex with a carapace in sight. {ITEM_TEXT}"
             ),
         }
     }
@@ -183,13 +194,30 @@ pub fn card_keys(cards: &[Card]) -> String {
     cards.iter().map(|c| c.key()).collect::<Vec<_>>().join(", ")
 }
 
-/// The cards and card statuses of one squad unit.
+/// The uses that a unit has of one kind of item, as in the JSON state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemUses {
+    pub item: Card,
+    pub uses: usize,
+}
+
+/// `surge x2, bore x1` for a list of items, `none` for no items.
+pub fn item_text(items: &[ItemUses]) -> String {
+    if items.is_empty() {
+        return "none".to_string();
+    }
+    items.iter().map(|i| format!("{} x{}", i.item, i.uses)).collect::<Vec<_>>().join(", ")
+}
+
+/// The cards, items and card statuses of one squad unit.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Deck {
     /// The next card to draw is `draw[0]`. The order is hidden from players.
     pub draw: Vec<Card>,
     pub hand: Vec<Card>,
     pub discard: Vec<Card>,
+    /// The one-use items, one entry for each use. They are in no pile (`Card::is_item`).
+    pub items: Vec<Card>,
     /// Aim was played: the next attack, jab or harpoon of this unit gets `AIM_BONUS`. Ends with the
     /// turn.
     pub aimed: bool,
@@ -260,6 +288,30 @@ impl Deck {
         cards
     }
 
+    /// The items with their uses, one entry for each kind, in enum order.
+    pub fn item_uses(&self) -> Vec<ItemUses> {
+        let uses = |item: Card| self.items.iter().filter(|c| **c == item).count();
+        Card::ALL.into_iter().map(|item| ItemUses { item, uses: uses(item) }).filter(|i| i.uses > 0).collect()
+    }
+
+    /// True when the unit can play `card`: an item with a use left, or a card in the hand.
+    pub fn holds(&self, card: Card) -> bool {
+        if card.is_item() { self.items.contains(&card) } else { self.hand.contains(&card) }
+    }
+
+    /// Takes a played `card` away: one use of an item, or a card of the hand (to the discard pile).
+    /// Returns false if the unit does not have it.
+    pub fn use_up(&mut self, card: Card) -> bool {
+        if !card.is_item() {
+            return self.discard_from_hand(card);
+        }
+        let Some(i) = self.items.iter().position(|c| *c == card) else {
+            return false;
+        };
+        self.items.remove(i);
+        true
+    }
+
     /// Active statuses: `aimed`, `bore ready`, `braced`.
     pub fn statuses(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -303,9 +355,9 @@ mod tests {
             let from_wreck = matches!(card, Card::Harpoon | Card::Patch);
             let text = " You get this card only from a wreck. You can play it on any hex.";
             assert_eq!(card.rules_text().ends_with(text), from_wreck, "{}", card.rules_text());
-            let from_cache = matches!(card, Card::Surge | Card::Bore);
-            assert_eq!(card.rules_text().ends_with(CACHE_CARD_TEXT), from_cache, "{}", card.rules_text());
+            assert_eq!(card.rules_text().ends_with(ITEM_TEXT), card.is_item(), "{}", card.rules_text());
         }
+        assert!(DECK_CYCLE_TEXT.contains(AWAKE_RULE));
         assert!(Card::Aim.rules_text().contains("+20 to hit"));
         assert!(Card::Brace.rules_text().contains("-20 to hit"));
         assert!(Card::Jab.rules_text().contains("1 damage"));
@@ -316,8 +368,8 @@ mod tests {
         assert_eq!(
             DECK_CYCLE_TEXT,
             "At the end of its turn a unit discards all unplayed cards if an awake enemy in sight is 6 hexes or \
-             less from it (a dormant enemy does not count); otherwise it keeps them and next turn only draws up to the \
-             hand size. It also keeps them when an enemy came near or woke during its turn and too few AP \
+             less from it; otherwise it keeps them and next turn only draws up to the \
+             hand size. A dormant enemy and a roaming apex are not awake. It also keeps them when an enemy came near or woke during its turn and too few AP \
              are left for an attack. A played card goes to the discard pile. When the draw pile is empty, the \
              discard pile is shuffled into a new draw pile."
         );
@@ -334,6 +386,25 @@ mod tests {
         assert_eq!(deck.discard_hand(), Vec::<Card>::new());
         assert!(deck.hand.is_empty());
         assert_eq!(deck.discard, [Card::Jab, Card::Aim, Card::Brace]);
+    }
+
+    #[test]
+    fn items_are_in_no_pile() {
+        let mut deck = Deck { hand: vec![Card::Aim], items: vec![Card::Bore, Card::Surge, Card::Bore], ..Deck::default() };
+        let uses = [ItemUses { item: Card::Surge, uses: 1 }, ItemUses { item: Card::Bore, uses: 2 }];
+        assert_eq!(deck.item_uses(), uses);
+        assert_eq!((item_text(&uses).as_str(), item_text(&[]).as_str()), ("surge x1, bore x2", "none"));
+        assert_eq!(deck.all_cards(), [Card::Aim]);
+        // Each play removes one use, and nothing goes to the discard pile.
+        assert!(deck.use_up(Card::Surge) && !deck.holds(Card::Surge) && !deck.use_up(Card::Surge));
+        assert!(deck.use_up(Card::Bore) && deck.holds(Card::Bore));
+        assert!(deck.discard.is_empty());
+        deck.discard_hand();
+        assert_eq!((deck.items.as_slice(), deck.discard.as_slice()), (&[Card::Bore][..], &[Card::Aim][..]));
+        // A card of the hand goes to the discard pile, as before.
+        deck.hand.push(Card::Jab);
+        assert!(deck.use_up(Card::Jab));
+        assert_eq!(deck.discard, [Card::Aim, Card::Jab]);
     }
 
     #[test]
