@@ -201,8 +201,9 @@ fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
                 assert_eq!(m.offer.len(), OFFER_SIZE);
                 assert!(m.offer.iter().enumerate().all(|(i, b)| !m.has(*b) && !m.offer[..i].contains(b)), "{m:?}");
                 let name = g.unit(g.test_entity(id)).name.clone();
+                let carapace = if level == 1 { "now ignore 1 carapace point" } else { "already ignore the full carapace" };
                 let text = format!(
-                    "{name} reaches mutation level {level}. Choose: {}. {name} chooses in the turn of {name} (0 AP).",
+                    "{name} reaches mutation level {level} (its hits {carapace}). Choose: {}. {name} chooses in the turn of {name} (0 AP).",
                     m.offer_actions()
                 );
                 assert!(g.test_event_texts().contains(&text.as_str()), "{text}");
@@ -225,7 +226,10 @@ fn two_open_levels_show_one_offer_at_a_time() {
     assert_eq!((state(&g, 1).level, &state(&g, 1).offer), (2, &first));
     let note = "Ada chooses in the turn of Ada (0 AP).";
     let offer = state(&g, 1).offer_actions();
-    let text = format!("Ada reaches mutation level 2. Choose the bonus of level 1 first: {offer}. {note}");
+    let text = format!(
+        "Ada reaches mutation level 2 (its hits already ignore the full carapace). Choose the bonus of level 1 first: \
+         {offer}. {note}"
+    );
     assert!(g.test_event_texts().contains(&text.as_str()), "{:?}", g.test_event_texts());
     // The choice opens the second offer at once, without the chosen bonus.
     g.test_act(&format!("mutate {}", first[0]));

@@ -7,14 +7,14 @@
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
-//! one-use items and perks (see `cache`), the field repair of a unit (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
+//! one-use items and perks (see `cache`), steam traps that stop enemies (see `trap`), the field repair of a unit (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
 use crate::cache::{self, CACHE_GLYPH, Cache, CacheContent, Perk, Perks, perk_keys};
 use crate::cards::{
-    self, AIM_BONUS, AIM_MIN_AP, BORE_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE,
-    HARPOON_DAMAGE, HARPOON_RANGE, ItemUses, JAB_DAMAGE, PATCH_HP, SURGE_AP, card_keys, item_text,
+    self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
+    HARPOON_RANGE, ItemUses, JAB_DAMAGE, PATCH_HP, SURGE_AP, TRAP_DAMAGE, card_keys, item_text,
 };
 use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
@@ -23,6 +23,7 @@ use crate::market::{GUNNER_HIT, MECHANIC_REPAIR_HP, Model, Trait, VETERAN_HP, tr
 use crate::mission::Planet;
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
 use crate::rng::Rng;
+use crate::trap::{TRAP_GLYPH, Trap};
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
 use crate::wreck::{self, SALVAGE_CARDS, WRECK_GLYPH, Wreck};
 use bevy_ecs::prelude::*;
@@ -256,6 +257,8 @@ pub enum Action {
     Attack { target: u32 },
     /// Play a card from the hand, or a one-use item. Jab, Harpoon and Patch take a `target` (a unit id).
     Play { card: Card, target: Option<u32> },
+    /// Play the one-use item trap: place a steam trap on an adjacent free hex without a trap.
+    PlaceTrap { at: Hex },
     /// Squad only, on a wreck that is not salvaged: discard the hand and take the cards of the wreck.
     Salvage,
     /// Squad only, on a supply cache that is not searched: take its one-use items or its perk.
@@ -293,6 +296,7 @@ impl Action {
             Action::Flank { .. } => Self::FLANK_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
+            Action::PlaceTrap { .. } => Card::Trap.ap_cost(),
             Action::Salvage => Self::SALVAGE_AP,
             Action::Search => Self::SEARCH_AP,
             Action::Repair => REPAIR_AP,
@@ -306,14 +310,15 @@ impl Action {
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
-    /// `play patch <unit id>`, `play surge`, `play bore`, `salvage`, `search`, `repair`, `mutate <key>`,
+    /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `salvage`, `search`, `repair`, `mutate <key>`,
     /// `extract` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
-        let play_help = "Use 'play aim', 'play brace', 'play surge', 'play bore', 'play jab <unit id>', \
+        let play_help = "Use 'play aim', 'play brace', 'play surge', 'play trap <q> <r>', 'play jab <unit id>', \
                          'play harpoon <unit id>' or 'play patch <unit id>', e.g. 'play jab 4'.";
+        let trap_help = "Use 'play trap <q> <r>' with the absolute coordinates of an adjacent hex, e.g. 'play trap 1 -1'.";
         let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
         let mine_help = "Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.";
         let flank_help = "Use 'flank <q> <r>' with the absolute coordinates of a free hex 2 steps away next to an \
@@ -359,6 +364,10 @@ impl Action {
                     .map_err(|_| format!("bad unit id: {id}. Use 'attack <unit id>', e.g. 'attack 4'."))?;
                 Ok(Action::Attack { target })
             }
+            ["play", "trap", q, r] => {
+                Ok(Action::PlaceTrap { at: coords(q, r).map_err(|e| format!("{e}. {trap_help}"))? })
+            }
+            ["play", "trap", ..] => Err(format!("'{s}' needs two coordinates. {trap_help}")),
             ["play", key, rest @ ..] => {
                 let card = Card::from_key(key).ok_or_else(|| {
                     format!("unknown card '{key}'. Valid cards: {}. {play_help}", Card::all_keys())
@@ -394,6 +403,7 @@ impl fmt::Display for Action {
             Action::Attack { target } => write!(f, "attack {target}"),
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
+            Action::PlaceTrap { at } => write!(f, "play {} {} {}", Card::Trap, at.q, at.r),
             Action::Salvage => write!(f, "salvage"),
             Action::Search => write!(f, "search"),
             Action::Repair => write!(f, "repair"),
@@ -574,7 +584,7 @@ pub struct ActionInfo {
     /// JSON, because the description has it.
     #[serde(skip)]
     pub damage: Option<String>,
-    /// The warning in `description`, word for word: the mutation after a kill, `[wakes ...]`, an Aim or Bore
+    /// The warning in `description`, word for word: the mutation after a kill, `[wakes ...]`, an Aim
     /// without a later attack, the hand that `salvage` discards, and the AP and cards that `end_turn` loses.
     /// `None` without a warning. For the render mode, like `damage`.
     #[serde(skip)]
@@ -610,7 +620,7 @@ struct UnitView {
     cards: Option<CardsView>,
     /// The one-use items with the uses left. Empty for enemies.
     items: Vec<ItemUses>,
-    /// Squad units: `aimed`, `bore ready`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`; a turned
+    /// Squad units: `aimed`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`; a turned
     /// pilot has `hunting` and `turned`.
     statuses: Vec<&'static str>,
     /// The personal mutation (`Game::mutation`). `null` for enemies, like the next four fields (but a
@@ -664,6 +674,9 @@ struct Threat {
     /// Every living squad unit within the enemy's range of the attack hex (`move_to`, else the
     /// enemy's hex), sorted by id, each with the enemy's hit chance on it from that hex now.
     in_range: Vec<(Entity, HitChance)>,
+    /// The steam trap that stops the enemy before an attack (`ai::trap_stop`): the hex of its last step and
+    /// the hex of the trap. Then the other fields are empty.
+    trap: Option<(Hex, Hex)>,
 }
 
 /// A squad unit within an enemy's range, as the JSON state shows it.
@@ -691,6 +704,8 @@ struct ThreatView {
     /// One hit takes all HP of the target. False without a target.
     lethal: bool,
     in_range: Vec<InRangeView>,
+    /// The hex of the steam trap that stops the enemy before an attack; `null` without one.
+    trap: Option<Hex>,
 }
 
 /// `apex` in the JSON state. It never holds the position of an apex out of sight.
@@ -773,6 +788,8 @@ struct Snapshot {
     wrecks: Vec<Wreck>,
     /// All supply caches, searched or not, sorted by hex. The squad knows them from the start.
     caches: Vec<Cache>,
+    /// The steam traps on the map, in the order of their placement.
+    traps: Vec<Trap>,
     map_radius: i32,
     vision_range: i32,
     alert_range: i32,
@@ -819,6 +836,8 @@ pub struct Game {
     wrecks: Vec<Wreck>,
     /// The supply caches, sorted by hex (`cache::place` with its own rng).
     caches: Vec<Cache>,
+    /// The steam traps on the map, in the order of their placement. A trap leaves the list when it snaps.
+    traps: Vec<Trap>,
     /// Enemies destroyed so far.
     kills: u32,
     /// Extracted squad units (id, name), in the order they left.
@@ -990,7 +1009,7 @@ impl Game {
         let wrecks = wreck::place(&map, &taken, &mut wreck::wreck_rng(seed));
         // The supply caches come last, also with their own rng. A cache is never on a wreck.
         taken.extend(wrecks.iter().map(|w| w.pos));
-        let caches = cache::place(&map, &taken, kind.carapace, &mut cache::cache_rng(seed));
+        let caches = cache::place(&map, &taken, &mut cache::cache_rng(seed));
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
@@ -1021,6 +1040,7 @@ impl Game {
             landing: Self::landing_zone(),
             wrecks,
             caches,
+            traps: Vec::new(),
             kills: 0,
             extracted: Vec::new(),
             blight: 0,
@@ -1399,16 +1419,30 @@ impl Game {
     /// new level is logged; it opens an offer when none is open (one offer at a time).
     fn update_mutation_level(&mut self, e: Entity) {
         let reached = self.mutation(e).map_or(0, mutation::level_for);
+        let carapace = self.planet.apex().carapace;
         while let Some(mut m) = self.world.get_mut::<Mutation>(e).filter(|m| m.level < reached) {
             m.level += 1;
+            let head = format!("reaches mutation level {}{}", m.level, Self::carapace_level_note(m.level, carapace));
             let text = if m.draw_offer(&mut self.offer_rng) {
-                format!("reaches mutation level {}. Choose: {}.", m.level, m.offer_actions())
+                format!("{head}. Choose: {}.", m.offer_actions())
             } else {
                 let first = m.bonuses.len() + 1;
-                format!("reaches mutation level {}. Choose the bonus of level {first} first: {}.", m.level, m.offer_actions())
+                format!("{head}. Choose the bonus of level {first} first: {}.", m.offer_actions())
             };
             let name = self.unit(e).name.clone();
             self.log(format!("{name} {text} {}", Self::choice_note(&name)));
+        }
+    }
+
+    /// ` (its hits now ignore 1 carapace point)`: what the new mutation `level` of a unit does against an apex
+    /// with this `carapace`. With no point left, the note says that the hits ignore the full carapace. Empty
+    /// without a carapace.
+    fn carapace_level_note(level: u32, carapace: u32) -> String {
+        match (level, carapace) {
+            (_, 0) => String::new(),
+            _ if level > carapace => " (its hits already ignore the full carapace)".to_string(),
+            (1, _) => " (its hits now ignore 1 carapace point)".to_string(),
+            _ => format!(" (its hits now ignore {level} carapace points)"),
         }
     }
 
@@ -1532,23 +1566,19 @@ impl Game {
         self.is_apex(target) && self.planet.apex().carapace > 0
     }
 
-    /// ` (carapace 1: damage -1)` or `, carapace 1: no effect (mutation level 1 ignores it)`: the damage that the
+    /// ` (carapace 1: damage -1)` or `, carapace 1: no effect (Ada has mutation level 1; ...)`: the damage that the
     /// carapace takes off a hit of `amount` by `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
         if !self.has_carapace(target) {
             return String::new();
         }
         let (level, piercer) = self.carapace_ignored(attacker);
-        apex::carapace_note(amount, self.planet.apex().carapace, level, piercer)
+        apex::carapace_note(&self.unit(attacker).name, amount, self.planet.apex().carapace, level, piercer)
     }
 
     /// The damage of a hit with `blow` by `attacker` on `target`, and the note about the carapace:
-    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on an apex with a carapace, or
-    /// ` (bore ignores the carapace)` for another blow when `attacker` has played Bore.
+    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on an apex with a carapace.
     fn blow_damage(&self, attacker: Entity, target: Entity, blow: Blow) -> (u32, String) {
-        if !blow.pierce && self.has_carapace(target) && self.deck(attacker).is_some_and(|d| d.bore) {
-            return (blow.damage, " (bore ignores the carapace)".to_string());
-        }
         if blow.pierce && self.is_apex(target) {
             let note = if self.has_carapace(target) { " (ignores the carapace)" } else { "" };
             return (blow.damage, note.to_string());
@@ -1845,7 +1875,7 @@ impl Game {
         }
     }
 
-    /// Ends the active unit's turn: its unused AP is lost, an unused Aim or Bore ends, a squad unit
+    /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
     /// discards all unplayed cards when an awake enemy in sight is within `DISCARD_RANGE` of it (logged
     /// as its own event after the end-turn event), and the next unit's turn begins. It keeps them
     /// instead when there is no such enemy (dormant enemies do not count), or when there was none at
@@ -1862,7 +1892,7 @@ impl Game {
             unused
         };
         if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
-            (deck.aimed, deck.bore) = (false, false);
+            deck.aimed = false;
         }
         let msg = if unused > 0 {
             format!("{name} ends the turn ({unused} AP unused, lost).")
@@ -1933,7 +1963,9 @@ impl Game {
     /// squad, and for the mutation of the squad unit `killer` that did the last hit), collects its
     /// material (a Blightling: bio material, the apex: apex parts, a turned pilot: nothing), updates the
     /// fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
-    /// acted yet this round loses its turn. The active unit never dies in its own turn.
+    /// acted yet this round loses its turn. An enemy can die in its own turn (`snap_trap`): then `active`
+    /// points to the unit after it, and the caller must start the next turn (`continue_turns`). A squad unit
+    /// never dies in its own turn.
     fn destroy(&mut self, e: Entity, killer: Option<Entity>) {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
@@ -2103,6 +2135,23 @@ impl Game {
         format!("{} [{}]", u.name, u.id)
     }
 
+    /// Why unit `name` with `deck` and `ap` AP cannot play `card`: it does not have it, or not the AP for it.
+    fn play_problems(name: &str, deck: &Deck, ap: u32, card: Card) -> Vec<String> {
+        let mut problems = Vec::new();
+        if !deck.holds(card) {
+            problems.push(if card.is_item() {
+                format!("{name} has no one-use item '{card}' (items: {})", item_text(&deck.item_uses()))
+            } else {
+                format!("{name} has no '{card}' card in hand (hand: {})", card_keys(&deck.hand))
+            });
+        }
+        if ap < card.ap_cost() {
+            let kind = if card.is_item() { "one-use item" } else { "card" };
+            problems.push(format!("{name} has {ap} AP, a {kind} needs {}", card.ap_cost()));
+        }
+        problems
+    }
+
     /// Why `action` is not legal for the active unit now. All failed checks, joined with `; `.
     /// Checks that make the other checks meaningless return alone: an unknown unit id, a hex off
     /// the map, a target on the acting unit's side, and an enemy that tries to mine or flank.
@@ -2241,17 +2290,7 @@ impl Game {
                 let Some(deck) = self.deck(e) else {
                     return format!("{name} has no cards");
                 };
-                if !deck.holds(card) {
-                    reasons.push(if card.is_item() {
-                        format!("{name} has no one-use item '{card}' (items: {})", item_text(&deck.item_uses()))
-                    } else {
-                        format!("{name} has no '{card}' card in hand (hand: {})", card_keys(&deck.hand))
-                    });
-                }
-                if ap < card.ap_cost() {
-                    let kind = if card.is_item() { "one-use item" } else { "card" };
-                    reasons.push(format!("{name} has {ap} AP, a {kind} needs {}", card.ap_cost()));
-                }
+                reasons.extend(Self::play_problems(&name, deck, ap, card));
                 match (card, target) {
                     (Card::Jab | Card::Harpoon | Card::Patch, None) => {
                         reasons.push(format!("{card} needs a target: 'play {card} <unit id>'"));
@@ -2293,21 +2332,34 @@ impl Game {
                         }
                     }
                     (Card::Brace, None) if deck.braced => reasons.push(format!("{name} is already braced")),
-                    (Card::Bore, None) => {
-                        if deck.bore {
-                            reasons.push(format!("the one-use item bore is already active for {name}"));
-                        }
-                        if (card.ap_cost()..BORE_MIN_AP).contains(&ap) {
-                            reasons.push(format!(
-                                "{name} has {ap} AP, the one-use item bore needs {BORE_MIN_AP} or more: it ends with the turn, so AP for an \
-                                 attack or jab must be left after it"
-                            ));
-                        }
-                        if !self.carapace_in_sight() {
-                            reasons.push("the one-use item bore needs an apex with a carapace in sight".to_string());
-                        }
-                    }
+                    (Card::Trap, None) => reasons.push(format!("{card} needs a target hex: 'play {card} <q> <r>'")),
                     (Card::Brace | Card::Surge, None) => {}
+                }
+            }
+            Action::PlaceTrap { at } => {
+                let Some(deck) = self.deck(e) else {
+                    return format!("{name} has no cards");
+                };
+                let Some(terrain) = self.map.get(at) else {
+                    return format!("{at} is off the map");
+                };
+                reasons.extend(Self::play_problems(&name, deck, ap, Card::Trap));
+                let d = here.distance(at);
+                if d != 1 {
+                    reasons.push(format!("{at} is not adjacent to {name} at {here} (distance {d})"));
+                }
+                if let Some(hidden) = self.hidden_hex_reason(at) {
+                    reasons.push(hidden);
+                } else {
+                    if !terrain.passable() {
+                        reasons.push(format!("{at} is rock"));
+                    }
+                    if let Some(other) = self.unit_at(at) {
+                        reasons.push(format!("{at} is occupied by {}", self.unit(other).name));
+                    }
+                }
+                if self.trap_at(at).is_some() {
+                    reasons.push(format!("a trap is already at {at}"));
                 }
             }
             Action::Salvage => {
@@ -2529,7 +2581,85 @@ impl Game {
         self.sites_line("CACHES", self.caches.iter().map(part).collect())
     }
 
-    /// The line of the wrecks or caches. Empty without `parts` and when the game is over.
+    /// `TRAPS: (2, -1) placed by Ada [1]; (4, 0) placed by Cog [3]` with a newline. Empty without a trap and
+    /// when the game is over.
+    fn traps_text(&self) -> String {
+        let part = |t: &Trap| format!("{} placed by {} [{}]", t.pos, t.owner_name, t.owner);
+        self.sites_line("TRAPS", self.traps.iter().map(part).collect())
+    }
+
+    /// The steam traps on the map, in the order of their placement.
+    pub fn traps(&self) -> &[Trap] {
+        &self.traps
+    }
+
+    /// The trap on hex `h`.
+    fn trap_at(&self, h: Hex) -> Option<&Trap> {
+        self.traps.iter().find(|t| t.pos == h)
+    }
+
+    /// The hex of the trap that snaps when an enemy completes a move to `h`: the trap on `h`, else the trap
+    /// on the lowest adjacent hex.
+    pub(crate) fn trap_near(&self, h: Hex) -> Option<Hex> {
+        self.traps.iter().map(|t| t.pos).filter(|p| p.distance(h) <= 1).min_by_key(|p| (p.distance(h), *p))
+    }
+
+    /// The hexes on which unit `e` can place a trap: adjacent, passable, without a unit and without a trap.
+    fn trap_hexes(&self, e: Entity) -> Vec<Hex> {
+        let open = |h: &Hex| self.map.is_passable(*h) && self.unit_at(*h).is_none() && self.trap_at(*h).is_none();
+        self.pos(e).neighbors().into_iter().filter(open).collect()
+    }
+
+    /// The active squad unit places a trap at `at`. No randomness.
+    fn place_trap(&mut self, at: Hex) -> String {
+        let e = self.active_unit();
+        let (owner, owner_name) = (self.unit(e).id, self.unit(e).name.clone());
+        let used = self.deck_mut(e).use_up(Card::Trap);
+        debug_assert!(used, "{owner_name} placed a trap without the item");
+        let ap = self.spend_ap(e, Card::Trap.ap_cost());
+        let msg = format!("{owner_name} places a trap at {at}. AP left: {ap}.");
+        self.traps.push(Trap { pos: at, owner, owner_name });
+        self.log(msg.clone());
+        msg
+    }
+
+    /// Enemy `e` completed a move (hunting or roaming). A trap on its hex or next to it snaps (`trap_near`; one
+    /// move triggers only one trap). The enemy takes `TRAP_DAMAGE`, also under a carapace, and loses its AP,
+    /// so its turn ends. A roaming apex starts to hunt. The event is always logged. Nothing for a squad unit.
+    ///
+    /// When the enemy dies, the squad unit that placed the trap gets the kill, when it is still a squad unit on
+    /// the map. The dead enemy was the active unit, so the turn of the next unit starts here. Returns false
+    /// when the enemy died.
+    fn snap_trap(&mut self, e: Entity) -> bool {
+        if self.unit(e).faction != Faction::Enemy {
+            return true;
+        }
+        let Some(at) = self.trap_near(self.pos(e)) else {
+            return true;
+        };
+        let i = self.traps.iter().position(|t| t.pos == at).expect("the trap that snaps");
+        let trap = self.traps.remove(i);
+        let hp = self.damage(e, TRAP_DAMAGE);
+        self.world.get_mut::<Vitals>(e).expect("vitals").ap = 0;
+        self.log(format!(
+            "The trap at {at} snaps: {} takes {TRAP_DAMAGE} damage. HP {hp}/{}.",
+            self.label(e),
+            self.stats(e).max_hp
+        ));
+        if hp > 0 {
+            self.wake(e, "is hit by the trap");
+            return true;
+        }
+        let owner = self.entity_by_id(trap.owner).filter(|o| self.unit(*o).faction == Faction::Squad);
+        self.destroy(e, owner);
+        if self.outcome.is_none() {
+            // `active` now points at the unit after the dead one.
+            self.continue_turns();
+        }
+        false
+    }
+
+    /// The line of the wrecks, caches or traps. Empty without `parts` and when the game is over.
     fn sites_line(&self, name: &str, parts: Vec<String>) -> String {
         if parts.is_empty() || self.outcome.is_some() {
             return String::new();
@@ -2572,11 +2702,6 @@ impl Game {
     /// True for a hex that `go` accepts also when it is unseen: an open wreck or an open supply cache.
     fn is_open_site(&self, h: Hex) -> bool {
         self.is_open_wreck(h) || self.is_open_cache(h)
-    }
-
-    /// True when an apex with a carapace is in sight.
-    fn carapace_in_sight(&self) -> bool {
-        self.apex().is_some_and(|a| self.in_sight(a) && self.has_carapace(a))
     }
 
     /// The active squad unit searches the supply cache under it. It gets the uses of a one-use item (the piles
@@ -3116,10 +3241,8 @@ impl Game {
                         out.push(Action::Play { card, target: None });
                         continue;
                     }
-                    Card::Bore => {
-                        if !deck.bore && ap >= BORE_MIN_AP && self.carapace_in_sight() {
-                            out.push(Action::Play { card, target: None });
-                        }
+                    Card::Trap => {
+                        out.extend(self.trap_hexes(e).into_iter().map(|at| Action::PlaceTrap { at }));
                         continue;
                     }
                     Card::Jab => self.foes_in_range(e, Self::JAB_RANGE),
@@ -3172,25 +3295,21 @@ impl Game {
         (text, hit, damage, self.kill_warning(me, t, dmg))
     }
 
-    /// The warning of a card for a later attack (aim or bore) of `me`: the AP after it cannot pay for an
-    /// attack, else no enemy (for bore: not the apex) is in attack range from here. No warning for an aim
-    /// with a harpoon in the hand that has a target.
+    /// The warning of a card for a later attack (aim) of `me`: the AP after it cannot pay for an attack, else
+    /// no enemy is in attack range from here. No warning with a harpoon in the hand that has a target.
     fn later_attack_warning(&self, me: Entity, card: Card) -> Option<String> {
         if !card.needs_later_attack() {
             return None;
         }
         let harpoon = self.deck(me).is_some_and(|d| d.hand.contains(&Card::Harpoon))
             && !self.foes_in_range(me, HARPOON_RANGE).is_empty();
-        if card == Card::Aim && harpoon {
+        if harpoon {
             return None;
         }
         let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
-        let in_range = self.foes_in_range(me, self.stats(me).range);
-        let target = if card == Card::Bore { in_range.contains(&APEX_ID) } else { !in_range.is_empty() };
         if after < Action::ATTACK_AP {
-            let kind = if card.is_item() { "item" } else { "card" };
-            Some(format!("[AP after this {kind}: {after}; attack costs {}]", Action::ATTACK_AP))
-        } else if !target {
+            Some(format!("[AP after this card: {after}; attack costs {}]", Action::ATTACK_AP))
+        } else if self.foes_in_range(me, self.stats(me).range).is_empty() {
             Some(format!("[no target in range now: {card} ends with this turn]"))
         } else {
             None
@@ -3307,6 +3426,11 @@ impl Game {
                         mark = self.later_attack_warning(me, *card);
                         card.rules_text()
                     }
+                    Action::PlaceTrap { at } => format!(
+                        "Place a steam trap at {at}: the first enemy that completes a move to this hex or next to it \
+                         takes {TRAP_DAMAGE} damage (also under a carapace) and its turn ends. Arguments are absolute \
+                         target coordinates."
+                    ),
                     Action::Mutate { bonus } => {
                         format!("Choose the bonus {}: {}.", bonus.name(), self.bonus_effect_now(me, *bonus))
                     }
@@ -3442,9 +3566,10 @@ impl Game {
             for (cost, keys) in by_cost {
                 line += &format!(" Cards that cost {cost} AP: {}.", keys.join(", "));
             }
-            // Bore needs more AP, so Surge is the only item here.
-            if deck.holds(Card::Surge) {
-                line += &format!(" The one-use item surge costs {} AP.", Card::Surge.ap_cost());
+            for ItemUses { item, .. } in deck.item_uses() {
+                if item != Card::Trap || !self.trap_hexes(me).is_empty() {
+                    line += &format!(" The one-use item {item} costs {} AP.", item.ap_cost());
+                }
             }
             if fate != HandFate::Discard && !deck.hand.is_empty() {
                 line += &format!(" Ending the turn now keeps the hand ({}).", fate.reason());
@@ -3552,8 +3677,8 @@ impl Game {
             return Err(format!("'{action}' is not a legal action now: {reason}. Call the actions tool for the list."));
         }
         let msg = self.apply(action);
-        // The active unit cannot die in its own turn, so it is still the unit that acted (an
-        // extraction already passed the turn on).
+        // A squad unit cannot die in its own turn (only enemies trigger traps), so the active unit is still
+        // the unit that acted (an extraction already passed the turn on).
         if !matches!(action, Action::EndTurn | Action::Extract)
             && self.outcome.is_none()
             && self.vitals(self.active_unit()).ap == 0
@@ -3699,6 +3824,7 @@ impl Game {
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} moves to {to}. AP left: {ap}.");
                 self.log_step(e, from, &msg);
+                self.snap_trap(e);
                 msg
             }
             Action::Climb { to } => {
@@ -3707,6 +3833,7 @@ impl Game {
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} climbs onto the ridge at {to}. AP left: {ap}.");
                 self.log_step(e, from, &msg);
+                self.snap_trap(e);
                 msg
             }
             Action::Mine { at } => {
@@ -3780,15 +3907,7 @@ impl Game {
                         self.log(msg.clone());
                         msg
                     }
-                    Card::Bore => {
-                        self.deck_mut(e).bore = true;
-                        let ap = self.spend_ap(e, card.ap_cost());
-                        let msg = format!(
-                            "{name} plays Bore: the next attack or jab of {name} this turn ignores the full carapace. AP left: {ap}."
-                        );
-                        self.log(msg.clone());
-                        msg
-                    }
+                    Card::Trap => unreachable!("a trap has its own action"),
                     Card::Brace => {
                         self.deck_mut(e).braced = true;
                         let ap = self.spend_ap(e, card.ap_cost());
@@ -3800,6 +3919,7 @@ impl Game {
                     }
                 }
             }
+            Action::PlaceTrap { at } => self.place_trap(at),
             Action::Salvage => self.salvage(),
             Action::Search => self.search(),
             Action::Repair => self.repair(),
@@ -3812,17 +3932,14 @@ impl Game {
 
     /// An attack, jab or harpoon by `e` on `t` with `blow` (less damage on a unit with Scale Plates
     /// and on the apex, see `blow_damage`) that costs `cost` AP, hit or miss.
-    /// Uses up an Aim of `e`, and a Bore when the blow is an attack or a jab. Logs and returns the event, for example
+    /// Uses up an Aim of `e`. Logs and returns the event, for example
     /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 0.`
     fn strike(&mut self, e: Entity, t: Entity, verb: &str, blow: Blow, cost: u32) -> String {
         let name = self.unit(e).name.clone();
         let hit = self.hit_chance(e, t);
-        // Before Bore ends below.
         let (dmg, carapace) = self.blow_damage(e, t, blow);
         if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
             deck.aimed = false;
-            // A harpoon ignores the carapace by itself, so it does not use up a Bore.
-            deck.bore &= blow.pierce;
         }
         let ap = self.spend_ap(e, cost);
         let roll = self.roll_percent();
@@ -3859,8 +3976,9 @@ impl Game {
     /// The attack of each enemy in sight on its next turn if no unit moves first, in `units` order
     /// (by id). The step and the target come from `ai::plan_attack` with the enemy's full AP, the
     /// same rule the enemy turn uses; hit chances use the current state (statuses such as brace
-    /// included) from the attack hex. A dormant enemy has no plan. Enemies out of sight are left
-    /// out. Empty when the game is over.
+    /// included) from the attack hex. A dormant enemy has no plan. An enemy that triggers a trap before its
+    /// first attack has only the trap (`ai::trap_stop`). Enemies out of sight are left out. Empty when the
+    /// game is over.
     fn threats(&self) -> Vec<Threat> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -3870,8 +3988,9 @@ impl Game {
             .copied()
             .filter(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
             .map(|enemy| {
-                if self.is_unaware(enemy) {
-                    return Threat { enemy, move_to: None, target: None, in_range: Vec::new() };
+                let trap = if self.is_unaware(enemy) { None } else { ai::trap_stop(self, enemy) };
+                if self.is_unaware(enemy) || trap.is_some() {
+                    return Threat { enemy, move_to: None, target: None, in_range: Vec::new(), trap };
                 }
                 let plan = ai::plan_attack(self, enemy, self.stats(enemy).max_ap);
                 let move_to = plan.as_ref().and_then(|p| p.move_to);
@@ -3885,7 +4004,7 @@ impl Game {
                         .collect(),
                 );
                 let in_range = squad_in_range.into_iter().map(|u| (u, self.hit_chance_from(enemy, from, u))).collect();
-                Threat { enemy, move_to, target: plan.map(|p| p.target), in_range }
+                Threat { enemy, move_to, target: plan.map(|p| p.target), in_range, trap }
             })
             .collect()
     }
@@ -3928,6 +4047,10 @@ impl Game {
                      comes within {} hexes or when it is damaged.\n",
                     Self::ALERT_RANGE
                 );
+                continue;
+            }
+            if let Some((stop, trap)) = t.trap {
+                out += &format!("{head}: moves toward the squad up to {stop}, no attack [trap at {trap} stops it].\n");
                 continue;
             }
             let Some(target) = t.target else {
@@ -3982,19 +4105,22 @@ impl Game {
 
     /// One turn of the roaming apex: 1 hex toward its waypoint (`apex::roam_step`), without AP and
     /// without an attack. Logged only when the start or the end hex is in sight. When it comes near
-    /// the squad it starts to hunt (`refresh`), from its next turn on.
-    fn roam(&mut self) {
+    /// the squad it starts to hunt (`refresh`), from its next turn on. A trap can stop it (`snap_trap`).
+    /// Returns false when the trap killed it: then the turn of the next unit has started.
+    fn roam(&mut self) -> bool {
         let e = self.active_unit();
         let here = self.pos(e);
         let occupied: BTreeSet<Hex> = self.units.iter().map(|u| self.pos(*u)).collect();
         let waypoint = self.world.get::<Apex>(e).and_then(|a| a.waypoint);
         let Some((goal, to)) = apex::roam_step(&self.map, here, &occupied, waypoint, &mut self.apex_rng) else {
-            return;
+            return true;
         };
         self.world.get_mut::<Apex>(e).expect("the apex").waypoint = Some(goal);
         self.world.get_mut::<Pos>(e).expect("pos").0 = to;
         self.log_step(e, here, &format!("The {} roams to {to}.", self.apex_name()));
+        let alive = self.snap_trap(e);
         self.refresh();
+        alive
     }
 
     /// Runs enemy turns until a squad unit is active or the game is over. A dormant enemy's turn
@@ -4002,10 +4128,10 @@ impl Game {
     fn run_enemy_turns(&mut self) {
         while self.outcome.is_none() && self.unit(self.active_unit()).faction == Faction::Enemy {
             if self.is_unaware(self.active_unit()) {
-                if self.is_roaming(self.active_unit()) {
-                    self.roam();
+                // After the death of the apex in a trap the next unit is already active.
+                if !self.is_roaming(self.active_unit()) || self.roam() {
+                    self.advance();
                 }
-                self.advance();
                 continue;
             }
             let action = ai::choose_action(self);
@@ -4102,7 +4228,7 @@ impl Game {
                  in an attack: C is the carapace, M and P are the carapace points that the attacker ignores, and N is the \
                  damage that the carapace takes off; 'minimum {} damage' shows that the minimum applies; 'carapace C: no \
                  effect (...)' shows that the carapace takes off no damage, and why; a harpoon (see \
-                 WRECK SALVAGE) and the attack or jab after the one-use item bore (see SUPPLY CACHES) ignore the full carapace. \
+                 WRECK SALVAGE) and a steam trap (see SUPPLY CACHES) ignore the full carapace. \
                  The HP of the apex does not change its carapace. So grow before you hunt: an attack ({} damage) does {} \
                  damage at mutation level {}.",
                 kind.carapace,
@@ -4159,26 +4285,37 @@ impl Game {
         )
     }
 
-    /// `SUPPLY CACHES: ...`: the caches, the search action and the perks, built from the constants. The
-    /// effects of the items are in the CARDS line.
+    /// `SUPPLY CACHES: ...` and `STEAM TRAP: ...`: the caches, the search action, the perks and the traps, built
+    /// from the constants. The short effects of the items are in the CARDS line.
     fn cache_rules(&self) -> String {
         let perks: Vec<String> = Perk::ALL.into_iter().map(|p| format!("{p} = {}", p.effect())).collect();
         format!(
             "SUPPLY CACHES: {} supply caches lie {} to {} hexes from (0, 0) (map '{CACHE_GLYPH}'). The CACHES line shows \
              each one from the start: its hex, its content, and the distance and direction from the nearest squad unit. \
              'go q r' accepts the hex of a cache that is not searched, like a wreck. On the cache, 'search' ({} AP, squad \
-             only, one time for each cache) also gives the unit {:+} HP, up to its max HP. 2 caches hold a one-use item (surge or bore, see CARDS): the unit that searches gets \
+             only, one time for each cache) also gives the unit {:+} HP, up to its max HP. 2 caches hold a one-use item (surge and trap, see CARDS): the unit that searches gets \
              {} uses, and only this unit can play them. Items ('items' in UNITS) are not cards: they are not in the hand, \
-             they do not count for the hand limit, and no rule discards them; each 'play surge' or 'play bore' removes 1 \
+             they do not count for the hand limit, and no rule discards them; each 'play surge' or 'play trap <q> <r>' removes 1 \
              use. 2 caches hold a perk for the unit that searches: {}. Items and perks last only for this run. A turned \
-             pilot keeps its perks and loses its items.\n",
+             pilot keeps its perks and loses its items.\n\
+             STEAM TRAP: 'play trap <q> <r>' ({} AP and 1 use) places a trap on an adjacent passable hex without a unit and \
+             without a trap (map '{TRAP_GLYPH}', TRAPS line). It stays until an enemy completes a move to its hex or to an \
+             adjacent hex: a Blightling, the {} (hunting or roaming) or a turned pilot. Then the trap snaps: the enemy \
+             takes {TRAP_DAMAGE} damage (a trap ignores the carapace), loses all its AP and its turn ends; a roaming {} starts to hunt. \
+             One move triggers only one trap. An enemy that does not move triggers no trap. Squad units trigger no trap. \
+             Enemies do not avoid traps. When a trap kills, the unit that placed it gets the kill and the mutation (a \
+             unit that left the map gets nothing). '[trap at (q, r) stops it]' in THREATS: this enemy triggers the trap \
+             before it can attack.\n",
             cache::CACHE_COUNT,
             cache::CACHE_MIN_DISTANCE,
             cache::CACHE_MAX_DISTANCE,
             Action::SEARCH_AP,
             cache::SEARCH_HP,
             cache::ITEM_USES,
-            perks.join("; ")
+            perks.join("; "),
+            Card::Trap.ap_cost(),
+            self.apex_name(),
+            self.apex_name()
         )
     }
 
@@ -4346,6 +4483,7 @@ impl Game {
                             lethal: self.is_lethal(t.enemy, u),
                         })
                         .collect(),
+                    trap: t.trap.map(|(_, trap)| trap),
                 })
                 .collect(),
             signs: self.signs(),
@@ -4353,6 +4491,7 @@ impl Game {
             blight_warnings: self.blight_warnings(),
             wrecks: self.wrecks.clone(),
             caches: self.caches.clone(),
+            traps: self.traps.clone(),
             map_radius: self.map.radius,
             vision_range: VISION_RANGE,
             alert_range: Self::ALERT_RANGE,
@@ -4369,7 +4508,7 @@ impl Game {
         serde_json::to_value(snap).expect("snapshot")
     }
 
-    /// Squad units: `aimed`, `bore ready`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting` (a
+    /// Squad units: `aimed`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting` (a
     /// turned pilot: `hunting`, `turned`).
     fn statuses(&self, e: Entity) -> Vec<&'static str> {
         match self.deck(e) {
@@ -4381,12 +4520,15 @@ impl Game {
         }
     }
 
-    /// The text-map glyph of hex `h`: a unit in sight, else `W` on a wreck that is not salvaged (also
+    /// The text-map glyph of hex `h`: a unit in sight, else `T` on a steam trap, else `W` on a wreck that is not salvaged (also
     /// on an unseen hex), else `C` on a supply cache that is not searched (also unseen), else `L` on the landing zone, else the terrain (full glyph when visible,
     /// remembered glyph when remembered), else a space (unseen).
     fn map_glyph(&self, h: Hex) -> char {
         if let Some(e) = self.unit_at(h).filter(|e| self.in_sight(*e)) {
             return self.glyph(e);
+        }
+        if self.trap_at(h).is_some() {
+            return TRAP_GLYPH;
         }
         if self.is_open_wreck(h) {
             return WRECK_GLYPH;
@@ -4624,6 +4766,8 @@ impl Game {
         out += &self.wrecks_text();
         // The supply caches, known from the start too.
         out += &self.caches_text();
+        // The steam traps; no line without one.
+        out += &self.traps_text();
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
                 the first glyph of a row is the first q listed)\n";
@@ -4633,7 +4777,8 @@ impl Game {
              b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
              {apex_name} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
              not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH})   {CACHE_GLYPH} supply cache, not searched \
-             (passable, not a ridge; a unit on it hides the {CACHE_GLYPH}); the UNITS list shows the terrain under each unit; \
+             (passable, not a ridge; a unit on it hides the {CACHE_GLYPH})   {TRAP_GLYPH} steam trap of the squad (see TRAPS; \
+             a unit on it hides the {TRAP_GLYPH}); the UNITS list shows the terrain under each unit; \
              repair ({REPAIR_AP} AP, {:+} HP for the active unit itself) needs no special hex\n",
             active.map_or(REPAIR_HP, |e| self.repair_max(e))
         );
@@ -5022,6 +5167,7 @@ impl Game {
             landing: self.landing.clone(),
             wrecks: self.wrecks.clone(),
             caches: self.caches.clone(),
+            traps: self.traps.clone(),
             kills: self.kills,
             extracted: self.extracted.clone(),
             blight: self.blight,
@@ -5064,8 +5210,11 @@ mod tests {
     /// Slice 14: the mech models and the traits of the market in an expedition.
     mod market_tests;
 
-    /// Slices 18 and 19: supply caches, `search`, surge, bore, items, perks, `ActionInfo::warning`.
+    /// Slices 18 and 19: supply caches, `search`, surge, items, perks, `ActionInfo::warning`.
     mod cache_tests;
+
+    /// Slice 20: steam traps, the carapace text of a new mutation level.
+    mod trap_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -7143,7 +7292,7 @@ mod tests {
             Action::Mine { .. } => 2,
             Action::Flank { .. } => 3,
             Action::Attack { .. } => 4,
-            Action::Play { .. } => 5,
+            Action::Play { .. } | Action::PlaceTrap { .. } => 5,
             Action::Salvage | Action::Search => 6,
             Action::Repair => 7,
             Action::Extract => 8,
@@ -9807,6 +9956,7 @@ mod tests {
             "APEX:",
             "WRECK SALVAGE:",
             "SUPPLY CACHES:",
+            "STEAM TRAP:",
             "BLIGHT:",
             "TURNING:",
             "MUTATION:",

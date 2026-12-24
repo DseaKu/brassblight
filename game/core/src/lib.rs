@@ -13,6 +13,7 @@ pub mod market;
 pub mod mission;
 pub mod mutation;
 pub mod rng;
+pub mod trap;
 pub mod vision;
 pub mod wreck;
 
@@ -28,5 +29,6 @@ pub use market::{Model, Pilot, Trait};
 pub use mission::{ApexKind, Planet};
 pub use mutation::Bonus;
 pub use rng::Rng;
+pub use trap::Trap;
 pub use vision::{Sight, VISION_RANGE};
 pub use wreck::Wreck;

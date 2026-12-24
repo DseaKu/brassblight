@@ -1,107 +1,106 @@
-# Next step: Slice 20: replace the bore item with a steam trap, and make the carapace text clear
+# Next step: Slice 21: add the escape device, record session results, and make three texts clear
 
 ## Why
-- **MVP 1–4 features are in the build.** This step uses design §3.2: "One-use items, for example traps". It supports pillar 1, "Hunt the apex", and pillar 2, "Grow before you hunt".
-- **Caches still do not pay off.** `slice19_measurements` gives `grow` 30 victories and `loot2` 23 victories. Slice 19 missed its target.
-- **`bore` is a weak item and a trap for the player.**
-  - On Rustmoor, the carapace is 1. A unit with mutation level 1 ignores it fully.
-  - `play bore` stays legal for this unit (`game.rs`, `Card::Bore`). The code checks only for an apex with a carapace in sight.
-  - The player then loses 1 AP and 1 use for no effect.
-  - In p1 and p3, Brask finds `bore x3` and never plays it.
-- **The fight repeats the same actions.**
-  - p4: "many turns were the same attack-attack-end cycle".
-  - p3: "Many turns were one or two attacks with misses".
-  - A trap adds a choice of position.
-- **All 4 players do not understand the carapace note.** They ask why "mutation level 1 ignores it".
-- **The boiler text is not exact.** p4 sees the new speed at once. The text says "from the next turn".
+- **MVP 1–4 features are in the build.** Two design items are not complete:
+  - §3.1 and §4 name the escape device. The build does not have it.
+  - §6 requires measurable results for each session. The `game_over` log entry has no damage taken and no mutation level.
+- **Pilots die, and the player has no way to save them.**
+  - p2 loses Cog (round 9) and Ada (round 12).
+  - p3 loses Cog in round 11. The threat line shows `(lethal)` before this loss.
+  - p1 and p4 leave with units at low HP.
+- **The boiler text and the state do not agree for the players.**
+  - p1 and p4 see the new speed at once. The text says "from the next round on".
+  - `game.rs` changes the speed stat at once. Only the turn order changes at the next round.
+- **The source of mutation is not clear.**
+  - p2, p3 and p4 see mutation increase without kills. They do not connect this with the blight.
+- **The carapace text is still not clear.**
+  - p2 reads "no effect" as "the attack does no damage".
+  - p4 does not understand "already ignore the full carapace".
+- **Slice 20 misses its measurement target.**
+  - `loot2` wins 25 games and `grow` wins 30. `TRAP_DAMAGE` 4 or 6 does not change this.
+  - **Decision:** keep `TRAP_DAMAGE` = 6. Stop the cache tuning. Do not try to reach this target in this step.
+  - The trap works in real games. p2 and p4 trigger traps and call them strong.
 
 ## Tasks
 
-### A. Replace `bore` with `trap` (`cards.rs`, `cache.rs`, `game.rs`)
-1. Remove `bore`: the card, its rules, its texts, its script rule in `apex_tests.rs` and its tests.
-2. Every planet then has these caches: `surge`, `trap`, boiler and barrel.
-3. A `trap` cache gives `ITEM_USES` uses, in the same way as the other one-use item.
+### A. Escape device (`gear.rs`, `campaign.rs`, `game.rs`)
+1. Add `Upgrade::Escape` with the key `escape`. It uses one equipment slot.
+2. `analyse minerals` unlocks its research. The research costs 1 mineral. `fit` uses the normal `FIT_COST`.
+3. Add the expedition action `escape`. It costs 1 AP.
+   - It is legal if the mech of the active unit has the device.
+   - The unit leaves the map at once, from any hex.
+4. The device works one time. At the return, the mech does not have it. The other upgrades stay.
+5. An escaped unit keeps its pilot and its mech. The return removes its mutation, as for an extracted unit.
+6. **Outcome rules:**
+   - VICTORY: the apex is dead, and one unit or more extracts at L.
+   - RETREAT: all other cases with one unit or more that extracts or escapes.
+   - DEFEAT: no unit extracts or escapes.
+7. **Materials:** they go to the ship only if one unit or more extracts at L. An escape alone does not carry them.
+8. The action list states the effect. Example: `escape (1 AP): Cog leaves the map; the device is used; an escape carries no materials`.
+9. The end text states the loss of materials. Also state that an escape does not count for VICTORY.
+10. Use the turn-order code of `extract`. A batch must stop after `escape`, in the same way as after `extract`.
+11. A BLIGHT WARNING for a unit with the device names `escape`. A THREATS line with `(lethal)` needs no change.
 
-### B. Trap rules
-4. Add the action `play trap <q> <r>`. It costs 1 AP and 1 use.
-5. The target hex must be adjacent to the unit and passable. It must have no unit and no trap.
-6. The action list shows each legal target hex.
-7. A trap stays on the map until an enemy triggers it.
-8. A trap triggers when an enemy completes a move to the trap hex or to an adjacent hex.
-   - This applies to Blightlings, the apex and turned pilots. It does not apply to squad units.
-   - Put the check in the common move code. Then hunt moves and roam moves both use it.
-   - One move triggers only one trap.
-9. The effect:
-   - The enemy takes `TRAP_DAMAGE` = 4. This damage ignores the carapace.
-   - The enemy loses all its remaining AP, and its turn ends.
-   - A roaming apex starts to hunt. A dormant enemy wakes.
-10. The event always appears, also outside sight. Example: `The trap at (2, -1) snaps: Brassback [10] takes 4 damage. HP 24/28.`
-11. A trap can kill.
-    - The unit that placed the trap gets the kill and the mutation. A unit that left the map gets nothing.
-    - The squad collects the materials as usual.
-    - **Caution:** `destroy` assumes that the active unit never dies in its own turn. A trap breaks this rule. Correct the turn order for this case.
+### B. Session results (`game.rs`, `campaign.rs`, `game/headless/src/main.rs`)
+12. Count the damage that each squad unit takes.
+13. Add `units` to the expedition report and to the `game_over` log entry. Each element has these fields:
+    - `id`, `name`
+    - `fate`: `extracted`, `escaped`, `dead` or `turned`
+    - `round`: the round in which the unit leaves the game
+    - `damage_taken`, `mutation`, `mutation_level`, `kills`
+14. Add `apex_destroyed` to the same entry. Keep all current fields.
+15. The LAST EXPEDITION text on the ship shows one short line for each unit.
 
-### C. Show the traps
-12. **Text mode:** Show each trap on the map with an unused glyph, for example `T`. Add a TRAPS line.
-13. **JSON:** Add `traps` with the position and the unit id of the owner.
-14. **THREATS:** If a trap stops the planned path of an enemy, show `[trap at (q, r) stops it]`. Do not show an attack or `(lethal)` for this enemy.
-15. **Window mode:**
-    - Add a `trap` sprite in `game/sprites`. Add its entry to `assets/manifest.toml` with status `draft`.
-    - The player presses the item key and then clicks a target hex. `Esc` cancels.
-    - The panel shows the trap items.
+### C. Window mode (`game/render`)
+16. Add an unused key for `escape`. The panel shows the key only if the active mech has the device.
+17. The ship screen can research and fit `escape`.
+18. The panel does not cut the warnings or the end text.
 
-### D. Measure
-16. Change the script rules in `apex_tests.rs`. A unit with a trap places it if all these conditions apply:
-    - The apex hunts, is in sight and is 5 hexes or less from the unit.
-    - A legal target hex is 2 hexes or more from the apex.
-    - No other trap is on the map.
-    - The script then selects the legal target hex nearest to the apex.
-17. Add the ignored test `slice20_measurements` for `grow`, `loot2` and `loot`. Use Rustmoor and seeds 1–100.
-    - Also report the number of traps that the units place and trigger.
-18. Target: `loot2` wins at least as many games as `grow`, and 60 games or fewer.
-19. If `loot2` wins fewer games than `grow`, set `TRAP_DAMAGE` to 6. If it wins more than 60, set it to 3.
-20. Write the numbers in the doc comment of the test. If you miss the target, report this.
-
-### E. Texts
-21. Change the carapace note for the mutation case. Example: `carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)`.
-22. Add this fact to the level-up event on planets with a carapace. Example: `Cog reaches mutation level 1 (its hits now ignore 1 carapace point).`
-23. Change the boiler text: `+1 max AP from the next turn of the unit on and -2 speed from the next round on (speed sets only the turn order)`. Check this against the code first.
-24. Update the rules text, the tool descriptions and `game/render/README.md` for the trap.
+### D. Clear texts
+19. **Boiler:** `+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes from the next round)`.
+20. **BLIGHT line:** state the formula. Example: `BLIGHT 2/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy at mutation 15)`.
+21. **Carapace, full block by mutation:** `carapace 1 ignored: Ada has mutation level 1`.
+22. **Carapace, jab at minimum damage:** `carapace 1 does not reduce this hit (minimum 1 damage)`.
+23. **Level-up event above the carapace:** `(carapace 1: ignored since level 1)`.
+24. **Rules text:** state that flank works for both sides. An enemy next to your unit gives +10 to another enemy.
+25. **Batch result with a rejected action:** the first line states the partial result. Example: `PARTIAL: 3 of 4 actions done; action 4 was rejected.` Keep the `isError` value as it is now.
+26. Update the rules text, the tool descriptions and `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- You can change old test expectations only for `bore`, the trap and the new texts.
+- You can change old test expectations only for the new texts, the new research and the new report fields.
 - **Core tests to add:**
-  - `play trap` removes 1 use and 1 AP.
-  - It is illegal on a non-adjacent hex, a blocked hex, a unit hex and a trap hex.
-  - An enemy move next to a trap triggers it. A squad move does not.
-  - The trap damage ignores the carapace.
-  - The triggered enemy makes no attack in that turn.
-  - A trap starts the hunt of a roaming apex.
-  - A trap kills an active enemy. The next unit then gets its turn.
-  - A trap kills the apex. The game shows the return message.
-  - The owner gets the kill mutation.
-  - THREATS shows the trap stop.
+  - `escape` is illegal without the device and with 0 AP.
+  - `escape` removes the unit, and the next unit gets its turn.
+  - The device is not on the mech after the return. A second upgrade stays.
+  - The escaped pilot and mech stay in the roster.
+  - All units escape: the result is RETREAT, and the stock gets no materials.
+  - One unit extracts and one unit escapes, with a dead apex: the result is VICTORY, and the stock gets the materials.
+  - One unit escapes and the other units die: the result is RETREAT.
+  - A dead apex with only escapes gives RETREAT and no pay.
+  - The report shows the correct `fate`, `damage_taken`, `mutation`, `mutation_level` and `kills`.
   - Two runs with the same seed and actions give the same result.
+- **Headless tests to add:**
+  - The `game_over` entry has the new fields.
+  - A batch stops after `escape`.
+  - A batch with a rejected action starts with the `PARTIAL` line.
 - **Render tests to add:**
-  - The map shows a trap.
-  - The player places a trap with the item key and a click.
-  - The panel does not cut the warnings in random games.
-- Make one screenshot with a trap on the map. Report what you see.
+  - The escape key gives the `escape` action only with the device.
+  - The ship screen shows the `escape` research.
+- Make one screenshot of the panel for a unit with the device. Report what you see.
 
 ## Out of scope
-- Changes to the apex, Blightling, squad, market, mutation, blight or carapace values.
+- Changes to apex, Blightling, squad, card, trap, cache, market, mutation, blight or carapace values.
 - Changes to the hand limit, the keep rule or the deck contents.
-- Enemy AI that avoids traps. Other trap types.
-- The escape device, ship upgrades, sensors and saved games.
-- New enemy types, new animations and sound.
+- New cache targets and new measurement scripts.
+- Ship upgrades, sensors and saved games.
+- New enemy types, new sprites, new animations and sound.
 - A change of a manifest status to `approved`.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
 - These player reports need no change:
-  - p1, the Regrowth warning: the offer text shows the current mutation of the unit.
-  - p1, "1 bonus to choose" at level 3: one choice is open.
-  - p2, `aim` without a target: the action list already shows the warning.
-  - p3, `go` uses all AP before `search`: this is the normal AP rule.
-  - p3 and p4, lost cards at the end of a turn: the keep rule stays.
+  - p1, enemy "flank +10": this is the normal rule. Task 24 explains it.
+  - p3, the `mine` error names Cog: Cog is the active unit at that time.
+  - p3, long `go` routes: the result already shows the route length.
+  - p2 and p4, weak jab and strong enemies: balance stays for this step.

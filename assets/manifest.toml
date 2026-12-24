@@ -45,6 +45,12 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "trap"
+description = "Trap: a steam trap that a squad unit places on the ground, two open steel jaws with teeth on a flat brass plate and a teal steam valve in the centre (text-mode glyph T). It snaps when an enemy moves onto its hex or next to it. It must read as a low, dangerous device at a glance, different from the closed cache, the broken wreck and a living unit. It lies on top of a terrain tile."
+size = "16x16"
+status = "draft"
+
+[[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"

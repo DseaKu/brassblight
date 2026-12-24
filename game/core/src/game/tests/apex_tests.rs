@@ -187,7 +187,8 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
             g.test_act("mutate claw");
         }
         // The Brassback has carapace 1, so a higher level ignores no more than level 1.
-        let no_effect = format!(", carapace 1: no effect (mutation level {level} ignores it)");
+        let no_effect =
+            format!(", carapace 1: no effect (Ada has mutation level {level}; each level ignores 1 carapace point)");
         let (note, jab) = if level > 0 {
             (no_effect.clone(), format!("1 damage{no_effect}"))
         } else {
@@ -214,8 +215,8 @@ fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() 
     let cases = [
         (0, "attack 10", "2 damage (carapace 1: damage -1)"),
         (0, "play jab 10", "1 damage, carapace 1: no effect (minimum 1 damage)"),
-        (1, "attack 10", "3 damage, carapace 1: no effect (mutation level 1 ignores it)"),
-        (2, "attack 10", "3 damage, carapace 1: no effect (mutation level 2 ignores it)"),
+        (1, "attack 10", "3 damage, carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)"),
+        (2, "attack 10", "3 damage, carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)"),
     ];
     for (level, action, text) in cases {
         let mut g = open_game_with_apex(Hex::new(-1, 0));
@@ -497,12 +498,25 @@ fn site_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
     open.iter().copied().min_by_key(|at| (at.distance(g.pos(me)), *at))
 }
 
-/// All scripts: take the first offered bonus; search a cache and salvage a wreck of the plan; play harpoon,
-/// else attack (with Surge first, and with Bore and Aim first when there is AP for it), each on the apex when
+/// The hex on which unit `me` places a trap: only when the apex hunts, is in sight and at most 5 hexes away, and
+/// when no trap is on the map. It is the legal hex nearest to the apex at 2 hexes or more from it (tie: the
+/// lowest hex).
+fn script_trap_hex(g: &Game, me: Entity, legal: &[Action]) -> Option<Hex> {
+    let apex = g.apex().filter(|a| !g.is_unaware(*a) && g.in_sight(*a) && g.pos(*a).distance(g.pos(me)) <= 5)?;
+    let away = |h: &Hex| h.distance(g.pos(apex));
+    legal
+        .iter()
+        .filter_map(|a| if let Action::PlaceTrap { at } = a { Some(*at) } else { None })
+        .filter(|h| g.traps().is_empty() && away(h) >= 2)
+        .min_by_key(|h| (away(h), *h))
+}
+
+/// All scripts: take the first offered bonus; search a cache and salvage a wreck of the plan; place a trap
+/// (`script_trap_hex`); play harpoon, else attack (with Surge first, and with Aim first when there is AP for it), each on the apex when
 /// possible, else on the enemy with the lowest HP; patch a unit that misses all the HP of a patch; else jab;
 /// else repair when the unit misses all the HP of a repair and no unit has a blight warning; else brace; else
 /// walk (or climb) to the target: an open site of the plan (`Script::open_sites`), then the apex. Only `Loot`
-/// and `Loot2` get Surge and Bore, so these rules do not change `Rush` and `Grow`. The script
+/// and `Loot2` get Surge and Trap, so these rules do not change `Rush` and `Grow`. The script
 /// reads the map and the position of the apex directly: the signs give a player nearly the same. After
 /// the apex kill, at a blight warning or from `HOME_ROUND` on, the squad goes home and extracts.
 fn apex_policy(g: &Game, script: Script) -> Action {
@@ -529,6 +543,9 @@ fn apex_policy(g: &Game, script: Script) -> Action {
                 _ => None,
             })
         };
+        if let Some(at) = script_trap_hex(g, me, &legal) {
+            return Action::PlaceTrap { at };
+        }
         // Surge pays when a target is in attack range.
         let surge = Action::Play { card: Card::Surge, target: None };
         if legal.contains(&surge) && !g.foes_in_range(me, g.stats(me).range).is_empty() {
@@ -545,15 +562,6 @@ fn apex_policy(g: &Game, script: Script) -> Action {
         if let Some(target) = attack.min_by_key(|id| by_value(*id)) {
             let aim = Action::Play { card: Card::Aim, target: None };
             let enough = g.vitals(me).ap > Action::ATTACK_AP;
-            // Bore pays when the carapace takes damage off the attack on the apex.
-            let bore = Action::Play { card: Card::Bore, target: None };
-            let blocked = target == APEX_ID && {
-                let blow = Blow::attack(g.stats(me));
-                g.blow_damage(me, g.test_entity(target), blow).0 < blow.damage
-            };
-            if enough && blocked && legal.contains(&bore) {
-                return bore;
-            }
             return if enough && legal.contains(&aim) { aim } else { Action::Attack { target } };
         }
         let jab = |a: &&Action| matches!(a, Action::Play { card: Card::Jab, .. });
@@ -623,6 +631,7 @@ fn measure_apex(
     apex_damage: u32,
 ) -> Measured {
     let (mut victories, mut retreats, mut defeats, mut deaths, mut turned, mut repairs) = (0, 0, 0, 0, 0, 0);
+    let (mut placed, mut snapped) = (0, 0);
     let mut rounds: Vec<i32> = Vec::new();
     let label = format!("{}-{}", seeds.start(), seeds.end());
     for seed in seeds {
@@ -644,6 +653,9 @@ fn measure_apex(
             Outcome::Retreat => retreats += 1,
             Outcome::Defeat => defeats += 1,
         }
+        let events = |part: &str| g.test_event_texts().iter().filter(|t| t.contains(part)).count();
+        placed += events(" places a trap at ");
+        snapped += events(" snaps: ");
         // A squad unit extracts, turns, or is destroyed before it turns (a squad death).
         let turned_now = g.test_event_texts().iter().filter(|t| t.contains(" mutates completely at ")).count();
         turned += turned_now;
@@ -653,7 +665,8 @@ fn measure_apex(
     let text = format!(
         "{planet}, {crew:?} squad, {}, blight after round {MUTATION_PER_ROUND_AFTER}, repair {REPAIR_HP} HP, apex HP \
          {apex_hp}, damage {apex_damage}, seeds {label}: {victories} victories, {retreats} retreats, {defeats} defeats, \
-         {deaths} squad deaths, {turned} turned pilots, {repairs} repairs, median end round {}",
+         {deaths} squad deaths, {turned} turned pilots, {repairs} repairs, {placed} traps placed, {snapped} \
+         traps triggered, median end round {}",
         script.name(),
         spread(rounds).1
     );
@@ -796,6 +809,29 @@ fn slice19_measurements() {
             s.spawn(move || {
                 let result = measure_apex(1..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
                 println!("{}", result.text);
+            });
+        }
+    });
+}
+
+/// The steam trap of slice 20 on Rustmoor, seeds 1-100. Target: `loot2` wins at least as many games as `grow`,
+/// and 60 games or fewer. The target is missed: 4 gave too few victories, so the rule of the step set
+/// `TRAP_DAMAGE` to 6, and 6 also gives too few. No other value was measured.
+///
+/// Victories of 100, and the traps that the units placed and that enemies triggered:
+///
+/// | `TRAP_DAMAGE` | grow | loot2 | loot | loot2 traps | loot traps |
+/// |---|---|---|---|---|---|
+/// | 4 | 30 | 25 | 27 | 64 placed, 43 triggered | 113 placed, 83 triggered |
+/// | 6 | 30 | 25 | 28 | 64 placed, 42 triggered | 112 placed, 83 triggered |
+#[test]
+#[ignore = "numbers for the report, no check"]
+fn slice20_measurements() {
+    std::thread::scope(|s| {
+        for script in [Script::Grow, Script::Loot2, Script::Loot] {
+            s.spawn(move || {
+                let result = measure_apex(1..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
+                println!("trap damage {TRAP_DAMAGE}: {}", result.text);
             });
         }
     });

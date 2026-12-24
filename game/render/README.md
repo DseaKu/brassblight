@@ -96,26 +96,30 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   or 3, as in the text mode). It is drawn only when the squad sees it, like other enemies.
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
   mine; green = a legal flank; red = an enemy you can attack (or an enemy target of the card you
-  picked; a squad unit that Patch can heal has a green ring); white = the landing zone.
+  picked; a squad unit that Patch can heal has a green ring); white = the landing zone. While a trap waits
+  for a target, teal = a hex where you can place it.
 - **Wrecks:** the sprite `wreck` on the hex of each crashed mech that is not salvaged, from the
   start and also on hexes never seen. A unit on the hex hides the wreck.
 - **Supply caches:** the sprite `cache` on the hex of each supply cache that is not searched, from the
   start and also on hexes never seen. A unit on the hex hides the cache.
+- **Steam traps:** the sprite `trap` on the hex of each trap that the squad placed (`T` in the text mode). A
+  unit on the hex hides the trap. The trap stays until an enemy triggers it.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance on a dark
   background. The hit chance is as near as possible to the middle of the line. It never covers an HP
   bar, a glyph, an offer mark or another hit chance. It covers no sprite of a unit if a free place near
   the line exists. If no such place exists, it can cover a part of a sprite.
-  Dormant enemies and the roaming apex have no line.
+  Dormant enemies and the roaming apex have no line. An enemy that a steam trap stops has no line; the panel
+  shows `no attack [trap at (2, -1) stops it]` for it.
 - **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
   extracted units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
   nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
   between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand, pile sizes
-  and one-use items (each kind with its number key and the uses left, for example `Items: [3] bore x2`),
+  and one-use items (each kind with its number key and the uses left, for example `Items: [3] trap x2`),
   the open mutation offer of the active unit (each bonus with its key and its full effect),
   the units in sight (each squad unit with its mutation and the turn estimate, for example
   `mut 5/15, turns in 10`, its perks, for example `perks: boiler`, and its one-use items, for example
-  `items: bore x2`; a unit that is not active shows `AP -/3`, because its AP has no use now), the materials that
+  `items: trap x2`; a unit that is not active shows `AP -/3`, because its AP has no use now), the materials that
   the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6),
   the `BLIGHT WARNING` lines of the text mode (a unit that turns into an enemy soon, or before it can
   reach the landing zone), the apex with its values (HP, damage, speed, range, carapace) while it is alive,
@@ -124,17 +128,19 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   several hidden enemies share one sign; never a hex), the `FAR SIGN` line of the text mode when no
   sign shows, a `Wrecks (W):` line with the
   content (`harpoon`, `patch` or `salvaged`) and the hex of each wreck, a `Caches (C):` line with the
-  content (`surge`, `bore`, `boiler`, `barrel` or `searched`) and the hex of each supply cache,
+  content (`surge`, `trap`, `boiler`, `barrel` or `searched`) and the hex of each supply cache,
+  a `Traps (T):` line with the hex of each steam trap (only when there are traps),
   the notes of the text mode for the active unit (`HAND NOTE`, `NOTE`, `OPEN TURN` and `RETURN`),
   the legal actions with the click or key that does each one (an attack, jab or harpoon on the apex also
   shows its damage and the carapace note, for example `2 damage (carapace 1: damage -1)`, or
-  `3 damage, carapace 1: no effect (mutation level 2 ignores it)` when the carapace takes nothing off), up to 10 of the last
+  `3 damage, carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)` when the carapace takes nothing off), up to 10 of the last
   events (fewer when the panel is full), and the result of your last input. The text mode also has a `LANDING ZONE` line; the
   panel does not show it, because the map shows the landing zone.
 - **Warnings:** a line that starts with `!` below a legal action is the warning of the text mode, with the
-  same words: a kill that makes the unit unstable or turns it, `[wakes ...]`, an Aim or Bore without a later
+  same words: a kill that makes the unit unstable or turns it, `[wakes ...]`, an Aim without a later
   attack, the hand that `salvage` discards, and the AP and cards that `end_turn` loses. When the panel is too
-  small, the moves, climbs, mines and flanks without a warning share one line (`click the hex: ...`). The notes
+  small, the moves, climbs, mines and flanks without a warning share one line (`click the hex: ...`), and the
+  target hexes of a trap share another line (`key 3, click the hex: ...`). The notes
   and the warnings stay.
 - **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), RETREAT
   (extracted while the apex is alive; not a win) or DEFEAT (all squad units are destroyed or
@@ -157,9 +163,9 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
 | `P` | On the ship: select the next open planet for the next launch. |
 | `Q`, `W`, `T` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). A click on the line of the bonus does the same. Without an offer the key does nothing and the panel says why. |
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex; otherwise, on a hex that is 2 or more hexes away, `go q r`: walk toward it, up to the AP of the unit. The last line shows the result or the reason why `go` does not work. While a card waits for a target, a far click does not walk. |
-| `1` - `9` | Play the card in that hand slot, or a one-use item: the items have the numbers after the hand, as the `Hand:` line shows. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. Surge and Bore are one-use items from a supply cache, not cards: each play costs 1 AP and removes 1 use, and only the unit that searched the cache can play them. Surge gives the unit 2 AP in this turn. Bore lets the next attack or jab in this turn ignore the full carapace; it needs 2 or more AP and an apex with a carapace in sight. |
+| `1` - `9` | Play the card in that hand slot, or a one-use item: the items have the numbers after the hand, as the `Hand:` line shows. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. Surge and Trap are one-use items from a supply cache, not cards: each play costs 1 AP and removes 1 use, and only the unit that searched the cache can play them. Surge gives the unit 2 AP in this turn. Trap waits for a click on a highlighted hex: an adjacent passable hex without a unit and without a trap. The trap snaps when an enemy moves onto its hex or next to it: the enemy takes 6 damage (the carapace does not count) and its turn ends. Squad units do not trigger it. |
 | `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
-| `C` | Search the supply cache under the active unit (1 AP). Each search gives this unit +4 HP, up to its max HP. An item cache gives this unit 3 uses of a one-use item (`surge` or `bore`); the hand does not change. A perk cache gives this unit a perk for this expedition: `boiler` (+1 max AP and -2 speed, from its next turn on) or `barrel` (+1 attack range). Each cache works once. Elsewhere the key does nothing and the panel says why. |
+| `C` | Search the supply cache under the active unit (1 AP). Each search gives this unit +4 HP, up to its max HP. An item cache gives this unit 3 uses of a one-use item (`surge` or `trap`); the hand does not change. A perk cache gives this unit a perk for this expedition: `boiler` (+1 max AP from the next turn of the unit on and -2 speed from the next round on; speed sets only the turn order) or `barrel` (+1 attack range). Each cache works once. Elsewhere the key does nothing and the panel says why. |
 | `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy and a roaming apex are not awake). Otherwise the key does nothing and the panel says why. |
 | `Esc` | Drop a card that waits for a target, or an upgrade, a mech model or a pilot that waits for a mech. Without a selection, close the market view. |
 | `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the apex is dead: then the turn does not end by itself. |

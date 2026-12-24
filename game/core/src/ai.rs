@@ -28,7 +28,9 @@
 //! for a hex next to a squad unit, whatever the enemy's range.
 //!
 //! The THREATS view (`Game::threats`) uses the same `plan_attack` with the enemy's full AP, so it
-//! names the step (if any) and the unit that each enemy will attack.
+//! names the step (if any) and the unit that each enemy will attack. `trap_stop` runs the same rules
+//! (`choose_from`) to find the steam trap that stops an enemy before its first attack. Enemies do not
+//! avoid traps.
 
 use crate::game::{Action, Game, in_reach};
 use crate::hex::Hex;
@@ -71,14 +73,23 @@ fn best_attack(game: &Game, me: Entity, candidates: &[(Hex, u32)]) -> Option<(He
 /// steps, then lowest id, then lowest hex. So `me` steps only for a higher chance or for the same
 /// chance on a lower-HP foe; a lower id alone never makes it step.
 pub(crate) fn plan_attack(game: &Game, me: Entity, ap: u32) -> Option<AttackPlan> {
+    plan_attack_from(game, me, game.pos(me), ap)
+}
+
+/// The hexes of all living units but `me`.
+fn occupied_by_others(game: &Game, me: Entity) -> BTreeSet<Hex> {
+    game.living().iter().filter(|e| **e != me).map(|e| game.pos(*e)).collect()
+}
+
+/// `plan_attack` as if `me` stands on `here`.
+fn plan_attack_from(game: &Game, me: Entity, here: Hex, ap: u32) -> Option<AttackPlan> {
     if ap < Action::ATTACK_AP {
         return None;
     }
-    let here = game.pos(me);
     let mut candidates = vec![(here, 0)];
     if ap >= Action::ATTACK_AP + Action::MOVE_AP {
         let map = game.map();
-        let occupied: BTreeSet<Hex> = game.living().iter().map(|e| game.pos(*e)).collect();
+        let occupied = occupied_by_others(game, me);
         let on_ridge = map.is_high(here);
         candidates.extend(
             here.neighbors()
@@ -103,12 +114,32 @@ pub(crate) fn attack_target(game: &Game, me: Entity) -> Option<Entity> {
 /// The next action for the active unit (an enemy). It is always a legal action.
 pub(crate) fn choose_action(game: &Game) -> Action {
     let me = game.active_unit();
+    choose_from(game, me, game.pos(me), game.vitals(me).ap)
+}
+
+/// Where a steam trap stops the hunting enemy `me` on its next turn, with full AP and when no unit moves
+/// first: the hex of its last step and the hex of the trap. `None` when it attacks before it triggers a
+/// trap, and when it triggers no trap.
+pub(crate) fn trap_stop(game: &Game, me: Entity) -> Option<(Hex, Hex)> {
+    let (mut here, mut ap) = (game.pos(me), game.stats(me).max_ap);
+    loop {
+        let action = choose_from(game, me, here, ap);
+        let (Action::Move { to } | Action::Climb { to }) = action else {
+            return None;
+        };
+        (here, ap) = (to, ap - action.ap_cost());
+        if let Some(trap) = game.trap_near(here) {
+            return Some((here, trap));
+        }
+    }
+}
+
+/// The action that enemy `me` does next when it stands on `here` with `ap` AP.
+fn choose_from(game: &Game, me: Entity, here: Hex, ap: u32) -> Action {
     let faction = game.unit(me).faction;
-    let here = game.pos(me);
-    let ap = game.vitals(me).ap;
     let foes: Vec<Entity> = game.living().iter().copied().filter(|e| game.unit(*e).faction != faction).collect();
 
-    if let Some(plan) = plan_attack(game, me, ap) {
+    if let Some(plan) = plan_attack_from(game, me, here, ap) {
         return match plan.move_to {
             Some(to) => Action::Move { to },
             None => Action::Attack { target: game.unit(plan.target).id },
@@ -116,7 +147,7 @@ pub(crate) fn choose_action(game: &Game) -> Action {
     }
 
     if ap >= Action::MOVE_AP {
-        let occupied: BTreeSet<Hex> = game.living().iter().map(|e| game.pos(*e)).collect();
+        let occupied = occupied_by_others(game, me);
         let foe_hexes: Vec<Hex> = foes.iter().map(|e| game.pos(*e)).collect();
         if let Some(step) = first_step_toward(game.map(), here, &occupied, &foe_hexes) {
             let climb = game.map().is_high(step) && !game.map().is_high(here);

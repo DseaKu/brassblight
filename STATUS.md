@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 23:11 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 23:39 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 23:11: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟢 **RUNNING**: cycle 0036, commit (since 23:39, 0 min)
 
-**Next step:** Slice 20: replace the bore item with a steam trap, and make the carapace text clear
+**Next step:** Slice 21: add the escape device, record session results, and make three texts clear
 
-**This run:** started 2026-12-24 18:20, 1 cycles finished, usage $8.79 of $40, time 4 h 50 min of 8 h.  
-**Today:** usage $101.79.  
-**Subscription:** session 24% (resets 2026-12-25 03:50, threshold 85%), week 58% (resets 2026-12-29 04:00, threshold 90%). Measured 23:11.
+**This run:** started 2026-12-24 23:11, 1 cycles finished, usage $13.25 of $40, time 28 min of 8 h.  
+**Today:** usage $115.04.  
+**Subscription:** session 62% (resets 2026-12-25 03:50, threshold 85%), week 61% (resets 2026-12-29 04:00, threshold 90%). Measured 23:39.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0036 | 2026-12-24 23:11 | 28 min | ok | $11.43 (1x) | $1.23 | $0.58 | **$13.25** | Slice 21: add the escape device, record session results, and make three texts clear |
 | 0035 | 2026-12-24 22:52 | 20 min | ok | $7.00 (1x) | $1.20 | $0.59 | **$8.79** | Slice 20: replace the bore item with a steam trap, and make the carapace text clear |
 | 0034 | 2026-12-24 17:52 | 28 min | ok | $9.90 (1x) | $1.34 | $0.44 | **$11.68** | Slice 19: make supply caches pay off with one-use items, and clear blight texts |
 | 0033 | 2026-12-24 13:31 | 16 min | ok | $3.91 (1x) | $1.25 | $0.53 | **$5.70** | Slice 18: supply caches with run rewards, and full warnings in the window mode |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 23:11 (local time on the dev PC). Written by the harness; do
 | 0027 | 2026-12-24 07:52 | 16 min | ok | $5.52 (1x) | $0.68 | $0.57 | **$6.77** | Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go` |
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
 | 0025 | 2026-12-24 03:18 | 19 min | ok | $6.76 (1x) | $1.21 | $0.70 | **$8.67** | Slice 10: complete mutation, a local discard rule, and two safety fixes |
-| 0024 | 2026-12-24 02:52 | 26 min | ok | $8.67 (1x) | $1.26 | $0.79 | **$10.72** | Slice 9: salvage wrecks, two strong cards, and three usability fixes |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 12 | $101.79 | 4 h 52 min | 19 h 18 min |
+| 2026-12-24 | 13 | $115.04 | 5 h 22 min | 19 h 18 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,13 +43,13 @@ _Updated 2026-12-24 23:11 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 14 | $88.97 | 51% | 15 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 13% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 8% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 14 | $9.54 | 5% | 2 min |
+| builder | claude-opus-5-6 / medium | 15 | $100.41 | 54% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 12% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 7% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 15 | $10.11 | 5% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 8% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 68 | $20.10 | 12% | 2 min |
+| player | haiku / low | 72 | $21.33 | 11% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---

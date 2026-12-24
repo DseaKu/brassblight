@@ -90,12 +90,12 @@ pub fn hit_damage(amount: u32, carapace: u32, level: u32) -> u32 {
 
 /// The note about the carapace after the damage of a squad hit of `amount`, for example
 /// ` (carapace 2, mutation level 1 ignores 1: damage -1)`. When the carapace takes off 0 damage, the note says
-/// why, for example `, carapace 1: no effect (mutation level 1 ignores it)`. `level` is the mutation level of the attacker and
-/// `piercer` the points that its piercer upgrade ignores. The number after `carapace` is the carapace of the
+/// why, for example `, carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)`.
+/// `attacker` is the name of the attacker, `level` its mutation level and `piercer` the points that its piercer upgrade ignores. The number after `carapace` is the carapace of the
 /// apex, and the number after `damage` is the damage that it takes off this hit. The other parts show only
 /// when they apply: the points that the mutation level ignores, the points that the piercer ignores after
 /// that, and the minimum damage. Empty without a carapace.
-pub fn carapace_note(amount: u32, carapace: u32, level: u32, piercer: u32) -> String {
+pub fn carapace_note(attacker: &str, amount: u32, carapace: u32, level: u32, piercer: u32) -> String {
     if carapace == 0 {
         return String::new();
     }
@@ -105,7 +105,7 @@ pub fn carapace_note(amount: u32, carapace: u32, level: u32, piercer: u32) -> St
     let off = amount.saturating_sub(hit_damage(amount, carapace, level + piercer));
     if off == 0 {
         let why = match (left, by_mutation, by_piercer) {
-            (0, _, 0) => format!("mutation level {level} ignores it"),
+            (0, _, 0) => format!("{attacker} has mutation level {level}; each level ignores 1 carapace point"),
             (0, 0, _) => "piercer ignores it".to_string(),
             (0, _, _) => format!("mutation level {level} and piercer ignore it"),
             // The carapace has points left, but it cannot lower a hit of the minimum damage.
@@ -205,12 +205,12 @@ mod tests {
         let cases = [
             (3, 2, 0, 0, " (carapace 2: damage -2)"),
             (1, 2, 0, 0, ", carapace 2: no effect (minimum 1 damage)"),
-            (3, 1, 1, 0, ", carapace 1: no effect (mutation level 1 ignores it)"),
-            (3, 1, 2, 0, ", carapace 1: no effect (mutation level 2 ignores it)"),
+            (3, 1, 1, 0, ", carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)"),
+            (3, 1, 2, 0, ", carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)"),
             (3, 2, 1, 0, " (carapace 2, mutation level 1 ignores 1: damage -1)"),
-            (3, 2, 2, 0, ", carapace 2: no effect (mutation level 2 ignores it)"),
+            (3, 2, 2, 0, ", carapace 2: no effect (Ada has mutation level 2; each level ignores 1 carapace point)"),
             // With a level above the carapace, the piercer has nothing left to ignore.
-            (3, 2, 3, 1, ", carapace 2: no effect (mutation level 3 ignores it)"),
+            (3, 2, 3, 1, ", carapace 2: no effect (Ada has mutation level 3; each level ignores 1 carapace point)"),
             (3, 1, 0, 1, ", carapace 1: no effect (piercer ignores it)"),
             (3, 3, 2, 1, ", carapace 3: no effect (mutation level 2 and piercer ignore it)"),
             (3, 2, 0, 1, " (carapace 2, piercer ignores 1: damage -1)"),
@@ -219,11 +219,11 @@ mod tests {
             (3, 3, 0, 0, " (carapace 3: damage -2, minimum 1 damage)"),
             (1, 2, 1, 0, ", carapace 2: no effect (minimum 1 damage)"),
             // A jab with no carapace point left: the minimum does not apply.
-            (1, 2, 2, 0, ", carapace 2: no effect (mutation level 2 ignores it)"),
+            (1, 2, 2, 0, ", carapace 2: no effect (Ada has mutation level 2; each level ignores 1 carapace point)"),
             (3, 0, 2, 1, ""),
         ];
         for (amount, carapace, level, piercer, note) in cases {
-            assert_eq!(carapace_note(amount, carapace, level, piercer), note, "{amount} {carapace} {level} {piercer}");
+            assert_eq!(carapace_note("Ada", amount, carapace, level, piercer), note, "{amount} {carapace} {level} {piercer}");
         }
     }
 

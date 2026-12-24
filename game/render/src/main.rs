@@ -15,14 +15,14 @@ use bevy::sprite::Anchor;
 use bevy::text::TextBackgroundColor;
 use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use bevy::winit::WinitPlugin;
-use brassblight_core::{Action, Game, Hex};
+use brassblight_core::{Action, Card, Game, Hex};
 use brassblight_render::input::Key;
 use brassblight_render::layout::{self, LABEL_FONT, Layout, TILE, screen_to_world};
 use brassblight_render::panel::{Click, Style};
 use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
-use brassblight_render::view::{CACHE_SPRITE, Fog, View, WRECK_SPRITE, legal_actions};
+use brassblight_render::view::{CACHE_SPRITE, Fog, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
 use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
@@ -416,10 +416,15 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
     }
 
     // Wrecks that are not salvaged and caches that are not searched, also on unseen hexes: above the fog,
-    // below the rings of the legal actions.
-    for (marks, id) in [(view.wreck_marks(), WRECK_SPRITE), (view.cache_marks(), CACHE_SPRITE)] {
+    // below the rings of the legal actions. A steam trap is above a wreck or a cache on the same hex.
+    let marks = [
+        (view.wreck_marks(), WRECK_SPRITE, 0.95),
+        (view.cache_marks(), CACHE_SPRITE, 0.95),
+        (view.trap_marks(), TRAP_SPRITE, 0.97),
+    ];
+    for (marks, id, z) in marks {
         for h in marks {
-            commands.spawn(hex_sprite(layout, h, sprites.get(id), white, 0.95));
+            commands.spawn(hex_sprite(layout, h, sprites.get(id), white, z));
         }
     }
 
@@ -437,6 +442,7 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
                 Some(u) => (u.pos, 'r'),
                 None => continue,
             },
+            Action::PlaceTrap { at } if session.pending == Some(Card::Trap) => (at, 'T'),
             Action::Play { card, target: Some(t) } if session.pending == Some(card) => match view.unit(t) {
                 // Red for an enemy, green for a squad unit (patch).
                 Some(u) => (u.pos, if u.is_squad() { 'G' } else { 'r' }),

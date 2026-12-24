@@ -23,6 +23,7 @@ pub mod rock;
 pub mod rubble;
 pub mod scrub;
 pub mod sporemaw;
+pub mod trap;
 pub mod turned_pilot;
 pub mod wreck;
 
@@ -45,6 +46,7 @@ pub const ALL: &[(&str, &Sprite)] = &[
     ("gearhorn", &gearhorn::SPRITE),
     ("wreck", &wreck::SPRITE),
     ("cache", &cache::SPRITE),
+    ("trap", &trap::SPRITE),
     ("cursor", &cursor::SPRITE),
     ("highlight", &highlight::SPRITE),
 ];

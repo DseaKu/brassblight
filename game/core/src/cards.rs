@@ -9,8 +9,8 @@
 //!   `HARPOON_DAMAGE`, with the normal hit chance. It ignores the carapace of the apex.
 //! - **Patch** (only from a wreck): `PATCH_HP` HP for the unit itself or an adjacent squad unit.
 //! - **Surge** (one-use item from a supply cache): `SURGE_AP` AP for the unit in this turn.
-//! - **Bore** (one-use item from a supply cache): the unit's next attack or jab in this turn ignores the full
-//!   carapace of the apex. Legal only with `BORE_MIN_AP` AP or more and an apex with a carapace in sight.
+//! - **Trap** (one-use item from a supply cache): a steam trap on an adjacent hex. The first enemy that
+//!   completes a move to the hex or next to it takes `TRAP_DAMAGE` and its turn ends (`Action::PlaceTrap`).
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
@@ -20,7 +20,7 @@
 //! not burn the deck). It also keeps them when an enemy came near or woke during its turn
 //! and fewer AP than an attack costs are left.
 //!
-//! Surge and Bore are one-use items (`Card::is_item`). A unit plays them like cards, but they are in
+//! Surge and Trap are one-use items (`Card::is_item`). A unit plays them like cards, but they are in
 //! `Deck::items` and never in a pile: no rule discards them, and they do not count for the hand limit.
 //! Each play removes one use.
 
@@ -45,8 +45,8 @@ pub const PATCH_HP: u32 = 4;
 pub const AIM_MIN_AP: u32 = 2;
 /// AP that a Surge gives in this turn. The AP can be above the max AP of the unit.
 pub const SURGE_AP: u32 = 2;
-/// The AP a unit needs to play Bore: 1 for the card and at least 1 for a jab after it.
-pub const BORE_MIN_AP: u32 = 2;
+/// Damage of a steam trap, also on the apex: a trap ignores the carapace.
+pub const TRAP_DAMAGE: u32 = 6;
 /// A unit draws up to this many cards at the start of its turn.
 pub const HAND_SIZE: usize = 2;
 /// An awake enemy in sight of the squad makes a unit discard its hand at the end of its turn only when
@@ -56,8 +56,8 @@ pub const DISCARD_RANGE: i32 = 6;
 pub const CARD_AP: u32 = 1;
 /// Where a Harpoon and a Patch come from, and where a unit can play them.
 pub const WRECK_CARD_TEXT: &str = "You get this card only from a wreck. You can play it on any hex.";
-/// What a Surge and a Bore are, where they come from, and where a unit can play them.
-pub const ITEM_TEXT: &str = "This is a one-use item from a supply cache, not a card in the hand. You can play it on any hex.";
+/// What a Surge and a Trap are, where they come from, and where a unit can play them.
+pub const ITEM_TEXT: &str = "This is a one-use item from a supply cache, not a card in the hand. You can play it from any hex.";
 /// Which enemies are not awake (`Game::awake_enemies_in_sight`), for the rules about the hand and `repair`.
 pub const AWAKE_RULE: &str = "A dormant enemy and a roaming apex are not awake.";
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
@@ -77,7 +77,7 @@ pub enum Card {
     Harpoon,
     Patch,
     Surge,
-    Bore,
+    Trap,
 }
 
 /// Starting deck of Ada [1]: aim x3, jab x2, brace x1.
@@ -90,7 +90,7 @@ pub const COG_DECK: [Card; 6] = [Card::Aim, Card::Aim, Card::Jab, Card::Jab, Car
 impl Card {
     /// All card kinds, in enum order.
     pub const ALL: [Card; 7] =
-        [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch, Card::Surge, Card::Bore];
+        [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch, Card::Surge, Card::Trap];
 
     /// The text key, as in `play aim`.
     pub fn key(self) -> &'static str {
@@ -101,7 +101,7 @@ impl Card {
             Card::Harpoon => "harpoon",
             Card::Patch => "patch",
             Card::Surge => "surge",
-            Card::Bore => "bore",
+            Card::Trap => "trap",
         }
     }
 
@@ -114,7 +114,7 @@ impl Card {
             Card::Harpoon => "Harpoon",
             Card::Patch => "Patch",
             Card::Surge => "Surge",
-            Card::Bore => "Bore",
+            Card::Trap => "Trap",
         }
     }
 
@@ -122,20 +122,21 @@ impl Card {
         CARD_AP
     }
 
-    /// True for a one-use item (Surge and Bore): it is in `Deck::items` and never in the hand.
+    /// True for a one-use item (Surge and Trap): it is in `Deck::items` and never in the hand.
     pub fn is_item(self) -> bool {
-        matches!(self, Card::Surge | Card::Bore)
+        matches!(self, Card::Surge | Card::Trap)
     }
 
-    /// Jab, Harpoon and Patch need a target unit id; the other cards take no target.
+    /// Jab, Harpoon and Patch need a target unit id. Trap needs a target hex (`Action::PlaceTrap`). The other
+    /// cards take no target.
     pub fn needs_target(self) -> bool {
         matches!(self, Card::Jab | Card::Harpoon | Card::Patch)
     }
 
-    /// True for a card whose effect needs a later attack of the unit in the same turn (Aim and Bore). The
-    /// other cards do not.
+    /// True for a card whose effect needs a later attack of the unit in the same turn (Aim). The other cards
+    /// do not.
     pub fn needs_later_attack(self) -> bool {
-        matches!(self, Card::Aim | Card::Bore)
+        self == Card::Aim
     }
 
     /// One line: key, AP cost and effect.
@@ -163,9 +164,10 @@ impl Card {
             Card::Surge => format!(
                 "surge ({cost} AP): this unit gets {SURGE_AP} AP in this turn (also above its max AP). {ITEM_TEXT}"
             ),
-            Card::Bore => format!(
-                "bore ({cost} AP): the next attack or jab of this unit in this turn, on any enemy, ignores the full \
-                 carapace; only with {BORE_MIN_AP} AP or more and an apex with a carapace in sight. {ITEM_TEXT}"
+            Card::Trap => format!(
+                "trap <q> <r> ({cost} AP): place a steam trap on an adjacent passable hex without a unit and without a \
+                 trap; the first enemy that completes a move to this hex or to a hex next to it takes {TRAP_DAMAGE} \
+                 damage (a trap ignores the carapace), loses all its AP and ends its turn. {ITEM_TEXT}"
             ),
         }
     }
@@ -174,7 +176,7 @@ impl Card {
         Card::ALL.into_iter().find(|c| c.key() == key)
     }
 
-    /// `aim, brace, jab, harpoon, patch, surge, bore`
+    /// `aim, brace, jab, harpoon, patch, surge, trap`
     pub fn all_keys() -> String {
         Card::ALL.map(Card::key).join(", ")
     }
@@ -201,7 +203,7 @@ pub struct ItemUses {
     pub uses: usize,
 }
 
-/// `surge x2, bore x1` for a list of items, `none` for no items.
+/// `surge x2, trap x1` for a list of items, `none` for no items.
 pub fn item_text(items: &[ItemUses]) -> String {
     if items.is_empty() {
         return "none".to_string();
@@ -221,8 +223,6 @@ pub struct Deck {
     /// Aim was played: the next attack, jab or harpoon of this unit gets `AIM_BONUS`. Ends with the
     /// turn.
     pub aimed: bool,
-    /// Bore was played: the next attack or jab of this unit ignores the full carapace. Ends with the turn.
-    pub bore: bool,
     /// Brace was played: attacks on this unit get `BRACE_MODIFIER`. Ends when its next turn starts.
     pub braced: bool,
 }
@@ -312,14 +312,11 @@ impl Deck {
         true
     }
 
-    /// Active statuses: `aimed`, `bore ready`, `braced`.
+    /// Active statuses: `aimed`, `braced`.
     pub fn statuses(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.aimed {
             out.push("aimed");
-        }
-        if self.bore {
-            out.push("bore ready");
         }
         if self.braced {
             out.push("braced");
@@ -348,7 +345,8 @@ mod tests {
             assert!(!c.rules_text().contains('\n'));
         }
         assert_eq!(Card::from_key("fly"), None);
-        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch, surge, bore");
+        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch, surge, trap");
+        assert!(Card::Trap.rules_text().contains(&format!("takes {TRAP_DAMAGE} damage (a trap ignores the carapace)")));
         assert!(Card::Harpoon.rules_text().contains("within 3 hexes for 4 damage"));
         assert!(Card::Patch.rules_text().contains("+4 HP, up to max HP"));
         for card in Card::ALL {
@@ -390,17 +388,17 @@ mod tests {
 
     #[test]
     fn items_are_in_no_pile() {
-        let mut deck = Deck { hand: vec![Card::Aim], items: vec![Card::Bore, Card::Surge, Card::Bore], ..Deck::default() };
-        let uses = [ItemUses { item: Card::Surge, uses: 1 }, ItemUses { item: Card::Bore, uses: 2 }];
+        let mut deck = Deck { hand: vec![Card::Aim], items: vec![Card::Trap, Card::Surge, Card::Trap], ..Deck::default() };
+        let uses = [ItemUses { item: Card::Surge, uses: 1 }, ItemUses { item: Card::Trap, uses: 2 }];
         assert_eq!(deck.item_uses(), uses);
-        assert_eq!((item_text(&uses).as_str(), item_text(&[]).as_str()), ("surge x1, bore x2", "none"));
+        assert_eq!((item_text(&uses).as_str(), item_text(&[]).as_str()), ("surge x1, trap x2", "none"));
         assert_eq!(deck.all_cards(), [Card::Aim]);
         // Each play removes one use, and nothing goes to the discard pile.
         assert!(deck.use_up(Card::Surge) && !deck.holds(Card::Surge) && !deck.use_up(Card::Surge));
-        assert!(deck.use_up(Card::Bore) && deck.holds(Card::Bore));
+        assert!(deck.use_up(Card::Trap) && deck.holds(Card::Trap));
         assert!(deck.discard.is_empty());
         deck.discard_hand();
-        assert_eq!((deck.items.as_slice(), deck.discard.as_slice()), (&[Card::Bore][..], &[Card::Aim][..]));
+        assert_eq!((deck.items.as_slice(), deck.discard.as_slice()), (&[Card::Trap][..], &[Card::Aim][..]));
         // A card of the hand goes to the discard pile, as before.
         deck.hand.push(Card::Jab);
         assert!(deck.use_up(Card::Jab));
@@ -464,8 +462,6 @@ mod tests {
         deck.aimed = true;
         deck.braced = true;
         assert_eq!(deck.statuses(), ["aimed", "braced"]);
-        deck.bore = true;
-        assert_eq!(deck.statuses(), ["aimed", "bore ready", "braced"]);
         assert_eq!(card_keys(&[]), "empty");
         assert_eq!(card_keys(&[Card::Aim, Card::Jab]), "aim, jab");
     }

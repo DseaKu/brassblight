@@ -189,14 +189,14 @@ fn the_carapace_note_says_when_it_has_no_effect() {
         (
             Planet::Rustmoor,
             1,
-            ", carapace 1: no effect (mutation level 1 ignores it)",
-            ", carapace 1: no effect (mutation level 1 ignores it)",
+            ", carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)",
+            ", carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)",
         ),
         (
             Planet::Rustmoor,
             2,
-            ", carapace 1: no effect (mutation level 2 ignores it)",
-            ", carapace 1: no effect (mutation level 2 ignores it)",
+            ", carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)",
+            ", carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)",
         ),
         (
             Planet::Ironreach,
@@ -207,8 +207,8 @@ fn the_carapace_note_says_when_it_has_no_effect() {
         (
             Planet::Ironreach,
             3,
-            ", carapace 3: no effect (mutation level 3 ignores it)",
-            ", carapace 3: no effect (mutation level 3 ignores it)",
+            ", carapace 3: no effect (Ada has mutation level 3; each level ignores 1 carapace point)",
+            ", carapace 3: no effect (Ada has mutation level 3; each level ignores 1 carapace point)",
         ),
         (Planet::Fumefen, 0, "", ""),
     ];
@@ -282,7 +282,7 @@ fn an_offer_event_names_the_unit_that_chooses() {
     let texts = g.test_event_texts();
     for name in ["Ada", "Brask", "Cog"] {
         let end = format!(" {name} chooses in the turn of {name} (0 AP).");
-        assert!(texts.iter().any(|t| t.starts_with(&format!("{name} reaches mutation level 1. ")) && t.ends_with(&end)), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with(&format!("{name} reaches mutation level 1 (its hits now ignore 1 carapace point). ")) && t.ends_with(&end)), "{texts:?}");
     }
 }
 

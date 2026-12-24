@@ -3,7 +3,7 @@
 //! change of the state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the
 //! text mode.
 
-use crate::input::{Key, KeyCommand, click_action, far_move, key_command};
+use crate::input::{Key, KeyCommand, click_action, far_move, key_command, target_prompt, wrong_target};
 use crate::map_layout;
 use crate::panel::Click;
 use crate::rows::screen_rows;
@@ -307,7 +307,7 @@ impl Session {
         match click_action(&legal_actions(game), &units, hex, self.pending).or_else(far) {
             Some(action) => self.act(&action),
             None => self.say(match self.pending {
-                Some(card) => format!("{} cannot target {hex}. Click a highlighted unit, or Esc to cancel.", card.name()),
+                Some(card) => wrong_target(card, hex),
                 None => format!("Nothing to do at {hex}."),
             }),
         }
@@ -346,7 +346,7 @@ impl Session {
             KeyCommand::Act(action) => self.act(&action),
             KeyCommand::AwaitTarget(card) => {
                 self.pending = Some(card);
-                self.say(format!("{}: click a highlighted unit (Esc cancels).", card.name()));
+                self.say(target_prompt(card));
             }
             KeyCommand::Restart => {
                 self.confirm_restart = true;
@@ -941,28 +941,7 @@ mod tests {
     /// the key has no function.
     #[test]
     fn a_number_key_plays_an_item() {
-        let mut s = Session::flying(1);
-        let surge = |c: &&crate::view::CacheView| c.content == "surge" && !c.searched;
-        // The first seed in which a unit searches a surge cache and has AP left.
-        let found = (1..=40).any(|seed| {
-            s = Session::flying(seed);
-            let Some(at) = View::from_game(s.game()).caches.iter().find(surge).map(|c| c.pos) else { return false };
-            for _ in 0..40 {
-                if s.campaign.expedition().is_none() {
-                    return false;
-                }
-                if legal_actions(s.game()).contains(&Action::Search) {
-                    s.key(Key::Search);
-                    return s.campaign.expedition().is_some()
-                        && View::from_game(s.game()).active().is_some_and(|u| !u.items.is_empty());
-                }
-                if s.campaign.expedition_act(&Action::Go { to: at }).is_err() {
-                    s.campaign.expedition_act(&Action::EndTurn).unwrap();
-                }
-            }
-            false
-        });
-        assert!(found, "a unit with surge and AP");
+        let mut s = with_item("surge");
         let active = |s: &Session| View::from_game(s.game()).active().unwrap().clone();
         let before = active(&s);
         let uses = before.items[0].uses;
@@ -978,6 +957,59 @@ mod tests {
         }
         s.key(Key::Slot(slot));
         assert_eq!(s.message, format!("No card in hand slot {slot}."));
+    }
+
+    /// The item key waits for a hex, `Esc` cancels, and a click on a highlighted hex places the trap.
+    #[test]
+    fn the_item_key_and_a_click_place_a_trap() {
+        let mut s = with_item("trap");
+        let before = View::from_game(s.game()).active().unwrap().clone();
+        let (slot, uses) = (before.hand().len() + 1, before.items[0].uses);
+        let at = legal_actions(s.game())
+            .into_iter()
+            .find_map(|a| if let Action::PlaceTrap { at } = a { Some(at) } else { None })
+            .expect("a target hex");
+        s.key(Key::Slot(slot));
+        assert_eq!((s.pending, s.message.as_str()), (Some(Card::Trap), "Trap: click a highlighted hex (Esc cancels)."));
+        s.key(Key::Cancel);
+        assert_eq!((s.pending, s.message.as_str()), (None, "Cancelled."));
+        s.key(Key::Slot(slot));
+        // The hex of the unit is not a target; the trap still waits.
+        s.click(before.pos);
+        assert!(s.message.starts_with("Trap cannot target ") && s.message.contains("highlighted hex"), "{}", s.message);
+        assert_eq!((s.pending, s.game().traps().len()), (Some(Card::Trap), 0));
+        s.click(at);
+        assert!(s.message.contains(&format!(" places a trap at {at}")), "{}", s.message);
+        assert_eq!(s.pending, None);
+        let view = View::from_game(s.game());
+        assert_eq!((view.trap_marks(), view.traps[0].owner), (vec![at], before.id));
+        assert_eq!(view.unit(before.id).unwrap().items[0].uses, uses - 1);
+    }
+
+    /// The first game (from seed 1 on) in which a unit searches a cache with this item and has AP left.
+    fn with_item(item: &str) -> Session {
+        let mut s = Session::flying(1);
+        let found = (1..=40).any(|seed| {
+            s = Session::flying(seed);
+            let caches = View::from_game(s.game()).caches;
+            let Some(at) = caches.iter().find(|c| c.content == item).map(|c| c.pos) else { return false };
+            for _ in 0..40 {
+                if s.campaign.expedition().is_none() {
+                    return false;
+                }
+                if legal_actions(s.game()).contains(&Action::Search) {
+                    s.key(Key::Search);
+                    return s.campaign.expedition().is_some()
+                        && View::from_game(s.game()).active().is_some_and(|u| !u.items.is_empty());
+                }
+                if s.campaign.expedition_act(&Action::Go { to: at }).is_err() {
+                    s.campaign.expedition_act(&Action::EndTurn).unwrap();
+                }
+            }
+            false
+        });
+        assert!(found, "a unit with {item} and AP");
+        s
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The side panel of an expedition as lines of text with a style each. The renderer only picks
 //! colours.
 
-use crate::input::{input_hint, mutate_key, offered};
+use crate::input::{input_hint, mutate_key, offered, target_prompt};
 use crate::rows::{TextArea, cut_rows, wrap_lines};
 use crate::session::{Choice, Session};
 use crate::view::{UnitView, View, legal_actions};
@@ -94,6 +94,13 @@ pub fn caches_line(view: &View) -> Option<String> {
     (!caches.is_empty()).then(|| format!("Caches (C): {}", caches.join(", ")))
 }
 
+/// The `Traps:` line with the hexes of the steam traps, for example `Traps (T): (2, -1), (3, 0)`. `None` without
+/// traps.
+pub fn traps_line(view: &View) -> Option<String> {
+    let traps: Vec<String> = view.traps.iter().map(|t| t.pos.to_string()).collect();
+    (!traps.is_empty()).then(|| format!("Traps (T): {}", traps.join(", ")))
+}
+
 /// The goal, with the apex sign while the apex is alive and out of sight, for example `goal:
 /// destroy the Brassback, NE of Cog 10-12`.
 fn goal_text(view: &View) -> String {
@@ -142,7 +149,8 @@ fn hits_apex(action: &Action) -> bool {
 }
 
 /// The notes of the text mode for the active unit, then the list of the legal actions with their warnings.
-/// With `compact`, the actions on a hex (move, climb, mine, flank) without a warning share one line.
+/// With `compact`, the actions on a hex (move, climb, mine, flank) without a warning share one line, and the
+/// target hexes of a trap share another one.
 fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
     let legal = legal_actions(game);
     if legal.is_empty() {
@@ -156,6 +164,7 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
     let hand = view.active().map(|u| u.playable()).unwrap_or_default();
     out.push(line("LEGAL ACTIONS (click a hex or press a key)", Style::Heading).kept());
     let mut short: Vec<String> = Vec::new();
+    let (mut traps, mut trap_key): (Vec<String>, String) = Default::default();
     // The offer above has the mutate actions.
     for (action, info) in legal.iter().zip(&infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
         let hint = input_hint(action, &legal, &units, &hand).unwrap_or_else(|| "no click".to_string());
@@ -163,6 +172,14 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
             matches!(action, Action::Move { .. } | Action::Climb { .. } | Action::Mine { .. } | Action::Flank { .. });
         if compact && on_hex && info.warning.is_none() && hint.starts_with("click ") {
             short.push(format!("{} ({} AP)", info.action, info.ap_cost));
+            continue;
+        }
+        if compact
+            && matches!(action, Action::PlaceTrap { .. })
+            && let Some((key, _)) = hint.split_once(", click ")
+        {
+            trap_key = key.to_string();
+            traps.push(format!("{} ({} AP)", info.action, info.ap_cost));
             continue;
         }
         let chance = info.hit_chance.map(|c| format!("  {c}%")).unwrap_or_default();
@@ -176,6 +193,9 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
     }
     if !short.is_empty() {
         out.push(line(format!("click the hex: {}", short.join(", ")), Style::Normal));
+    }
+    if !traps.is_empty() {
+        out.push(line(format!("{trap_key}, click the hex: {}", traps.join(", ")), Style::Normal));
     }
     if view.active().is_some_and(|u| u.ap >= Action::MOVE_AP) {
         out.push(line(format!("{:<22} go q r ({} AP for each step)", "click a far hex", Action::MOVE_AP), Style::Dim));
@@ -256,7 +276,7 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         }
     }
     if let Some(card) = pending {
-        out.push(line(format!("{}: click a highlighted unit (Esc cancels).", card.name()), Style::Accent));
+        out.push(line(target_prompt(card), Style::Accent));
     }
 
     out.push(line(UNITS_HEADING, Style::Heading));
@@ -301,10 +321,11 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         }
         for t in &view.threats {
             let Some(enemy) = view.unit(t.enemy) else { continue };
-            let text = match (t.target.and_then(|id| view.unit(id)), t.target_hit()) {
+            let text = match (t.trap, t.target.and_then(|id| view.unit(id)), t.target_hit()) {
                 _ if t.dormant => format!("{}: dormant, does nothing until the squad comes near", enemy.label()),
                 _ if t.roaming => format!("{}: roaming, does not attack until the squad comes near", enemy.label()),
-                (Some(target), Some(hit)) => {
+                (Some(trap), _, _) => format!("{}: no attack [trap at {trap} stops it]", enemy.label()),
+                (None, Some(target), Some(hit)) => {
                     let step = t.move_to.map(|h| format!(" after a move to {h}")).unwrap_or_default();
                     format!("{} -> {}{step}: {}", enemy.label(), target.label(), hit.describe())
                 }
@@ -323,6 +344,9 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
             out.push(line(text, Style::Normal));
         }
         if let Some(text) = caches_line(&view) {
+            out.push(line(text, Style::Normal));
+        }
+        if let Some(text) = traps_line(&view) {
             out.push(line(text, Style::Normal));
         }
     }
@@ -552,6 +576,73 @@ mod tests {
         panic!("no game with a perk");
     }
 
+    /// The action of a squad that wants traps: it searches caches, places a trap when it can and walks to the
+    /// trap cache. `None` when it has nothing of this to do.
+    fn trapper(game: &Game) -> Option<Action> {
+        let legal = legal_actions(game);
+        if let Some(a) = legal.iter().find(|a| matches!(a, Action::Search | Action::PlaceTrap { .. })) {
+            return Some(a.clone());
+        }
+        let view = View::from_game(game);
+        let at = view.caches.iter().find(|c| c.content == "trap" && !c.searched)?.pos;
+        let step = legal.iter().filter_map(|a| match a {
+            Action::Move { to } => Some((to.distance(at), a)),
+            _ => None,
+        });
+        let nearest = step.min_by_key(|(d, _)| *d).filter(|(d, _)| *d < view.active().unwrap().pos.distance(at));
+        nearest.map(|(_, a)| a.clone())
+    }
+
+    /// The items, the trap line, the threat and the target lines of a trap, also in the compact list.
+    #[test]
+    fn panel_shows_the_traps() {
+        let mut game = with_cache(&["trap"]);
+        let row = |game: &Game, start: &str, compact: bool| {
+            let lines = game_lines(game, "", None, compact);
+            texts(&lines).into_iter().find(|l| l.starts_with(start)).map(str::to_string)
+        };
+        assert!(row(&game, "Hand: ", false).unwrap().ends_with(&format!("trap x{ITEM_USES}")));
+        assert_eq!(row(&game, "Traps (T): ", false), None);
+        let place: Vec<Action> = legal_actions(&game).into_iter().filter(|a| matches!(a, Action::PlaceTrap { .. })).collect();
+        let key = View::from_game(&game).active().unwrap().hand().len() + 1;
+        for (compact, rows) in [(false, place.len()), (true, 1)] {
+            let lines = game_lines(&game, "", None, compact);
+            let shown: Vec<&str> = texts(&lines).into_iter().filter(|l| l.starts_with(&format!("key {key}, click "))).collect();
+            assert_eq!(shown.len(), rows, "{shown:?}");
+            assert!(place.iter().all(|a| shown.iter().any(|l| l.contains(&format!("{a} (1 AP)")))), "{shown:?}");
+        }
+        let Action::PlaceTrap { at } = place[0] else { unreachable!() };
+        game.act(&place[0]).unwrap();
+        assert_eq!(row(&game, "Traps (T): ", false).unwrap(), format!("Traps (T): {at}"));
+        let prompt = game_lines(&game, "", Some(Card::Trap), false);
+        assert!(texts(&prompt).contains(&"Trap: click a highlighted hex (Esc cancels)."));
+    }
+
+    /// The panel names the trap that stops an enemy, and no attack of this enemy.
+    #[test]
+    fn panel_shows_the_threat_that_a_trap_stops() {
+        let found = (1..=40).any(|seed| {
+            let mut game = Game::on_planet(seed, Planet::Rustmoor, &Game::basic_squad());
+            for _ in 0..200 {
+                if game.outcome().is_some() {
+                    return false;
+                }
+                let view = View::from_game(&game);
+                if let Some((t, trap)) = view.threats.iter().find_map(|t| Some((t, t.trap?))) {
+                    let label = view.unit(t.enemy).unwrap().label();
+                    let lines = game_lines(&game, "", None, false);
+                    let t = texts(&lines);
+                    assert!(t.contains(&format!("{label}: no attack [trap at {trap} stops it]").as_str()), "{t:?}");
+                    assert!(!t.iter().any(|l| l.starts_with(&format!("{label} -> "))), "{t:?}");
+                    return true;
+                }
+                game.act(&trapper(&game).unwrap_or_else(|| hunter(&game, 1))).unwrap();
+            }
+            false
+        });
+        assert!(found, "a trap that stops an enemy in sight");
+    }
+
     #[test]
     fn only_the_active_unit_has_an_ap_number() {
         let s = Session::flying(1);
@@ -631,12 +722,13 @@ mod tests {
         assert_eq!(found, [true; 4], "kill, wakes, HAND NOTE, RETURN");
     }
 
-    /// Random games and hunts: all rows of the notes and of the actions with a warning are in the panel.
+    /// Random games, hunts and games with traps (seeds 9-12): all rows of the notes and of the actions with a
+    /// warning are in the panel.
     #[test]
     fn the_panel_never_cuts_a_warning_or_a_note() {
         let area = TextArea::panel();
-        let mut kept = 0;
-        for seed in 1..=8 {
+        let (mut kept, mut with_traps) = (0, 0);
+        for seed in 1..=12 {
             for planet in [Planet::Rustmoor, Planet::Fumefen] {
                 let mut s = Session::new(seed);
                 if planet == Planet::Fumefen {
@@ -655,12 +747,21 @@ mod tests {
                     }
                     let legal: Vec<Action> = legal_actions(game).into_iter().filter(|a| *a != Action::Extract).collect();
                     let random = legal[(rng.next_u64() % legal.len() as u64) as usize].clone();
-                    let action = if seed % 2 == 0 { hunter(game, 1) } else { random };
+                    let trap = matches!(random, Action::PlaceTrap { .. }) || !game.traps().is_empty();
+                    with_traps += usize::from(trap);
+                    let action = if seed > 8 {
+                        // Half of the steps are random, so that the trap actions stay in the list for some time.
+                        trapper(game).filter(|_| rng.below(2) == 0).unwrap_or(random)
+                    } else if seed % 2 == 0 {
+                        hunter(game, 1)
+                    } else {
+                        random
+                    };
                     s.apply_all(&[action.to_string()]).unwrap();
                 }
             }
         }
-        assert!(kept > 500, "{kept}");
+        assert!(kept > 500 && with_traps > 50, "{kept} {with_traps}");
     }
 
     #[test]

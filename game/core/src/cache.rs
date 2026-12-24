@@ -57,7 +57,11 @@ impl Perk {
 
     pub fn effect(self) -> String {
         match self {
-            Perk::Boiler => format!("+{BOILER_AP} max AP and -{BOILER_SPEED} speed, from the next turn of the unit on"),
+            // `Game::begin_turn` gives the max AP, and `Game::start_round` sorts the units by speed.
+            Perk::Boiler => format!(
+                "+{BOILER_AP} max AP from the next turn of the unit on and -{BOILER_SPEED} speed from the next round on \
+                 (speed sets only the turn order)"
+            ),
             Perk::Barrel => format!("+{BARREL_RANGE} attack range"),
         }
     }
@@ -120,17 +124,13 @@ pub struct Cache {
     pub searched: bool,
 }
 
-/// The contents on a planet whose apex has this carapace. Bore has no use without a carapace, so both item
-/// caches then have surge.
-pub fn contents(carapace: u32) -> [CacheContent; CACHE_COUNT] {
-    let second = if carapace > 0 { Card::Bore } else { Card::Surge };
-    [
-        CacheContent::Item(Card::Surge),
-        CacheContent::Item(second),
-        CacheContent::Perk(Perk::Boiler),
-        CacheContent::Perk(Perk::Barrel),
-    ]
-}
+/// The contents of the caches, the same on each planet.
+pub const CONTENTS: [CacheContent; CACHE_COUNT] = [
+    CacheContent::Item(Card::Surge),
+    CacheContent::Item(Card::Trap),
+    CacheContent::Perk(Perk::Boiler),
+    CacheContent::Perk(Perk::Barrel),
+];
 
 /// The random generator of the caches. It comes from the seed, but it is separate from the other
 /// generators, so caches never change maps, spawns, the apex, wrecks, decks, offers or attack rolls.
@@ -140,8 +140,8 @@ pub fn cache_rng(seed: u64) -> Rng {
 
 /// The caches of a map, sorted by hex, with the hex rules of `wreck::pick_spaced`. `occupied` has the
 /// hexes of the wrecks and of the units.
-pub fn place(map: &HexMap, occupied: &BTreeSet<Hex>, carapace: u32, rng: &mut Rng) -> Vec<Cache> {
-    let mut contents = contents(carapace);
+pub fn place(map: &HexMap, occupied: &BTreeSet<Hex>, rng: &mut Rng) -> Vec<Cache> {
+    let mut contents = CONTENTS;
     rng.shuffle(&mut contents);
     let picks = pick_spaced(map, occupied, contents.len(), CACHE_MIN_DISTANCE..=CACHE_MAX_DISTANCE, CACHE_SPACING, rng);
     let mut caches: Vec<Cache> =

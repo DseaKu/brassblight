@@ -1,6 +1,6 @@
 //! Tests of slices 18 and 19: the supply caches (placement, text, JSON, map), `go` to a cache, `search`, the
-//! one-use items surge and bore, the perks boiler and barrel, and `ActionInfo::warning`. The numbers of the
-//! scripts `loot` and `loot2` are in `apex_tests`.
+//! one-use items, the perks boiler and barrel, and `ActionInfo::warning`. The rules of the traps are in
+//! `trap_tests`. The numbers of the scripts `loot` and `loot2` are in `apex_tests`.
 
 use super::*;
 use crate::cache::{BOILER_SPEED, CACHE_COUNT, CACHE_SPACING, ITEM_USES, SEARCH_HP};
@@ -17,21 +17,6 @@ fn cache_game(at: Hex, content: CacheContent) -> Game {
     let mut g = open_game();
     g.wrecks.clear();
     g.caches = vec![cache(at, content)];
-    g
-}
-
-/// A plain map on `planet` with the apex next to Ada, who is active and has 1 use of bore and these cards in
-/// hand.
-fn bore_game(planet: Planet, hand: &[Card]) -> Game {
-    let mut g = Game::on_planet(1, planet, &Game::basic_squad());
-    g.test_clear_map();
-    g.test_place(APEX_ID, Hex::new(-12, 12));
-    for (id, (q, r)) in (4..=9).zip([(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)]) {
-        g.test_place(id, Hex::new(q, r));
-    }
-    g.test_place(APEX_ID, Hex::new(-1, 0));
-    g.test_set_hand(1, hand);
-    g.test_set_items(1, &[Card::Bore]);
     g
 }
 
@@ -81,7 +66,7 @@ fn caches_obey_the_placement_rules() {
 }
 
 #[test]
-fn the_contents_depend_only_on_the_carapace_of_the_apex() {
+fn the_contents_are_the_same_on_each_planet() {
     let keys = |planet: Planet, seed: u64| {
         let g = Game::on_planet(seed, planet, &Game::basic_squad());
         let mut keys: Vec<&str> = g.caches().iter().map(|c| c.content.key()).collect();
@@ -89,9 +74,9 @@ fn the_contents_depend_only_on_the_carapace_of_the_apex() {
         keys
     };
     for seed in 1..=20 {
-        assert_eq!(keys(Planet::Rustmoor, seed), ["barrel", "boiler", "bore", "surge"], "seed {seed}");
-        assert_eq!(keys(Planet::Ironreach, seed), ["barrel", "boiler", "bore", "surge"], "seed {seed}");
-        assert_eq!(keys(Planet::Fumefen, seed), ["barrel", "boiler", "surge", "surge"], "seed {seed}");
+        for planet in [Planet::Rustmoor, Planet::Fumefen, Planet::Ironreach] {
+            assert_eq!(keys(planet, seed), ["barrel", "boiler", "surge", "trap"], "{planet}, seed {seed}");
+        }
     }
 }
 
@@ -120,7 +105,7 @@ fn the_state_shows_the_caches_from_the_start() {
     g.caches = vec![
         cache(WEST, CacheContent::Item(Card::Surge)),
         cache(Hex::new(0, 8), CacheContent::Perk(Perk::Barrel)),
-        Cache { searched: true, ..cache(Hex::new(5, -2), CacheContent::Item(Card::Bore)) },
+        Cache { searched: true, ..cache(Hex::new(5, -2), CacheContent::Item(Card::Trap)) },
     ];
     let line = "CACHES: (-6, 0) one-use item surge x3, 6 hexes W of Ada [1]; (0, 8) perk barrel, 7 hexes SE of Cog [3]; \
                 (5, -2) searched";
@@ -131,7 +116,7 @@ fn the_state_shows_the_caches_from_the_start() {
         serde_json::json!([
             { "pos": { "q": -6, "r": 0 }, "content": "surge", "searched": false },
             { "pos": { "q": 0, "r": 8 }, "content": "barrel", "searched": false },
-            { "pos": { "q": 5, "r": -2 }, "content": "bore", "searched": true },
+            { "pos": { "q": 5, "r": -2 }, "content": "trap", "searched": true },
         ])
     );
     // The map: C also on an unseen hex, not on a searched cache; a unit in sight hides it.
@@ -147,11 +132,12 @@ fn the_state_shows_the_caches_from_the_start() {
         "\nSUPPLY CACHES: 4 supply caches lie 3 to 6 hexes from (0, 0)",
         "search = 1 AP, squad only",
         "also gives the unit +4 HP, up to its max HP",
-        "2 caches hold a one-use item (surge or bore, see CARDS): the unit that searches gets 3 uses",
+        "2 caches hold a one-use item (surge and trap, see CARDS): the unit that searches gets 3 uses",
         "one-use item (see SUPPLY CACHES) = 1 AP",
         "surge (1 AP): this unit gets 2 AP in this turn",
-        "bore (1 AP): the next attack or jab",
-        "boiler = +1 max AP and -2 speed",
+        "trap <q> <r> (1 AP): place a steam trap",
+        "boiler = +1 max AP from the next turn of the unit on and -2 speed from the next round on (speed sets only the \
+         turn order)",
         "barrel = +1 attack range",
     ] {
         assert!(text.contains(part), "{part}: {text}");
@@ -206,7 +192,7 @@ fn search_gives_items_one_time_and_does_not_change_the_piles() {
 
 #[test]
 fn search_gives_hp_up_to_the_max_hp() {
-    for content in [CacheContent::Item(Card::Bore), CacheContent::Perk(Perk::Barrel)] {
+    for content in [CacheContent::Item(Card::Trap),CacheContent::Perk(Perk::Barrel)] {
         for (before, gain) in [(10 - SEARCH_HP - 1, SEARCH_HP), (10 - 1, 1), (10, 0)] {
             let mut g = cache_game(HERE, content);
             g.test_set_hp(1, before);
@@ -221,7 +207,7 @@ fn search_gives_hp_up_to_the_max_hp() {
 
 #[test]
 fn items_stay_at_the_end_of_a_turn_after_a_salvage_and_at_the_start_of_the_next_turn() {
-    let items = [Card::Surge, Card::Bore, Card::Bore, Card::Bore];
+    let items = [Card::Surge, Card::Trap, Card::Trap, Card::Trap];
     let mut g = open_game();
     g.wrecks = vec![Wreck { pos: HERE, content: Card::Harpoon, salvaged: false }];
     g.test_set_items(1, &items);
@@ -256,37 +242,32 @@ fn a_unit_with_items_draws_cards_as_usual() {
         let d = g.test_deck(1);
         (d.hand.clone(), d.draw.clone(), d.discard.clone())
     };
-    let with = hands(&[Card::Bore; 6]);
+    let with = hands(&[Card::Trap; 6]);
     assert_eq!(with, (vec![Card::Jab, Card::Brace], vec![Card::Aim], vec![]));
     assert_eq!(with, hands(&[]));
 }
 
 #[test]
 fn each_play_removes_one_use() {
-    // Bore: one play for each attack.
-    let mut g = bore_game(Planet::Ironreach, &[Card::Jab]);
-    g.test_set_items(1, &[Card::Surge, Card::Bore, Card::Bore, Card::Surge]);
+    let mut g = open_game();
+    g.test_set_items(1, &[Card::Surge, Card::Trap, Card::Trap, Card::Surge]);
     g.test_set_ap(1, 9);
     let uses = |g: &Game| item_text(&g.test_deck(1).item_uses());
-    assert_eq!(uses(&g), "surge x2, bore x2");
-    g.test_force_rolls(&[99, 99]);
+    assert_eq!(uses(&g), "surge x2, trap x2");
     for (action, left) in [
-        ("play surge", "surge x1, bore x2"),
-        ("play bore", "surge x1, bore x1"),
-        ("attack 10", "surge x1, bore x1"),
-        ("play bore", "surge x1"),
+        ("play surge", "surge x1, trap x2"),
+        ("play trap -1 0", "surge x1, trap x1"),
+        ("play trap 0 -1", "surge x1"),
         ("play surge", "none"),
-        ("attack 10", "none"),
     ] {
         g.test_act(action);
         assert_eq!(uses(&g), left, "{action}");
     }
     assert!(g.test_deck(1).discard.is_empty(), "an item never goes to the discard pile");
-    // With 0 uses: illegal, also with AP and an apex in sight.
-    for item in ["surge", "bore"] {
-        let play = format!("play {item}");
-        assert!(!action_texts(&g).contains(&play));
-        let err = g.test_rejection(&play);
+    // With 0 uses: illegal, also with AP.
+    for (item, play) in [("surge", "play surge"), ("trap", "play trap 1 -1")] {
+        assert!(!action_texts(&g).contains(&play.to_string()));
+        let err = g.test_rejection(play);
         assert!(err.contains(&format!("Ada has no one-use item '{item}' (items: none)")), "{err}");
     }
     assert!(lines_with(&g, "      items: ").is_empty());
@@ -342,80 +323,23 @@ fn surge_gives_2_ap_that_do_not_stay() {
     assert!(g.test_rejection("play surge").contains("0 AP"));
 }
 
-// ----- bore -----
-
-#[test]
-fn bore_ignores_carapace_3_one_time() {
-    let full = Game::SQUAD_DAMAGE;
-    let mut g = bore_game(Planet::Ironreach, &[Card::Jab]);
-    g.test_set_ap(1, 5);
-    let max = hp(&g, APEX_ID);
-    assert!(info_for(&g, "attack 10").description.contains("1 damage (carapace 3: damage -2, minimum 1 damage)"));
-    g.test_act("play bore");
-    assert_eq!(unit_json(&g, 1)["statuses"], serde_json::json!(["bore ready"]));
-    assert!(g.test_rejection("play bore").contains("play bore"));
-    let note = format!("{full} damage (bore ignores the carapace)");
-    assert_eq!(info_for(&g, "attack 10").damage.as_deref(), Some(note.as_str()));
-    g.test_force_rolls(&[0, 0]);
-    let msg = g.test_act("attack 10");
-    assert!(msg.contains(&format!("HIT for {note}.")), "{msg}");
-    assert_eq!(hp(&g, APEX_ID), max - full);
-    // Only one time.
-    assert!(g.test_deck(1).statuses().is_empty());
-    g.test_act("attack 10");
-    assert_eq!(hp(&g, APEX_ID), max - full - 1);
-}
-
-#[test]
-fn a_miss_uses_bore_a_harpoon_does_not_and_the_end_of_the_turn_does() {
-    let mut g = bore_game(Planet::Ironreach, &[Card::Harpoon, Card::Jab]);
-    g.test_set_ap(1, 5);
-    g.test_act("play bore");
-    g.test_force_rolls(&[0, 99]);
-    assert!(g.test_act("play harpoon 10").contains("(ignores the carapace)"));
-    assert!(g.test_deck(1).bore);
-    assert!(g.test_act("play jab 10").contains("MISS"));
-    assert!(!g.test_deck(1).bore);
-
-    let mut g = bore_game(Planet::Ironreach, &[]);
-    g.test_act("play bore");
-    g.test_act("end_turn");
-    assert!(!g.test_deck(1).bore);
-}
-
-#[test]
-fn bore_needs_2_ap_and_an_apex_with_a_carapace_in_sight() {
-    let bore = "play bore".to_string();
-    let mut g = bore_game(Planet::Ironreach, &[]);
-    assert!(action_texts(&g).contains(&bore));
-    g.test_set_ap(1, 1);
-    assert!(!action_texts(&g).contains(&bore));
-    let err = g.test_rejection(&bore);
-    assert!(err.contains("Ada has 1 AP, the one-use item bore needs 2 or more"), "{err}");
-    // No carapace.
-    let mut g = bore_game(Planet::Fumefen, &[]);
-    assert!(!action_texts(&g).contains(&bore));
-    assert!(g.test_rejection(&bore).contains("bore needs an apex with a carapace in sight"));
-    // Out of sight: the same reason, so it tells nothing about the position.
-    let mut g = bore_game(Planet::Ironreach, &[]);
-    g.test_place(APEX_ID, Hex::new(-12, 0));
-    assert!(!action_texts(&g).contains(&bore));
-    assert!(g.test_rejection(&bore).contains("bore needs an apex with a carapace in sight"));
-}
-
 // ----- Perks -----
 
 #[test]
-fn boiler_gives_1_ap_and_takes_speed_from_the_next_turn_on() {
+fn boiler_gives_1_ap_from_the_next_turn_and_takes_speed_from_the_next_round_on() {
     let mut g = cache_game(HERE, CacheContent::Perk(Perk::Boiler));
     let ada = g.test_entity(1);
     let speed = g.stats(ada).speed;
+    let order = g.order.clone();
     let msg = g.test_act("search");
-    assert!(msg.contains("Ada gets the perk boiler (+1 max AP and -2 speed"), "{msg}");
+    let effect = "+1 max AP from the next turn of the unit on and -2 speed from the next round on (speed sets only the turn \
+                  order)";
+    assert!(msg.contains(&format!("Ada gets the perk boiler ({effect}) for this run")), "{msg}");
     assert_eq!((g.stats(ada).max_ap, g.stats(ada).speed), (4, speed - BOILER_SPEED));
-    // The AP of this turn stay.
-    assert_eq!(g.active_ap(), Some((2, 4)));
+    // The AP of this turn and the turn order of this round stay.
+    assert_eq!((g.active_ap(), &g.order), (Some((2, 4)), &order));
     next_turn_of(&mut g, 1);
+    assert_ne!(g.order, order, "the new round has the new speed");
     assert_eq!(g.active_ap(), Some((4, 4)));
     assert!(g.render_text().contains("\n      perks: boiler\n"));
     assert_eq!(unit_json(&g, 1)["perks"], serde_json::json!(["boiler"]));
@@ -461,7 +385,7 @@ fn a_new_expedition_has_no_perks_and_no_items() {
             assert!(g.test_deck(id).items.is_empty());
             assert_eq!(unit_json(&g, id)["items"], serde_json::json!([]));
             let cards = g.test_deck(id).all_cards();
-            assert!(!cards.iter().any(|c| matches!(c, Card::Surge | Card::Bore)), "{cards:?}");
+            assert!(!cards.iter().any(|c| matches!(c, Card::Surge | Card::Trap)), "{cards:?}");
         }
         assert!(!g.render_text().contains("      perks: "));
     }

@@ -190,6 +190,9 @@ pub struct ThreatView {
     pub move_to: Option<Hex>,
     pub target: Option<u32>,
     pub in_range: Vec<InRangeView>,
+    /// The hex of the steam trap that stops this enemy before it attacks. `None` in older JSON states without it.
+    #[serde(default)]
+    pub trap: Option<Hex>,
 }
 
 impl ThreatView {
@@ -273,6 +276,17 @@ pub struct CacheView {
     pub searched: bool,
 }
 
+/// The sprite id of each hex of `View::trap_marks`.
+pub const TRAP_SPRITE: &str = "trap";
+
+/// A steam trap of the squad.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TrapView {
+    pub pos: Hex,
+    /// The id of the unit that placed it.
+    pub owner: u32,
+}
+
 impl TileView {
     pub fn hex(&self) -> Hex {
         Hex::new(self.q, self.r)
@@ -318,6 +332,9 @@ pub struct View {
     /// Empty when the JSON has no `caches` (older states).
     #[serde(default)]
     pub caches: Vec<CacheView>,
+    /// The steam traps on the map. Empty when the JSON has no `traps` (older states).
+    #[serde(default)]
+    pub traps: Vec<TrapView>,
     pub map_radius: i32,
     pub tiles: Vec<TileView>,
 }
@@ -377,6 +394,12 @@ impl View {
     /// is not searched, also on an unseen hex, without a unit in sight on it.
     pub fn cache_marks(&self) -> Vec<Hex> {
         self.caches.iter().filter(|c| !c.searched && self.unit_at(c.pos).is_none()).map(|c| c.pos).collect()
+    }
+
+    /// The hexes that show the sprite `TRAP_SPRITE` (the glyph `T` in the text mode): each steam trap without a
+    /// unit in sight on it.
+    pub fn trap_marks(&self) -> Vec<Hex> {
+        self.traps.iter().map(|t| t.pos).filter(|h| self.unit_at(*h).is_none()).collect()
     }
 
     /// The hexes known to be rock (seen or remembered).
@@ -593,6 +616,27 @@ mod tests {
         json.as_object_mut().unwrap().remove("caches");
         let view: View = serde_json::from_value(json).unwrap();
         assert!(view.cache_marks().is_empty());
+    }
+
+    #[test]
+    fn traps_have_a_mark() {
+        let mut json = Game::new(1).snapshot();
+        assert_eq!(json["traps"], serde_json::json!([]));
+        json["traps"] = serde_json::json!([
+            { "pos": { "q": 5, "r": -2 }, "owner": 1 },
+            { "pos": { "q": 4, "r": 0 }, "owner": 2 }
+        ]);
+        let mut view: View = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(view.trap_marks(), [Hex::new(5, -2), Hex::new(4, 0)]);
+        assert_eq!(view.traps[1].owner, 2);
+        assert!(brassblight_sprites::sprite(TRAP_SPRITE).is_some());
+        // A unit on the trap hides the mark.
+        view.units[0].pos = Hex::new(5, -2);
+        assert_eq!(view.trap_marks(), [Hex::new(4, 0)]);
+        // An older JSON state without `traps` still reads.
+        json.as_object_mut().unwrap().remove("traps");
+        let view: View = serde_json::from_value(json).unwrap();
+        assert!(view.trap_marks().is_empty());
     }
 
     #[test]
