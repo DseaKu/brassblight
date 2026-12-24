@@ -2,7 +2,7 @@
 
 _Updated 2026-12-24 18:20 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0034, commit (since 18:20, 0 min)
+🔴 **STOPPED** at 2026-12-24 18:20: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 19: make supply caches pay off with one-use items, and clear blight texts
 
