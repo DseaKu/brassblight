@@ -4,12 +4,13 @@
 //!
 //! The parts without Bevy live here as plain functions with tests: the hex-to-pixel maths
 //! (`layout`), the input mapping (`input`), the session that applies input to the campaign
-//! (`session`), the side panel text (`panel`), the ship and result screens (`ship`), the text rows
-//! with their click areas (`rows`) and the view of the JSON state (`view`). The Bevy app is in
-//! `main.rs`.
+//! (`session`), the side panel text (`panel`), the ship and result screens (`ship`), the market view
+//! (`market`), the text rows with their click areas (`rows`) and the view of the JSON state (`view`).
+//! The Bevy app is in `main.rs`.
 
 pub mod input;
 pub mod layout;
+pub mod market;
 pub mod panel;
 pub mod rows;
 pub mod session;

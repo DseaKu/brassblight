@@ -2,10 +2,11 @@
 
 use crate::panel::{Click, Line, Style};
 use crate::rows::{TextArea, cut_rows, wrap_lines};
-use crate::session::Session;
+use crate::session::{Choice, Session};
 use brassblight_core::campaign::{ExpeditionReport, FIT_COST};
 use brassblight_core::gear::{SLOTS, upgrade_keys};
-use brassblight_core::{Game, Outcome, ShipAction, ShipActionInfo, Upgrade};
+use brassblight_core::market::trait_key;
+use brassblight_core::{Campaign, Game, Outcome, ShipAction, ShipActionInfo, Upgrade};
 
 /// How many of the last events the result screen shows.
 const RESULT_EVENTS: usize = 14;
@@ -34,7 +35,7 @@ fn report_lines(r: &ExpeditionReport) -> Vec<Line> {
 
 /// One action: `[click] analyse minerals   1 mineral   Analyse minerals. ...`. An action that is not legal
 /// is grey, and the next line gives the reason.
-fn action_lines(hint: &str, action: &str, cost: &str, text: &str, click: Click) -> Vec<Line> {
+pub(crate) fn action_lines(hint: &str, action: &str, cost: &str, text: &str, click: Click) -> Vec<Line> {
     let line = |hint: &str| format!("{hint:<8}{action:<24}{cost:<28}{text}");
     if let Click::Locked { why, .. } = &click {
         let why = format!("{:<8}Not legal: {why}.", "");
@@ -54,6 +55,14 @@ fn click_for(info: &ShipActionInfo) -> Click {
     }
 }
 
+/// The click for one ship action: do it, or show why it is not legal.
+pub(crate) fn click_on(campaign: &Campaign, action: ShipAction) -> Click {
+    match campaign.ship_action_problem(action) {
+        None => Click::Ship(action),
+        Some(why) => Click::Locked { action: action.to_string(), why },
+    }
+}
+
 /// The `fit` entries of one upgrade: one for each mech, or one entry for all mechs before the research.
 fn fit_infos(infos: &[ShipActionInfo], upgrade: Upgrade) -> Vec<&ShipActionInfo> {
     let start = format!("fit {upgrade} ");
@@ -66,7 +75,7 @@ fn fit_lines(infos: &[ShipActionInfo], upgrade: Upgrade, selected: bool) -> Vec<
     let action = format!("fit {upgrade}");
     let text = format!("For one mech: {}.", upgrade.effect());
     let click = if fits.iter().any(|i| i.locked.is_none()) {
-        Click::SelectUpgrade(upgrade)
+        Click::Select(Choice::Fit(upgrade))
     } else {
         // One entry has all the reasons; the same reason shows once.
         let mut why: Vec<&str> = fits.iter().filter_map(|i| i.locked.as_deref()).collect();
@@ -81,6 +90,38 @@ fn fit_lines(infos: &[ShipActionInfo], upgrade: Upgrade, selected: bool) -> Vec<
         }
     }
     out
+}
+
+/// The roster with a heading. With a selection, a click on a mech does the action, as the line of this
+/// mech below the selected line does.
+pub(crate) fn roster_lines(session: &Session) -> Vec<Line> {
+    let campaign = &session.campaign;
+    let mut out = vec![Line::new("ROSTER (the values at the start of the next expedition)", Style::Heading)];
+    for (id, m) in (1..).zip(campaign.roster()) {
+        let s = Game::squad_stats(m);
+        let text = format!(
+            "[{id}] {:<12} {:<8} trait: {:<9} max HP {:<3} damage {:<2} range {:<2} speed {:<2} free slots: {} of {SLOTS}   \
+             upgrades: {}",
+            m.name,
+            m.model.key(),
+            trait_key(m.skill),
+            s.max_hp,
+            s.damage,
+            s.range,
+            s.speed,
+            SLOTS.saturating_sub(m.upgrades.len()),
+            upgrade_keys(&m.upgrades)
+        );
+        let click = session.selected.map(|choice| click_on(campaign, choice.action(id)));
+        out.push(Line { click, ..Line::new(text, Style::Normal) });
+    }
+    out
+}
+
+/// The line of `launch`.
+pub(crate) fn launch_lines(infos: &[ShipActionInfo]) -> Vec<Line> {
+    let launch = infos.iter().filter(|i| i.action == ShipAction::Launch.to_string());
+    launch.flat_map(|i| action_lines("[key L]", &i.action, &i.cost, &i.description, click_for(i))).collect()
 }
 
 fn ship_lines(session: &Session) -> Vec<Line> {
@@ -98,25 +139,7 @@ fn ship_lines(session: &Session) -> Vec<Line> {
     out.push(Line::new("STOCK", Style::Heading));
     out.push(Line::new(campaign.stock().to_string(), Style::Accent));
 
-    out.push(Line::new("ROSTER (the values at the start of the next expedition)", Style::Heading));
-    for (i, m) in campaign.roster().iter().enumerate() {
-        let id = i as u32 + 1;
-        let s = Game::squad_stats(i, &m.upgrades);
-        let text = format!(
-            "[{id}] {:<12} max HP {:<4} damage {:<3} range {:<3} speed {:<4} free slots: {} of {SLOTS}   upgrades: {}",
-            m.name,
-            s.max_hp,
-            s.damage,
-            s.range,
-            s.speed,
-            SLOTS.saturating_sub(m.upgrades.len()),
-            upgrade_keys(&m.upgrades)
-        );
-        // With a selected upgrade, a click on the mech fits it, as the line in the FIT list does.
-        let fit = session.selected.map(|u| ShipAction::Fit(u, id).to_string());
-        let click = infos.iter().find(|info| Some(&info.action) == fit.as_ref()).map(click_for);
-        out.push(Line { click, ..Line::new(text, Style::Normal) });
-    }
+    out.extend(roster_lines(session));
 
     let plain = |verb: &str| -> Vec<Line> {
         infos
@@ -131,17 +154,17 @@ fn ship_lines(session: &Session) -> Vec<Line> {
     out.extend(plain("research "));
     out.push(Line::new("FIT (click the upgrade, then the mech; Esc cancels the selection)", Style::Heading));
     for u in Upgrade::ALL {
-        out.extend(fit_lines(&infos, u, session.selected == Some(u)));
+        out.extend(fit_lines(&infos, u, session.selected == Some(Choice::Fit(u))));
     }
-    out.push(Line::new("LAUNCH", Style::Heading));
-    for i in infos.iter().filter(|i| i.action == ShipAction::Launch.to_string()) {
-        out.extend(action_lines("[key L]", &i.action, &i.cost, &i.description, click_for(i)));
-    }
+    out.push(Line::new("MARKET AND LAUNCH", Style::Heading));
+    let text = "Open the black market: new mechs and new pilots.";
+    out.extend(action_lines("[key M]", "market", "nothing", text, Click::Market));
+    out.extend(launch_lines(&infos));
     out
 }
 
 /// `lines`, cut so that the message always fits below them.
-fn with_message(lines: &[Line], session: &Session, area: &TextArea) -> Vec<Line> {
+pub(crate) fn with_message(lines: &[Line], session: &Session, area: &TextArea) -> Vec<Line> {
     let message = wrap_lines(&[Line::new(format!("> {}", session.message), Style::Accent)], area.cols());
     let mut rows = wrap_lines(lines, area.cols());
     cut_rows(&mut rows, area.max_rows().saturating_sub(message.len()));
@@ -163,8 +186,7 @@ pub fn result_rows(session: &Session, area: &TextArea) -> Vec<Line> {
     lines.push(Line::new("LAST EVENTS", Style::Heading));
     let events = campaign.events();
     for e in &events[events.len().saturating_sub(RESULT_EVENTS)..] {
-        let round = if e.round == 0 { "ship".to_string() } else { e.round.to_string() };
-        lines.push(Line::new(format!("[{round}] {}", e.text), Style::Dim));
+        lines.push(Line::new(format!("{} {}", e.tag(), e.text), Style::Dim));
     }
     lines.push(Line::new("Press a key or click to open the ship screen.", Style::Heading));
     with_message(&lines, session, area)

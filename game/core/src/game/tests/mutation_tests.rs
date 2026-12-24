@@ -358,7 +358,7 @@ fn state_and_rules_show_the_mutation() {
     state_mut(&mut g, 3).kills = 2;
     let cog = g.test_entity(3);
     g.update_mutation_level(cog);
-    assert!(line(&g, 3).ends_with("  mutation 5/15 (level 1, next at 6)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).ends_with("  mutation 5/15 (level 1, next at 6, 1 bonus to choose)"), "{}", line(&g, 3));
     let offer = state(&g, 3).offer.clone();
     let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions());
     assert!(g.render_text_compact().lines().any(|l| l == shown), "{shown}");

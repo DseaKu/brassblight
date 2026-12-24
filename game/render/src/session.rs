@@ -1,14 +1,16 @@
-//! The render mode's session: one `Campaign`, the card or upgrade that waits for a target, the hex
-//! under the mouse and the last message. Input goes through `click_at` and `key`; every change of the
-//! state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the text mode.
+//! The render mode's session: one `Campaign`, the card or choice that waits for a target, the open
+//! view, the hex under the mouse and the last message. Input goes through `click_at` and `key`; every
+//! change of the state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the
+//! text mode.
 
 use crate::input::{Key, KeyCommand, click_action, key_command};
 use crate::map_layout;
 use crate::panel::Click;
 use crate::rows::screen_rows;
 use crate::view::{View, legal_actions};
-use brassblight_core::{Action, Campaign, Card, Game, Hex, ShipAction, Upgrade};
+use brassblight_core::{Action, Campaign, Card, Game, Hex, Model, Pilot, ShipAction, Upgrade};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::PathBuf;
 
 /// Command-line options.
@@ -19,9 +21,11 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     /// Apply the actions in this file (one action text per line) first.
     pub actions: Option<PathBuf>,
+    /// Open the market view (after the actions).
+    pub market: bool,
 }
 
-pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--screenshot PATH]";
+pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--screenshot PATH]";
 
 impl Options {
     /// Parses the arguments after the program name. The default seed is 1, as in the headless mode.
@@ -37,6 +41,7 @@ impl Options {
                 }
                 "--screenshot" => opts.screenshot = Some(PathBuf::from(value()?)),
                 "--actions" => opts.actions = Some(PathBuf::from(value()?)),
+                "--market" => opts.market = true,
                 "-h" | "--help" => return Err(USAGE.to_string()),
                 other => return Err(format!("unknown argument: {other}. {USAGE}")),
             }
@@ -67,9 +72,41 @@ pub fn parse_actions(text: &str) -> Result<Vec<String>, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Ship,
+    /// The market view on the ship.
+    Market,
     Expedition,
     /// The result of the expedition that ended just now. The next input opens the ship.
     Result,
+}
+
+/// A ship action that waits for a click on a mech.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Fit(Upgrade),
+    Buy(Model),
+    Hire(Pilot),
+}
+
+impl Choice {
+    /// The ship action for the mech with this unit id.
+    pub fn action(self, id: u32) -> ShipAction {
+        match self {
+            Choice::Fit(u) => ShipAction::Fit(u, id),
+            Choice::Buy(m) => ShipAction::Buy(m, id),
+            Choice::Hire(p) => ShipAction::Hire(p, id),
+        }
+    }
+}
+
+/// `fit plating`, `buy rampart` or `hire agna`: the action text without the unit id.
+impl fmt::Display for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Choice::Fit(u) => write!(f, "fit {u}"),
+            Choice::Buy(m) => write!(f, "buy {m}"),
+            Choice::Hire(p) => write!(f, "hire {p}"),
+        }
+    }
 }
 
 pub struct Session {
@@ -80,8 +117,8 @@ pub struct Session {
     pub known_rocks: BTreeSet<Hex>,
     /// A card that waits for a target click.
     pub pending: Option<Card>,
-    /// An upgrade that waits for a click on a mech (`fit`).
-    pub selected: Option<Upgrade>,
+    /// An upgrade, a mech model or a pilot that waits for a click on a mech.
+    pub selected: Option<Choice>,
     /// The hex under the mouse, if it is on the map.
     pub hover: Option<Hex>,
     /// The result of the last input, shown on every screen.
@@ -90,6 +127,8 @@ pub struct Session {
     pub dirty: bool,
     /// The last expedition is over, and the player has not left its result screen.
     show_result: bool,
+    /// The market view is open (on the ship). A launch closes it.
+    market_open: bool,
     /// The player pressed `R` once. A second `R` restarts the campaign.
     confirm_restart: bool,
 }
@@ -104,9 +143,10 @@ impl Session {
             pending: None,
             selected: None,
             hover: None,
-            message: "Click a line with [click], or press L to launch. R restarts the campaign.".to_string(),
+            message: "Click a line with [click]. M opens the market, L launches, R restarts the campaign.".to_string(),
             dirty: true,
             show_result: false,
+            market_open: false,
             confirm_restart: false,
         }
     }
@@ -115,8 +155,30 @@ impl Session {
         match self.campaign.expedition() {
             Some(_) => Screen::Expedition,
             None if self.show_result => Screen::Result,
+            None if self.market_open => Screen::Market,
             None => Screen::Ship,
         }
+    }
+
+    /// Opens the market view, also from the result screen. An error in an expedition.
+    pub fn open_market(&mut self) -> Result<(), String> {
+        if self.campaign.expedition().is_some() {
+            return Err("the market view needs the ship, and the squad is on an expedition".to_string());
+        }
+        (self.show_result, self.market_open) = (false, false);
+        self.toggle_market();
+        Ok(())
+    }
+
+    /// Opens or closes the market view. A selection does not go to the other view.
+    fn toggle_market(&mut self) {
+        self.market_open = !self.market_open;
+        self.selected = None;
+        self.say(if self.market_open {
+            "The market is open. Click a mech model or a pilot, then the mech. M or Esc closes the market."
+        } else {
+            "The market is closed."
+        });
     }
 
     /// True for a hex of the map of an expedition.
@@ -147,6 +209,7 @@ impl Session {
         self.dirty = true;
         match self.campaign.expedition() {
             Some(game) => {
+                self.market_open = false;
                 if !was_out {
                     self.known_rocks.clear();
                 }
@@ -207,10 +270,11 @@ impl Session {
             match rows.into_iter().nth(row).and_then(|r| r.click) {
                 Some(Click::Act(action)) => self.act(&action),
                 Some(Click::Ship(action)) => self.ship_act(action),
-                Some(Click::SelectUpgrade(upgrade)) => {
-                    self.selected = Some(upgrade);
-                    self.say(format!("fit {upgrade}: click the mech (Esc cancels)."));
+                Some(Click::Select(choice)) => {
+                    self.selected = Some(choice);
+                    self.say(format!("{choice}: click the mech (Esc cancels)."));
                 }
+                Some(Click::Market) => self.toggle_market(),
                 // The selection stays, so the player can click another mech.
                 Some(Click::Locked { action, why }) => self.say(format!("'{action}' is not legal now: {why}.")),
                 None => {}
@@ -255,10 +319,13 @@ impl Session {
             }
             None => match key {
                 Key::Launch => return self.ship_act(ShipAction::Launch),
+                Key::Market => return self.toggle_market(),
+                Key::Cancel if self.market_open && self.selected.is_none() => return self.toggle_market(),
                 Key::Restart => KeyCommand::Restart,
                 Key::Cancel => KeyCommand::Cancel,
                 _ => KeyCommand::Nothing(
-                    "This key works only in an expedition. Click a line with [click], or press L to launch.".to_string(),
+                    "This key works only in an expedition. Click a line with [click], or press M (market) or L (launch)."
+                        .to_string(),
                 ),
             },
         };
@@ -321,9 +388,9 @@ mod tests {
 
     #[test]
     fn options() {
-        assert_eq!(Options::parse(args("")).unwrap(), Options { seed: 1, screenshot: None, actions: None });
-        let o = Options::parse(args("--seed 4 --screenshot /tmp/bb.png --actions a.txt")).unwrap();
-        assert_eq!(o.seed, 4);
+        assert_eq!(Options::parse(args("")).unwrap(), Options { seed: 1, screenshot: None, actions: None, market: false });
+        let o = Options::parse(args("--seed 4 --market --screenshot /tmp/bb.png --actions a.txt")).unwrap();
+        assert_eq!((o.seed, o.market), (4, true));
         assert_eq!(o.screenshot, Some(PathBuf::from("/tmp/bb.png")));
         assert_eq!(o.actions, Some(PathBuf::from("a.txt")));
         assert!(Options::parse(args("--seed x")).unwrap_err().contains("--seed needs a number"));
@@ -405,7 +472,7 @@ mod tests {
         assert!(s.message.starts_with("The ship analyses minerals."), "{}", s.message);
         s.click_row("[click] research plating");
         s.click_row("[click] fit plating");
-        assert_eq!(s.selected, Some(Upgrade::Plating));
+        assert_eq!(s.selected, Some(Choice::Fit(Upgrade::Plating)));
         // Esc cancels the selection and pays nothing.
         s.key(Key::Cancel);
         assert_eq!((s.selected, s.message.as_str()), (None, "Cancelled."));
@@ -448,13 +515,18 @@ mod tests {
         assert_eq!(s.campaign.snapshot(), before);
     }
 
-    /// Every legal ship action has a click on the ship screen, and the click does exactly this action.
-    /// The states are the start, each step of a build, and the return from an expedition.
-    #[test]
-    fn every_legal_ship_action_has_a_click() {
-        let script = lines(
-            "analyse minerals\nanalyse bio\nresearch plating\nresearch lens\nfit plating 1\nlaunch\nextract\nextract\nextract",
-        );
+    /// All rows of the current screen fit, and no row is cut.
+    fn assert_fits(s: &Session) {
+        let (area, rows) = screen_rows(s);
+        assert!(rows.len() <= area.max_rows() && rows.iter().all(|r| r.text.chars().count() <= area.cols()));
+        assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
+    }
+
+    /// Every legal ship action, with each unit id, has a click on the ship screen or in the market view, and
+    /// the click does exactly this action. The states are the start, each step of a script, and the
+    /// return from an expedition. In each state, both views fit, also with each possible selection.
+    fn assert_every_ship_action_has_a_click(script: &str) -> BTreeSet<String> {
+        let script = lines(script);
         // The ship after `n` actions of the script.
         let ship = |n: usize| {
             let mut s = Session::new(1);
@@ -464,33 +536,168 @@ mod tests {
             }
             s
         };
-        let assert_fits = |s: &Session| {
-            let (area, rows) = screen_rows(s);
-            assert!(rows.len() <= area.max_rows() && rows.iter().all(|r| r.text.chars().count() <= area.cols()));
-            assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
-        };
         let mut clicked = BTreeSet::new();
         for n in 0..=script.len() {
-            let s = ship(n);
+            let mut s = ship(n);
+            if s.screen() == Screen::Expedition {
+                continue;
+            }
             assert_fits(&s);
-            for info in s.campaign.ship_actions().into_iter().filter(|i| i.locked.is_none()) {
+            s.key(Key::Market);
+            assert_fits(&s);
+            // A market line stands for one action for each unit.
+            let actions = s.campaign.ship_actions().into_iter().filter(|i| i.locked.is_none()).flat_map(|i| {
+                match i.action.strip_suffix("<unit id>") {
+                    Some(start) => (1..=3).map(|id| format!("{start}{id}")).collect(),
+                    None => vec![i.action],
+                }
+            });
+            let legal = |a: &String| s.campaign.ship_action_problem(ShipAction::parse(a).unwrap()).is_none();
+            for action in actions.filter(legal) {
                 let mut by_click = ship(n);
-                if let Ok(ShipAction::Fit(upgrade, _)) = ShipAction::parse(&info.action) {
-                    by_click.click_row(&format!("[click] fit {upgrade}"));
+                if action.starts_with("buy ") || action.starts_with("hire ") {
+                    by_click.key(Key::Market);
+                }
+                if let Some((choice, _)) = action.rsplit_once(' ').filter(|(c, _)| c.contains(' ')) {
+                    by_click.click_row(&format!("[click] {choice} "));
                     assert_fits(&by_click);
-                    by_click.click_row(&format!("  {} ", info.action));
+                    by_click.click_row(&format!("  {action} "));
                 } else {
-                    by_click.click_row(&format!("] {} ", info.action));
+                    by_click.click_row(&format!("] {action} "));
                 }
                 let mut by_text = ship(n);
-                by_text.campaign.act_text(&info.action).unwrap();
-                assert_eq!(by_click.campaign.snapshot(), by_text.campaign.snapshot(), "{}", info.action);
-                clicked.insert(info.action);
+                by_text.campaign.act_text(&action).unwrap();
+                assert_eq!(by_click.campaign.snapshot(), by_text.campaign.snapshot(), "{action}");
+                clicked.insert(action);
             }
         }
+        clicked
+    }
+
+    #[test]
+    fn every_legal_ship_action_has_a_click() {
+        let clicked = assert_every_ship_action_has_a_click(
+            "analyse minerals\nanalyse bio\nresearch plating\nresearch lens\nfit plating 1\nlaunch\nextract\nextract\nextract",
+        );
         for action in ["analyse bio", "research lens", "fit plating 3", "launch"] {
             assert!(clicked.contains(action), "{action}: {clicked:?}");
         }
+    }
+
+    #[test]
+    fn every_legal_market_action_has_a_click() {
+        let mut clicked = assert_every_ship_action_has_a_click("hire sabeth 1\nlaunch\nextract\nextract\nextract");
+        clicked.extend(assert_every_ship_action_has_a_click("buy tinker 1"));
+        for action in ["buy strider 2", "buy strider 3", "buy bulwark 1", "hire agna 1", "hire corvin 2", "hire sabeth 3"] {
+            assert!(clicked.contains(action), "{action}: {clicked:?}");
+        }
+        assert!(!clicked.contains("buy strider 1"), "Ada has a strider already");
+    }
+
+    #[test]
+    fn m_and_a_click_open_and_close_the_market() {
+        let mut s = Session::new(1);
+        let before = s.campaign.snapshot();
+        for _ in 0..2 {
+            s.key(Key::Market);
+            assert_eq!(s.screen(), Screen::Market);
+            s.click_row("[key M] ship");
+            assert_eq!(s.screen(), Screen::Ship);
+            s.click_row("[key M] market");
+            assert_eq!(s.screen(), Screen::Market);
+            s.key(Key::Market);
+            assert_eq!(s.screen(), Screen::Ship);
+        }
+        // Esc first cancels a selection, then closes the market.
+        s.key(Key::Market);
+        s.click_row("[click] buy strider");
+        assert_eq!(s.selected, Some(Choice::Buy(Model::Strider)));
+        s.key(Key::Cancel);
+        assert_eq!((s.selected, s.screen(), s.message.as_str()), (None, Screen::Market, "Cancelled."));
+        s.key(Key::Cancel);
+        assert_eq!((s.screen(), s.message.as_str()), (Screen::Ship, "The market is closed."));
+        s.key(Key::Cancel);
+        assert_eq!((s.screen(), s.message.as_str()), (Screen::Ship, "Nothing to cancel."));
+        // A selection does not stay after the view closes.
+        s.key(Key::Market);
+        s.click_row("[click] hire agna");
+        s.key(Key::Market);
+        assert_eq!((s.selected, s.campaign.snapshot()), (None, before));
+        // L launches from the market. The ship screen opens after the expedition. M does nothing outside.
+        s.key(Key::Market);
+        s.key(Key::Launch);
+        assert_eq!(s.screen(), Screen::Expedition);
+        s.key(Key::Market);
+        assert!(s.message.starts_with("M (market) works only on the ship"), "{}", s.message);
+        assert!(s.open_market().is_err());
+        for _ in 0..3 {
+            s.key(Key::Extract);
+        }
+        assert_eq!(s.screen(), Screen::Result);
+        s.key(Key::Market);
+        assert_eq!(s.screen(), Screen::Ship, "the first input only closes the result screen");
+        // `--market` opens it from the result screen too.
+        let mut s = Session::new(1);
+        s.apply_all(&lines("extract\nextract\nextract")).unwrap();
+        s.open_market().unwrap();
+        assert_eq!(s.screen(), Screen::Market);
+    }
+
+    #[test]
+    fn keys_and_clicks_buy_a_mech_and_hire_a_pilot() {
+        // The line below the selected model.
+        let mut s = Session::new(1);
+        s.key(Key::Market);
+        s.click_row("[click] buy tinker");
+        assert_eq!(s.message, "buy tinker: click the mech (Esc cancels).");
+        s.click_row("  buy tinker 2 ");
+        assert!(s.message.starts_with("Brask [2] gets the mech tinker "), "{}", s.message);
+        assert_eq!((s.campaign.roster()[1].model, s.selected, s.screen()), (Model::Tinker, None, Screen::Market));
+        assert_eq!(s.campaign.stock().minerals, 1);
+        // The line of the roster.
+        let mut s = Session::new(1);
+        s.click_row("[key M] market");
+        s.click_row("[click] hire sabeth");
+        s.click_row("[3] Cog");
+        assert!(s.message.starts_with("Sabeth [3] joins the squad"), "{}", s.message);
+        assert!(s.campaign.is_hired(Pilot::Sabeth));
+        let row = |s: &Session, start: &str| {
+            screen_rows(s).1.into_iter().find(|r| r.text.starts_with(start)).unwrap_or_else(|| panic!("no '{start}'")).text
+        };
+        assert!(row(&s, "[3] Sabeth").contains(" tinker   trait: mechanic "), "{}", row(&s, "[3] Sabeth"));
+        // The ship screen shows the mech and the trait too.
+        s.key(Key::Cancel);
+        assert!(row(&s, "[3] Sabeth").contains(" tinker   trait: mechanic "));
+        s.key(Key::Launch);
+        assert_eq!(View::from_game(s.game()).unit(3).unwrap().mech_text(), "tinker, mechanic");
+    }
+
+    #[test]
+    fn a_buy_or_hire_that_is_not_legal_shows_the_reason() {
+        let mut s = Session::new(1);
+        s.key(Key::Market);
+        let before = s.campaign.snapshot();
+        s.click_row("  -     buy ripper");
+        assert_eq!(
+            s.message,
+            "'buy ripper' is not legal now: it costs 8 minerals, 1 bio material, and the stock is minerals 4, bio material \
+             2, apex parts 0."
+        );
+        // The same model, on the line below the model and on the roster line. The selection stays.
+        s.click_row("[click] buy strider");
+        for row in ["  buy strider 1 ", "[1] Ada "] {
+            s.message.clear();
+            s.click_row(row);
+            assert_eq!(s.message, "'buy strider 1' is not legal now: the mech of Ada [1] is a strider already.");
+        }
+        assert_eq!((s.campaign.snapshot(), s.selected), (before, Some(Choice::Buy(Model::Strider))));
+        s.key(Key::Cancel);
+        s.click_row("[click] hire agna");
+        s.click_row("[1] Ada ");
+        let before = s.campaign.snapshot();
+        s.click_row("  -     hire agna");
+        assert!(s.message.contains("Agna is hired already (one time in a campaign)"), "{}", s.message);
+        assert_eq!((s.campaign.snapshot(), s.selected), (before, None));
     }
 
     #[test]
@@ -556,11 +763,12 @@ mod tests {
         for (i, info) in offer.iter().enumerate() {
             let key = info.action.trim_start_matches("mutate ");
             // The panel shows the key and the full effect.
-            let line = format!("key F{}  {}: {}", i + 1, info.action, info.description);
+            let name = ["Q", "W", "T"][i];
+            let line = format!("key {name}  {}: {}", info.action, info.description);
             assert!(crate::panel::panel_lines(&start).iter().any(|l| l.text == line), "{line}");
             let (mut by_key, mut by_click) = (with_offer(), with_offer());
             by_key.key(Key::Mutate(i + 1));
-            by_click.click_row(&format!("key F{}  ", i + 1));
+            by_click.click_row(&format!("key {name}  mutate "));
             assert_eq!(by_key.campaign.snapshot(), by_click.campaign.snapshot());
             assert!(by_key.message.contains(" mutates: "), "{}", by_key.message);
             let state = by_key.game().snapshot();

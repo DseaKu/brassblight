@@ -19,16 +19,27 @@ pub enum Key {
     Salvage,
     /// `F` (field repair): the active unit restores HP to itself.
     Repair,
-    /// `F1` to `F3`: the bonus with that number in the open mutation offer of the active unit.
+    /// `Q`, `W` and `T` (`MUTATE_KEYS`): bonus 1, 2 and 3 of the open mutation offer of the active unit.
     Mutate(usize),
     /// `L`: start the next expedition (on the ship).
     Launch,
+    /// `M`: open or close the market view (on the ship).
+    Market,
     /// `R`: restart the campaign with the same seed (`Session` asks for a second `R`).
     Restart,
-    /// `Esc`: drop a card that waits for a target, or an upgrade that waits for a mech.
+    /// `Esc`: drop a card that waits for a target, or a choice that waits for a mech. Without one it closes
+    /// the market view.
     Cancel,
     /// Any key without a function. It closes the result screen and cancels a restart.
     Other,
+}
+
+/// The names of the keys for bonus 1, 2 and 3 of a mutation offer (`Key::Mutate`).
+pub const MUTATE_KEYS: [&str; 3] = ["Q", "W", "T"];
+
+/// The name of the key for bonus `n` (from 1 on). Empty when no key takes it.
+pub fn mutate_key(n: usize) -> &'static str {
+    n.checked_sub(1).and_then(|i| MUTATE_KEYS.get(i)).copied().unwrap_or_default()
 }
 
 /// What a key press asks for.
@@ -89,7 +100,7 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
 /// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
 /// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `F`
-/// repairs only when `repair` is legal. `F1` to `F3` take a bonus of the open offer (`offered`).
+/// repairs only when `repair` is legal. `Q`, `W` and `T` take a bonus of the open offer (`offered`).
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
@@ -115,6 +126,7 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
             }),
         },
         Key::Launch => KeyCommand::Nothing("L (launch) works only on the ship. The squad is on an expedition.".to_string()),
+        Key::Market => KeyCommand::Nothing("M (market) works only on the ship. The squad is on an expedition.".to_string()),
         Key::Other => KeyCommand::Nothing("This key has no function.".to_string()),
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,
@@ -135,7 +147,7 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     }
 }
 
-/// The `mutate` actions of the open offer, in the order of the legal actions: `F1` is the first one.
+/// The `mutate` actions of the open offer, in the order of the legal actions: `Q` is the first one.
 pub fn offered(legal: &[Action]) -> impl Iterator<Item = &Action> {
     legal.iter().filter(|a| matches!(a, Action::Mutate { .. }))
 }
@@ -169,7 +181,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
         Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
         // The panel line of the bonus also takes a click.
-        Action::Mutate { .. } => offered(legal).position(|a| a == action).map(|i| format!("key F{}", i + 1)),
+        Action::Mutate { .. } => offered(legal).position(|a| a == action).map(|i| format!("key {}", mutate_key(i + 1))),
         // Never in the legal list; the renderer has no click for it.
         Action::Go { .. } => None,
     }
@@ -362,8 +374,10 @@ mod tests {
                     "F" => Key::Repair,
                     "X" => Key::Extract,
                     "E" => Key::EndTurn,
-                    f if f.starts_with('F') => Key::Mutate(f[1..].parse().unwrap()),
-                    n => Key::Slot(n.parse().unwrap()),
+                    k => match MUTATE_KEYS.iter().position(|m| *m == k) {
+                        Some(i) => Key::Mutate(i + 1),
+                        None => Key::Slot(k.parse().unwrap()),
+                    },
                 };
                 match key_command(key, &hand, &legal) {
                     KeyCommand::Act(action) => done = Some(action),
@@ -405,9 +419,9 @@ mod tests {
     fn mutation_keys_follow_the_order_of_the_offer() {
         let bonus = |bonus| Action::Mutate { bonus };
         let legal = vec![bonus(Bonus::Claw), bonus(Bonus::Eye), bonus(Bonus::Regrow), Action::EndTurn];
-        for (i, a) in legal[..3].iter().enumerate() {
+        for (i, (a, name)) in legal[..3].iter().zip(["Q", "W", "T"]).enumerate() {
             assert_eq!(key_command(Key::Mutate(i + 1), &[], &legal), KeyCommand::Act(a.clone()));
-            assert_eq!(input_hint(a, &legal, &UNITS, &[]), Some(format!("key F{}", i + 1)));
+            assert_eq!(input_hint(a, &legal, &UNITS, &[]), Some(format!("key {name}")));
         }
         // The number keys stay for the cards.
         assert_eq!(key_command(Key::Slot(1), &[], &legal), KeyCommand::Nothing("No card in hand slot 1.".into()));

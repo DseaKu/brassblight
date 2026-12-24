@@ -1,13 +1,13 @@
 //! The side panel of an expedition as lines of text with a style each. The renderer only picks
 //! colours.
 
-use crate::input::{input_hint, offered};
+use crate::input::{input_hint, mutate_key, offered};
 use crate::rows::{TextArea, cut_rows, wrap_lines};
-use crate::session::Session;
+use crate::session::{Choice, Session};
 use crate::view::{UnitView, View, legal_actions};
 use brassblight_core::apex::APEX_NAME;
 use brassblight_core::game::MUTATION_LIMIT;
-use brassblight_core::{Action, Hex, ShipAction, Upgrade};
+use brassblight_core::{Action, Hex, ShipAction};
 
 /// How many of the last events the panel shows at most. It shows fewer when there is no room.
 pub const EVENTS_SHOWN: usize = 10;
@@ -30,8 +30,10 @@ pub enum Click {
     Act(Action),
     /// Do this ship action.
     Ship(ShipAction),
-    /// Select this upgrade: the next click selects the mech.
-    SelectUpgrade(Upgrade),
+    /// Select this upgrade, mech model or pilot: the next click selects the mech.
+    Select(Choice),
+    /// Open or close the market view.
+    Market,
     /// The action is not legal: show the reason.
     Locked { action: String, why: String },
 }
@@ -138,7 +140,16 @@ fn state_lines(session: &Session) -> Vec<Line> {
 
     if let Some(a) = view.active() {
         let status = if a.statuses.is_empty() { String::new() } else { format!("   {}", a.statuses.join(", ")) };
-        out.push(line(format!("Active: {}   AP {}/{}   HP {}/{}{status}", a.label(), a.ap, a.max_ap, a.hp, a.max_hp), Style::Accent));
+        let text = format!(
+            "Active: {}   AP {}/{}   HP {}/{}   {}{status}",
+            a.label(),
+            a.ap,
+            a.max_ap,
+            a.hp,
+            a.max_hp,
+            a.mech_text()
+        );
+        out.push(line(text, Style::Accent));
         let hand: Vec<String> = a.hand().iter().enumerate().map(|(i, c)| format!("[{}] {}", i + 1, c.key())).collect();
         let piles = a.cards.as_ref().map(|c| format!("   (draw {}, discard {})", c.draw_pile, c.discard_pile));
         let hand = if hand.is_empty() { "empty".to_string() } else { hand.join("  ") };
@@ -151,7 +162,7 @@ fn state_lines(session: &Session) -> Vec<Line> {
         // The offer has the same order in `offered` and in `infos`.
         let texts = infos.iter().filter(|i| i.action.starts_with("mutate "));
         for (i, (action, info)) in offered(&legal).zip(texts).enumerate() {
-            let text = format!("key F{}  {action}: {}", i + 1, info.description);
+            let text = format!("key {}  {action}: {}", mutate_key(i + 1), info.description);
             out.push(Line { click: Some(Click::Act(action.clone())), ..line(text, Style::Good) });
         }
     }
@@ -283,7 +294,7 @@ mod tests {
         let t = texts(&lines);
         assert_eq!(t[0], "BRASSBLIGHT   seed 4   expedition 1   round 1");
         assert!(t.iter().any(|l| l.starts_with("Turn order: ") && l.contains(">Ada [1]<")), "{t:?}");
-        assert!(t.iter().any(|l| l.starts_with("Active: Ada [1]   AP 3/3")), "{t:?}");
+        assert!(t.contains(&"Active: Ada [1]   AP 3/3   HP 10/10   strider"), "{t:?}");
         assert!(t.iter().any(|l| l.starts_with("Hand: [1] ")), "{t:?}");
         assert!(t.contains(&"UNITS") && t.contains(&"LEGAL ACTIONS (click a hex or press a key)"));
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
@@ -313,6 +324,18 @@ mod tests {
         let events = t.iter().position(|l| *l == "LAST 10 EVENTS").unwrap();
         assert!(t.len() - events - 2 <= EVENTS_SHOWN);
         assert!(t.last().unwrap().starts_with("> "));
+    }
+
+    #[test]
+    fn the_active_line_shows_the_mech_and_the_trait_in_one_row() {
+        let mut s = Session::new(1);
+        s.apply_all(&["hire sabeth 1".to_string(), "launch".to_string()]).unwrap();
+        let mut view = View::from_game(s.game());
+        let rows = panel_rows(&s, &TextArea::panel());
+        assert!(rows.iter().any(|r| r.text == "Active: Sabeth [1]   AP 3/3   HP 10/10   strider, mechanic"), "{rows:#?}");
+        // An enemy that was never a squad unit has no mech.
+        (view.units[0].mech, view.units[0].skill) = (None, None);
+        assert_eq!(view.units[0].mech_text(), "");
     }
 
     #[test]

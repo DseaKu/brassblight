@@ -36,6 +36,12 @@ pub struct UnitView {
     /// The bonuses that a squad unit can choose from now. `None` for enemies.
     #[serde(default)]
     pub mutation_offer: Option<Vec<Bonus>>,
+    /// The key of the mech model. `None` for enemies that were never a squad unit and in older JSON states.
+    #[serde(default)]
+    pub mech: Option<String>,
+    /// The key of the trait of the pilot. `None` without one.
+    #[serde(default, rename = "trait")]
+    pub skill: Option<String>,
 }
 
 impl UnitView {
@@ -65,6 +71,11 @@ impl UnitView {
         } else {
             self.name.rsplit(' ').next().unwrap_or(&self.name).to_string()
         }
+    }
+
+    /// `strider`, or `strider, gunner` for a pilot with a trait. Empty for an enemy without a mech.
+    pub fn mech_text(&self) -> String {
+        [&self.mech, &self.skill].into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(", ")
     }
 
     /// `Name [id]`.
@@ -108,6 +119,9 @@ pub struct HitView {
     /// The lens upgrade of the attacker (a turned pilot keeps it). 0 in older JSON states without it.
     #[serde(default)]
     pub lens: i32,
+    /// The trait gunner of the attacker (a turned pilot keeps it). 0 in older JSON states without it.
+    #[serde(default)]
+    pub gunner: i32,
 }
 
 impl HitView {
@@ -116,6 +130,7 @@ impl HitView {
         HitChance::new(self.base, self.cover, self.flank, self.height, self.distance, self.aim, self.brace)
             .with_mutation(self.mutation)
             .with_lens(self.lens)
+            .with_gunner(self.gunner)
             .describe()
     }
 }
@@ -443,11 +458,11 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_text_of_a_turned_pilot_has_the_lens_part() {
-        let hit = HitChance::new(75, 0, 0, 0, -10, 0, 0).with_mutation(10).with_lens(5);
+    fn the_hit_text_of_a_turned_pilot_has_the_lens_and_gunner_parts() {
+        let hit = HitChance::new(75, 0, 0, 0, -30, 0, 0).with_mutation(10).with_lens(5).with_gunner(5);
         let view: HitView = serde_json::from_value(serde_json::to_value(hit).unwrap()).unwrap();
         assert_eq!(view.describe(), hit.describe());
-        assert!(view.describe().contains("lens +5"));
+        assert!(view.describe().contains("lens +5, gunner +5"));
     }
 
     #[test]

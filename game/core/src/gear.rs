@@ -4,6 +4,7 @@
 //! the fitting of upgrades with them. An `Upgrade` belongs to one mech and works in each expedition of
 //! this mech. A `SquadMember` is one place of the squad as `Game::with_squad` takes it.
 
+use crate::market::{Model, Trait};
 use bevy_ecs::prelude::Component;
 use serde::Serialize;
 use std::fmt;
@@ -140,11 +141,14 @@ pub fn upgrade_keys(list: &[Upgrade]) -> String {
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Upgrades(pub Vec<Upgrade>);
 
-/// One pilot with the mech, for one of the three places of the squad. The place sets the id, the
-/// stats and the deck.
+/// One pilot with the mech, for one of the three places of the squad. The model sets the start stats
+/// and the deck. The place sets only the id and the start hex.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SquadMember {
     pub name: String,
+    pub model: Model,
+    /// The trait of a pilot from the market. `None` for the first squad and the recruits.
+    pub skill: Option<Trait>,
     /// At most `SLOTS` different upgrades.
     pub upgrades: Vec<Upgrade>,
 }

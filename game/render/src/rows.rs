@@ -1,6 +1,7 @@
 //! Lines of text on fixed rows. The renderer draws each row at its own position, and a click finds the
 //! row under the mouse with the same numbers, so the drawing and the click areas always agree.
 
+use crate::market::market_rows;
 use crate::panel::{Line, panel_rows};
 use crate::session::{Screen, Session};
 use crate::ship::{result_rows, ship_rows};
@@ -65,6 +66,7 @@ pub fn screen_rows(session: &Session) -> (TextArea, Vec<Line>) {
     let (panel, full) = (TextArea::panel(), TextArea::full());
     match session.screen() {
         Screen::Ship => (full, ship_rows(session, &full)),
+        Screen::Market => (full, market_rows(session, &full)),
         Screen::Result => (full, result_rows(session, &full)),
         Screen::Expedition => (panel, panel_rows(session, &panel)),
     }

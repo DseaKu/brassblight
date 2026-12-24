@@ -75,6 +75,18 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "rampart"
+description = "Rampart: a mech model from the black market, a very heavy and slow steam-powered mech with thick brass plates (15 max HP, speed 2, adjacent attacks). It must read as heavier than the mech of Brask at a glance. Until it has a sprite, the renderer uses the sprite of the place in the squad (ada, brask or cog)."
+size = "16x16"
+status = "needs-sprite"
+
+[[asset]]
+id = "ripper"
+description = "Ripper: a mech model from the black market, a lean steam-powered mech with large brass claws (4 damage, adjacent attacks). It must read as the most dangerous squad mech at a glance. Until it has a sprite, the renderer uses the sprite of the place in the squad (ada, brask or cog)."
+size = "16x16"
+status = "needs-sprite"
+
+[[asset]]
 id = "cursor"
 description = "Cursor: a thin ring marker around the hex under the mouse pointer. Drawn over terrain and units, mostly transparent so the hex stays visible."
 size = "16x16"

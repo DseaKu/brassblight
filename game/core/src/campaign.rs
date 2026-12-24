@@ -1,12 +1,14 @@
 //! The campaign: the ship between the expeditions (design 3.1). It has two phases. On the ship the
-//! player pays analysis, research and mech upgrades with materials (`gear`). `launch` starts an
-//! expedition (`Game`). The end of the expedition brings the campaign back to the ship.
+//! player pays analysis, research, mech upgrades (`gear`) and the mechs and pilots of the black market
+//! (`market`) with materials. `launch` starts an expedition (`Game`). The end of the expedition brings
+//! the campaign back to the ship.
 //!
 //! Expedition 1 uses the campaign seed. Each later seed comes from the campaign seed and the expedition
 //! number, so the same seed and the same actions give the same campaign.
 
 use crate::game::{Action, BatchWatch, Event, Game, Outcome};
-use crate::gear::{Materials, SLOTS, SquadMember, Upgrade, upgrade_keys};
+use crate::gear::{self, Materials, SLOTS, SquadMember, Upgrade, upgrade_keys};
+use crate::market::{Model, Pilot, deck_text, trait_key};
 use crate::rng::Rng;
 use serde::Serialize;
 use serde_json::json;
@@ -97,25 +99,34 @@ pub enum ShipAction {
     Research(Upgrade),
     /// Fit an upgrade on the mech of this unit (id 1 to 3).
     Fit(Upgrade, u32),
+    /// Change the mech of this place (id 1 to 3) to a new one of this model.
+    Buy(Model, u32),
+    /// Put this pilot in this place (id 1 to 3).
+    Hire(Pilot, u32),
     Launch,
 }
 
 impl ShipAction {
     const HELP: &'static str = "Ship actions: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer>', \
-                                'fit <plating|lens|piston|piercer> <unit id>', 'launch'";
+                                'fit <plating|lens|piston|piercer> <unit id>', \
+                                'buy <strider|bulwark|tinker|rampart|ripper> <unit id>', \
+                                'hire <agna|corvin|sabeth> <unit id>', 'launch'";
 
     /// True when the first word of `s` is the verb of a ship action.
     pub fn is_ship_verb(s: &str) -> bool {
-        matches!(s.split_whitespace().next(), Some("analyse" | "analyze" | "research" | "fit" | "launch"))
+        matches!(s.split_whitespace().next(), Some("analyse" | "analyze" | "research" | "fit" | "buy" | "hire" | "launch"))
     }
 
-    /// Text form: `analyse <key>`, `research <key>`, `fit <key> <unit id>` or `launch`.
+    /// Text form: `analyse <key>`, `research <key>`, `fit <key> <unit id>`, `buy <model key> <unit id>`,
+    /// `hire <pilot key> <unit id>` or `launch`.
     pub fn parse(s: &str) -> Result<ShipAction, String> {
         let help = Self::HELP;
         let upgrade = |key: &str| {
             Upgrade::from_key(key)
                 .ok_or_else(|| format!("unknown upgrade '{key}'. Valid keys: {}. {help}.", upgrade_keys(&Upgrade::ALL)))
         };
+        let unit_id =
+            |id: &str| id.trim_matches(['[', ']']).parse::<u32>().map_err(|_| format!("bad unit id: {id}. {help}."));
         match s.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["launch"] => Ok(ShipAction::Launch),
             ["analyse" | "analyze", key] => Analysis::from_key(key)
@@ -123,8 +134,18 @@ impl ShipAction {
                 .ok_or_else(|| format!("unknown material '{key}'. Valid keys: minerals, bio, apex. {help}.")),
             ["research", key] => Ok(ShipAction::Research(upgrade(key)?)),
             ["fit", key, id] => {
-                let id = id.trim_matches(['[', ']']).parse().map_err(|_| format!("bad unit id: {id}. {help}."))?;
+                let id = unit_id(id)?;
                 Ok(ShipAction::Fit(upgrade(key)?, id))
+            }
+            ["buy", key, id] => {
+                let model = Model::from_key(key)
+                    .ok_or_else(|| format!("unknown mech '{key}'. Valid keys: {}. {help}.", Model::all_keys()))?;
+                Ok(ShipAction::Buy(model, unit_id(id)?))
+            }
+            ["hire", key, id] => {
+                let pilot = Pilot::from_key(key)
+                    .ok_or_else(|| format!("unknown pilot '{key}'. Valid keys: {}. {help}.", Pilot::all_keys()))?;
+                Ok(ShipAction::Hire(pilot, unit_id(id)?))
             }
             _ if Self::is_ship_verb(s) => Err(format!("'{s}' has missing or extra words. {help}.")),
             _ if Action::parse(s).is_ok() => Err(format!(
@@ -139,6 +160,8 @@ impl ShipAction {
             ShipAction::Analyse(a) => a.cost(),
             ShipAction::Research(u) => research_cost(u),
             ShipAction::Fit(..) => FIT_COST,
+            ShipAction::Buy(m, _) => m.cost(),
+            ShipAction::Hire(p, _) => p.cost(),
             ShipAction::Launch => Materials::default(),
         }
     }
@@ -150,6 +173,8 @@ impl fmt::Display for ShipAction {
             ShipAction::Analyse(a) => write!(f, "analyse {a}"),
             ShipAction::Research(u) => write!(f, "research {u}"),
             ShipAction::Fit(u, id) => write!(f, "fit {u} {id}"),
+            ShipAction::Buy(m, id) => write!(f, "buy {m} {id}"),
+            ShipAction::Hire(p, id) => write!(f, "hire {p} {id}"),
             ShipAction::Launch => write!(f, "launch"),
         }
     }
@@ -207,6 +232,8 @@ pub struct Campaign {
     researched: Vec<Upgrade>,
     /// The three places of the squad: unit i + 1 is at index i.
     roster: [SquadMember; 3],
+    /// The market pilots that the player hired in this campaign, also the dead ones.
+    hired: Vec<Pilot>,
     /// The running expedition. `None` on the ship. It is never a finished game.
     expedition: Option<Game>,
     /// Expeditions started so far.
@@ -229,6 +256,7 @@ impl Campaign {
             analysed: Vec::new(),
             researched: Vec::new(),
             roster: Game::basic_squad(),
+            hired: Vec::new(),
             expedition: None,
             launched: 0,
             reports: Vec::new(),
@@ -255,6 +283,11 @@ impl Campaign {
 
     pub fn roster(&self) -> &[SquadMember; 3] {
         &self.roster
+    }
+
+    /// True when the player hired this pilot in this campaign.
+    pub fn is_hired(&self, pilot: Pilot) -> bool {
+        self.hired.contains(&pilot)
     }
 
     /// The results of the finished expeditions, in order.
@@ -285,7 +318,7 @@ impl Campaign {
     }
 
     fn log(&mut self, text: String) {
-        self.events.push(Event { round: 0, text });
+        self.events.push(Event { round: 0, text, ship: true });
     }
 
     /// Copies the new events of the expedition into the events of the campaign.
@@ -332,11 +365,11 @@ impl Campaign {
 
     /// Does one ship action. Returns the result, or every reason why it is not legal.
     pub fn ship_act(&mut self, action: ShipAction) -> Result<String, String> {
-        if let Some(why) = self.problems(action) {
+        if let Some(why) = self.ship_action_problem(action) {
             return Err(format!("'{action}' is not a legal action now: {why}. Call the actions tool for the list."));
         }
         let paid = self.stock.pay(action.cost());
-        debug_assert!(paid, "`problems` checks the cost");
+        debug_assert!(paid, "`ship_action_problem` checks the cost");
         let msg = match action {
             ShipAction::Analyse(a) => {
                 self.analysed.push(a);
@@ -354,6 +387,29 @@ impl Campaign {
                     member.name,
                     u.effect(),
                     member.upgrades.len()
+                )
+            }
+            ShipAction::Buy(model, id) => {
+                let member = &mut self.roster[id as usize - 1];
+                let old = std::mem::replace(&mut member.model, model);
+                format!(
+                    "{} [{id}] gets the mech {model} ({}). Upgrades that move to it: {}. The old mech {old} is gone.",
+                    member.name,
+                    model.describe(),
+                    upgrade_keys(&member.upgrades)
+                )
+            }
+            ShipAction::Hire(pilot, id) => {
+                self.hired.push(pilot);
+                let member = &mut self.roster[id as usize - 1];
+                let old = std::mem::replace(&mut member.name, pilot.name().to_string());
+                member.skill = Some(pilot.skill());
+                format!(
+                    "{} [{id}] joins the squad with the trait {} ({}) and takes the mech {}. {old} leaves the crew.",
+                    member.name,
+                    pilot.skill(),
+                    pilot.skill().effect(),
+                    member.model
                 )
             }
             ShipAction::Launch => return Ok(self.launch()),
@@ -399,8 +455,12 @@ impl Campaign {
                 continue;
             }
             let recruit = self.next_recruit();
-            self.log(format!("{old} is lost with the mech and its upgrades. The recruit {recruit} [{id}] gets a basic mech."));
-            self.roster[seat] = SquadMember { name: recruit.clone(), upgrades: Vec::new() };
+            self.roster[seat] = Game::basic_member(seat, &recruit);
+            self.log(format!(
+                "{old} is lost with the mech and its upgrades. The recruit {recruit} [{id}] gets the start mech {} without \
+                 upgrades.",
+                self.roster[seat].model
+            ));
             lost.push(old);
             recruits.push(recruit);
         }
@@ -422,22 +482,48 @@ impl Campaign {
         if cycle == 0 { RECRUIT_NAMES[i].to_string() } else { format!("{}-{}", RECRUIT_NAMES[i], cycle + 1) }
     }
 
-    /// Why the ship action is not legal now: all missing requirements and a missing cost, joined with
-    /// `; `. A repeat and an unknown unit return alone. `None` for a legal action.
-    fn problems(&self, action: ShipAction) -> Option<String> {
+    /// The place of this unit id, or the reason why it does not exist.
+    fn place(&self, id: u32) -> Result<&SquadMember, String> {
+        (id as usize)
+            .checked_sub(1)
+            .and_then(|i| self.roster.get(i))
+            .ok_or_else(|| format!("no unit on the ship has id {id} (the ids are 1, 2 and 3)"))
+    }
+
+    /// The legality of one ship action: `None` for a legal action, else all reasons why it is not legal now,
+    /// joined with `; `.
+    pub fn ship_action_problem(&self, action: ShipAction) -> Option<String> {
+        let why = self.problems(action);
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+
+    /// Why the ship action is not legal now: all missing requirements and a missing cost. For analysis,
+    /// research and `fit`, a repeat and an unknown unit return alone. Empty for a legal action.
+    fn problems(&self, action: ShipAction) -> Vec<String> {
         if self.expedition.is_some() {
-            return Some("the squad is on an expedition".to_string());
+            return vec!["the squad is on an expedition".to_string()];
         }
         let mut why: Vec<String> = Vec::new();
         match action {
+            ShipAction::Buy(model, id) => match self.place(id) {
+                Err(unknown) => why.push(unknown),
+                Ok(m) if m.model == model => why.push(format!("the mech of {} [{id}] is a {model} already", m.name)),
+                Ok(_) => {}
+            },
+            ShipAction::Hire(pilot, id) => {
+                if self.is_hired(pilot) {
+                    why.push(format!("{} is hired already (one time in a campaign)", pilot.name()));
+                }
+                why.extend(self.place(id).err());
+            }
             ShipAction::Analyse(a) => {
                 if self.analysed.contains(&a) {
-                    return Some(format!("the analysis of {} is done", analysis_name(a)));
+                    return vec![format!("the analysis of {} is done", analysis_name(a))];
                 }
             }
             ShipAction::Research(u) => {
                 if self.researched.contains(&u) {
-                    return Some(format!("the research {u} is done"));
+                    return vec![format!("the research {u} is done")];
                 }
                 let needs = analysis_for(u);
                 if !self.analysed.contains(&needs) {
@@ -445,12 +531,13 @@ impl Campaign {
                 }
             }
             ShipAction::Fit(u, id) => {
-                let Some(member) = (id as usize).checked_sub(1).and_then(|i| self.roster.get(i)) else {
-                    return Some(format!("no unit on the ship has id {id} (the ids are 1, 2 and 3)"));
+                let member = match self.place(id) {
+                    Ok(member) => member,
+                    Err(unknown) => return vec![unknown],
                 };
                 let who = format!("the mech of {} [{id}]", member.name);
                 if member.upgrades.contains(&u) {
-                    return Some(format!("{who} has {u} already"));
+                    return vec![format!("{who} has {u} already")];
                 }
                 if !self.researched.contains(&u) {
                     why.push(format!("it needs 'research {u}' first"));
@@ -465,11 +552,39 @@ impl Campaign {
         if !left.pay(action.cost()) {
             why.push(format!("it costs {}, and the stock is {}", action.cost().cost_text(), self.stock));
         }
-        (!why.is_empty()).then(|| why.join("; "))
+        why
+    }
+
+    /// One entry of the action list for a market action, with `<unit id>` for the id. It is legal when one
+    /// unit or more can take it, and the description then names these ids. Else it has the reasons of all
+    /// units.
+    fn market_action(&self, action: impl Fn(u32) -> ShipAction, name: &str, description: &str) -> ShipActionInfo {
+        let (mut ids, mut why) = (Vec::new(), Vec::new());
+        for id in 1..=self.roster.len() as u32 {
+            let problems = self.problems(action(id));
+            if problems.is_empty() {
+                ids.push(id.to_string());
+            }
+            // The same reason shows once.
+            for reason in problems {
+                if !why.contains(&reason) {
+                    why.push(reason);
+                }
+            }
+        }
+        let locked = ids.is_empty().then(|| why.join("; "));
+        let takers = if ids.is_empty() { String::new() } else { format!(" Legal unit ids: {}.", ids.join(", ")) };
+        ShipActionInfo {
+            action: format!("{name} <unit id>"),
+            cost: action(1).cost().cost_text(),
+            description: format!("{description}{takers}"),
+            locked,
+        }
     }
 
     /// All ship actions, legal and locked, in a fixed order with `launch` last. A `fit` of an upgrade
-    /// without research is one entry for all units. Empty during an expedition.
+    /// without research is one entry for all units, and so is each `buy` and each `hire`
+    /// (`market_action`). Empty during an expedition.
     pub fn ship_actions(&self) -> Vec<ShipActionInfo> {
         if self.expedition.is_some() {
             return Vec::new();
@@ -478,7 +593,7 @@ impl Campaign {
             action: action.to_string(),
             cost: action.cost().cost_text(),
             description,
-            locked: self.problems(action),
+            locked: self.ship_action_problem(action),
         };
         let mut out: Vec<ShipActionInfo> = Vec::new();
         for a in Analysis::ALL {
@@ -509,6 +624,15 @@ impl Campaign {
                 out.push(info(ShipAction::Fit(u, id), text));
             }
         }
+        for m in Model::ALL {
+            let text = format!("Changes the mech of one unit: {}. The upgrades stay.", m.describe());
+            out.push(self.market_action(|id| ShipAction::Buy(m, id), &format!("buy {m}"), &text));
+        }
+        for p in Pilot::ALL {
+            let (name, skill) = (p.name(), p.skill());
+            let text = format!("{name} ({skill}: {}) replaces the pilot of one unit. The mech stays.", skill.effect());
+            out.push(self.market_action(|id| ShipAction::Hire(p, id), &format!("hire {p}"), &text));
+        }
         let text = format!("Start expedition {} with the squad in the roster.", self.launched + 1);
         out.push(info(ShipAction::Launch, text));
         out
@@ -529,8 +653,27 @@ impl Campaign {
         text
     }
 
-    /// The ship as text: phase, last expedition, stock, analysis, research and roster. With `rules`, also
-    /// the rules of the ship.
+    /// `MARKET ...`: the mech models and the pilots with their values and costs.
+    fn market_text(&self) -> String {
+        let mut out = "MARKET ('buy <key> <unit id>' changes a mech, 'hire <key> <unit id>' changes a pilot)\n".to_string();
+        for m in Model::ALL {
+            out += &format!("  mech {:<8} cost: {:<28} {}\n", m.key(), m.cost().cost_text(), m.describe());
+        }
+        for p in Pilot::ALL {
+            let hired = if self.is_hired(p) { "hired already" } else { "not hired" };
+            out += &format!(
+                "  pilot {:<7} cost: {:<28} trait {}: {} | {hired}\n",
+                p.key(),
+                p.cost().cost_text(),
+                p.skill(),
+                p.skill().effect()
+            );
+        }
+        out
+    }
+
+    /// The ship as text: phase, last expedition, stock, analysis, research, roster and market. With
+    /// `rules`, also the rules of the ship.
     pub fn ship_text(&self, rules: bool) -> String {
         let next = self.launched + 1;
         let mut out = format!(
@@ -563,9 +706,10 @@ impl Campaign {
         out += &format!("RESEARCH: {}\n", research.join(" | "));
         out += "ROSTER (the values at the start of the next expedition)\n";
         for (i, m) in self.roster.iter().enumerate() {
-            let s = Game::squad_stats(i, &m.upgrades);
+            let s = Game::squad_stats(m);
             out += &format!(
-                "  [{}] {:<12} max HP {}  damage {}  range {}  speed {}  slots {}/{SLOTS}  upgrades: {}\n",
+                "  [{}] {:<12} max HP {}  damage {}  range {}  speed {}  slots {}/{SLOTS}  upgrades: {}\n      \
+                 mech: {} | trait: {} | deck: {}\n",
                 i + 1,
                 m.name,
                 s.max_hp,
@@ -573,9 +717,13 @@ impl Campaign {
                 s.range,
                 s.speed,
                 m.upgrades.len(),
-                upgrade_keys(&m.upgrades)
+                upgrade_keys(&m.upgrades),
+                m.model,
+                trait_key(m.skill),
+                deck_text(&Game::squad_deck(m))
             );
         }
+        out += &self.market_text();
         if rules {
             let effects: Vec<String> = Upgrade::ALL.iter().map(|u| format!("{u} = {}", u.effect())).collect();
             out += &format!(
@@ -583,12 +731,23 @@ impl Campaign {
                  brings the campaign back to the ship. VICTORY and RETREAT add the materials of the expedition to the stock; \
                  DEFEAT loses them, but the stock stays. Each analysis and each research works once per campaign. An \
                  analysis unlocks research, and a research unlocks 'fit' of its upgrade. 'fit <key> <unit id>' costs {} and \
-                 puts the upgrade on one mech. Each mech has {SLOTS} slots, and each upgrade fits one time on a mech. An \
-                 extracted pilot keeps the mech and its upgrades. A dead or turned pilot is lost with the mech and its \
-                 upgrades, and a free recruit with a basic mech gets the place, with the same stats and deck. Mutation, \
-                 bonuses, new cards and HP loss do not go to the next expedition.\n\
+                 puts the upgrade on one mech. Each mech has {SLOTS} slots, and each upgrade fits one time on a mech. \
+                 'buy <key> <unit id>' changes the mech of one unit: the mech model sets max HP, damage, range, speed and \
+                 deck, the upgrades move to the new mech, and the old mech is gone. 'hire <key> <unit id>' puts a pilot \
+                 with a trait in the place of one unit: the old pilot leaves the crew, and the mech and its upgrades stay. \
+                 You can hire each pilot one time in a campaign. A trait adds to upgrades and mutation bonuses. An \
+                 extracted pilot keeps the trait, the mech and its upgrades. A dead or turned pilot is lost with the mech \
+                 and its upgrades, and a free recruit gets the place, with the start mech of the place (1 strider, 2 \
+                 bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards and HP loss do not go to the \
+                 next expedition.\n\
+                 MATERIAL SOURCES: minerals = mine a rock ({:+}) or salvage a wreck ({:+}); bio material = destroy a \
+                 Blightling ({:+}); apex parts = only from the destroyed Brassback ({:+}).\n\
                  UPGRADES: {}.\n",
                 FIT_COST.cost_text(),
+                gear::MINE_MINERALS,
+                gear::SALVAGE_MINERALS,
+                gear::BLIGHTLING_BIO,
+                gear::APEX_PARTS,
                 effects.join("; ")
             );
         }
@@ -623,14 +782,27 @@ impl Campaign {
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let s = Game::squad_stats(i, &m.upgrades);
+                let s = Game::squad_stats(m);
                 json!({
-                    "id": i + 1, "name": m.name, "max_hp": s.max_hp, "damage": s.damage, "range": s.range,
-                    "speed": s.speed, "max_ap": s.max_ap, "deck": Game::squad_deck(i), "slots": SLOTS,
+                    "id": i + 1, "name": m.name, "mech": m.model, "trait": m.skill, "max_hp": s.max_hp, "damage": s.damage,
+                    "range": s.range, "speed": s.speed, "max_ap": s.max_ap, "deck": Game::squad_deck(m), "slots": SLOTS,
                     "upgrades": m.upgrades
                 })
             })
             .collect();
+        let mechs = Model::ALL.map(|m| {
+            let s = m.stats();
+            json!({
+                "key": m, "max_hp": s.max_hp, "damage": s.damage, "range": s.range, "speed": s.speed, "max_ap": s.max_ap,
+                "deck": m.deck(), "cost": m.cost()
+            })
+        });
+        let pilots = Pilot::ALL.map(|p| {
+            json!({
+                "key": p, "name": p.name(), "trait": p.skill(), "effect": p.skill().effect(), "cost": p.cost(),
+                "hired": self.is_hired(p)
+            })
+        });
         json!({
             "phase": "ship",
             "seed": self.seed,
@@ -640,6 +812,7 @@ impl Campaign {
             "analysis": analysis,
             "research": research,
             "roster": roster,
+            "market": { "mechs": mechs, "pilots": pilots },
             "actions": self.ship_actions(),
             "last_expedition": self.reports.last(),
         })

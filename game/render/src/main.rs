@@ -98,6 +98,11 @@ fn main() -> AppExit {
             return fail(&format!("{}: {e}", path.display()));
         }
     }
+    if opts.market
+        && let Err(e) = session.open_market()
+    {
+        return fail(&format!("--market: {e}"));
+    }
     let layout = map_layout(Game::MAP_RADIUS);
 
     let mut app = App::new();
@@ -220,9 +225,11 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::Digit7 => Key::Slot(7),
         KeyCode::Digit8 => Key::Slot(8),
         KeyCode::Digit9 => Key::Slot(9),
-        KeyCode::F1 => Key::Mutate(1),
-        KeyCode::F2 => Key::Mutate(2),
-        KeyCode::F3 => Key::Mutate(3),
+        // The names in `MUTATE_KEYS`.
+        KeyCode::KeyQ => Key::Mutate(1),
+        KeyCode::KeyW => Key::Mutate(2),
+        KeyCode::KeyT => Key::Mutate(3),
+        KeyCode::KeyM => Key::Market,
         KeyCode::KeyE => Key::EndTurn,
         KeyCode::KeyX => Key::Extract,
         KeyCode::KeyS => Key::Salvage,
@@ -489,5 +496,64 @@ fn move_cursor(
             **visibility = Visibility::Visible;
         }
         None => **visibility = Visibility::Hidden,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brassblight_core::Action;
+    use brassblight_render::input::{MUTATE_KEYS, offered};
+    use brassblight_render::view::legal_actions;
+
+    /// The first game (from seed 1 on) in which the active unit has a mutation offer. The squad only
+    /// attacks, moves away from the start and ends its turns.
+    fn with_offer() -> Session {
+        for seed in 1..=40 {
+            let mut s = Session::new(seed);
+            s.key(Key::Launch);
+            for _ in 0..300 {
+                let Some(game) = s.campaign.expedition() else { break };
+                let legal = legal_actions(game);
+                if offered(&legal).count() == 3 {
+                    return s;
+                }
+                let start = brassblight_core::Hex::new(0, 0);
+                let here = brassblight_render::view::View::from_game(game).active().unwrap().pos;
+                let action = legal
+                    .iter()
+                    .find(|a| matches!(a, Action::Attack { .. }))
+                    .or_else(|| legal.iter().find(|a| matches!(a, Action::Move { to } if to.distance(start) > here.distance(start))))
+                    .unwrap_or(&Action::EndTurn)
+                    .to_string();
+                s.apply_all(&[action]).unwrap();
+            }
+        }
+        panic!("no game with an offer");
+    }
+
+    #[test]
+    fn q_w_and_t_take_the_bonus_and_f1_to_f3_do_nothing() {
+        let codes = [KeyCode::KeyQ, KeyCode::KeyW, KeyCode::KeyT];
+        for (i, code) in codes.into_iter().enumerate() {
+            assert_eq!(format!("Key{}", MUTATE_KEYS[i]), format!("{code:?}"));
+            let (mut by_key, mut by_text) = (with_offer(), with_offer());
+            let bonus = offered(&legal_actions(by_text.campaign.expedition().unwrap())).nth(i).unwrap().to_string();
+            by_key.key(key_of(code).unwrap());
+            by_text.apply_all(&[bonus]).unwrap();
+            assert_eq!(by_key.campaign.snapshot(), by_text.campaign.snapshot(), "{code:?}");
+        }
+        let mut s = with_offer();
+        let before = s.campaign.snapshot();
+        for code in [KeyCode::F1, KeyCode::F2, KeyCode::F3] {
+            assert_eq!(key_of(code), Some(Key::Other), "{code:?}");
+            s.key(key_of(code).unwrap());
+            assert_eq!(s.campaign.snapshot(), before);
+        }
+    }
+
+    #[test]
+    fn m_is_the_market_key() {
+        assert_eq!(key_of(KeyCode::KeyM), Some(Key::Market));
     }
 }

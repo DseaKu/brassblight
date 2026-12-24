@@ -18,6 +18,7 @@ use crate::cards::{
 use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
+use crate::market::{GUNNER_HIT, MECHANIC_REPAIR_HP, Model, Trait, VETERAN_HP, trait_key};
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
 use crate::rng::Rng;
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
@@ -91,11 +92,13 @@ pub struct HitChance {
     pub mutation: i32,
     /// `gear::LENS_HIT` when the mech of the attacker has the lens upgrade, else 0.
     pub lens: i32,
+    /// `market::GUNNER_HIT` when the pilot of the attacker has the trait gunner, else 0.
+    pub gunner: i32,
 }
 
 impl HitChance {
-    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`. The mutation part and the lens
-    /// part are 0 (see `with_mutation` and `with_lens`).
+    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`. The mutation, lens and gunner parts
+    /// are 0 (see `with_mutation`, `with_lens` and `with_gunner`).
     pub fn new(base: i32, cover: i32, flank: i32, height: i32, distance: i32, aim: i32, brace: i32) -> Self {
         Self {
             chance: clamp_hit(base + cover + flank + height + distance + aim + brace),
@@ -108,6 +111,7 @@ impl HitChance {
             brace,
             mutation: 0,
             lens: 0,
+            gunner: 0,
         }
     }
 
@@ -121,6 +125,11 @@ impl HitChance {
         Self { lens, ..self }.summed()
     }
 
+    /// The same hit chance with the gunner part set to `gunner`, summed and clamped again.
+    pub fn with_gunner(self, gunner: i32) -> Self {
+        Self { gunner, ..self }.summed()
+    }
+
     fn summed(self) -> Self {
         let raw = self.base
             + self.cover
@@ -130,12 +139,13 @@ impl HitChance {
             + self.aim
             + self.brace
             + self.mutation
-            + self.lens;
+            + self.lens
+            + self.gunner;
         Self { chance: clamp_hit(raw), ..self }
     }
 
     /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero, in
-    /// the order base, cover, flank, height, distance, aim, brace, mutation, lens.
+    /// the order base, cover, flank, height, distance, aim, brace, mutation, lens, gunner.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("base {}", self.base)];
         let modifiers = [
@@ -147,6 +157,7 @@ impl HitChance {
             ("brace", self.brace),
             ("mutation", self.mutation),
             ("lens", self.lens),
+            ("gunner", self.gunner),
         ];
         for (name, value) in modifiers {
             if value != 0 {
@@ -210,7 +221,7 @@ pub struct Unit {
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Pos(pub Hex);
 
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub speed: u32,
     pub max_ap: u32,
@@ -503,7 +514,8 @@ impl HandFate {
 
 /// AP cost of the basic action `repair`.
 pub const REPAIR_AP: u32 = 2;
-/// HP that a `repair` gives to the unit itself, up to its max HP.
+/// HP that a `repair` gives to the unit itself, up to its max HP. A mechanic restores
+/// `MECHANIC_REPAIR_HP`.
 pub const REPAIR_HP: u32 = 4;
 
 /// Squad-wide blight (the mutation clock): it rises by 1 at the start of each round after this one.
@@ -525,6 +537,16 @@ pub fn blight_for_round(round: u32) -> u32 {
 pub struct Event {
     pub round: u32,
     pub text: String,
+    /// True for an event on the ship. Its round is 0, as for the landing of an expedition.
+    #[serde(skip)]
+    pub ship: bool,
+}
+
+impl Event {
+    /// `[ship]` or `[round 3]`, for the text outputs.
+    pub fn tag(&self) -> String {
+        if self.ship { "[ship]".to_string() } else { format!("[round {}]", self.round) }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -575,6 +597,11 @@ struct UnitView {
     mutations: Option<Vec<Bonus>>,
     /// The bonuses the unit can choose from now, by key. Empty when no choice is open.
     mutation_offer: Option<Vec<Bonus>>,
+    /// The mech model, by key. `null` for enemies that were never a squad unit, like `upgrades`.
+    mech: Option<Model>,
+    /// The trait of the pilot, by key. `null` without one.
+    #[serde(rename = "trait")]
+    skill: Option<Trait>,
     /// The upgrades of the mech, by key. `null` for enemies that were never a squad unit.
     upgrades: Option<Vec<Upgrade>>,
 }
@@ -657,7 +684,7 @@ struct BlightView {
 #[derive(Serialize)]
 struct RepairView {
     ap_cost: u32,
-    /// The most HP that one repair gives.
+    /// The most HP that one repair of the active unit gives.
     hp: u32,
     /// An awake enemy in sight at this distance or less stops a repair.
     enemy_range: i32,
@@ -784,20 +811,14 @@ impl Game {
     pub const ENEMY_DAMAGE: u32 = 4;
     /// Max HP of every Blightling: four squad attacks (3 damage each) to destroy one.
     pub const ENEMY_MAX_HP: u32 = 12;
-    /// Range of Ada's basic attack, in hexes.
-    pub const ADA_RANGE: u32 = 4;
-    /// Range of every other basic attack (Brask, Cog, Blightlings): adjacent only.
+    /// Range of the basic attack of a Blightling: adjacent only.
     pub const MELEE_RANGE: u32 = 1;
     /// Jab (a card) reaches adjacent enemies only, whatever the range of the unit.
     pub const JAB_RANGE: u32 = 1;
     /// Squad minerals gained by mining one rock.
     pub const MINERALS_PER_ROCK: u32 = gear::MINE_MINERALS;
-    /// The three places of the squad, ids 1-3 in this order: (name of the first pilot, speed, range, deck).
-    const SQUAD: [(&'static str, u32, u32, [Card; 6]); 3] = [
-        ("Ada", 5, Self::ADA_RANGE, cards::ADA_DECK),
-        ("Brask", 3, Self::MELEE_RANGE, cards::BRASK_DECK),
-        ("Cog", 4, Self::MELEE_RANGE, cards::COG_DECK),
-    ];
+    /// The names of the first pilots, for the places 1-3 (`Model::START` has their mechs).
+    const FIRST_PILOTS: [&'static str; 3] = ["Ada", "Brask", "Cog"];
     /// Mixed into the seed of `offer_rng` (the text "mutation" in ASCII), so that it does not
     /// repeat the values of `rng`.
     const OFFER_SEED: u64 = 0x6d75_7461_7469_6f6e;
@@ -831,17 +852,26 @@ impl Game {
         map
     }
 
-    /// The first squad: Ada, Brask and Cog with basic mechs.
+    /// The first squad: Ada, Brask and Cog with the start models.
     pub fn basic_squad() -> [SquadMember; 3] {
-        Self::SQUAD.map(|(name, ..)| SquadMember { name: name.to_string(), upgrades: Vec::new() })
+        [0, 1, 2].map(|seat| Self::basic_member(seat, Self::FIRST_PILOTS[seat]))
     }
 
-    /// The start stats of the squad unit in place `seat` (0 to 2, the id is `seat + 1`) with these
+    /// A pilot without a trait in the start model of place `seat` (0 to 2, the id is `seat + 1`), without
     /// upgrades.
-    pub fn squad_stats(seat: usize, upgrades: &[Upgrade]) -> Stats {
-        let (_, speed, range, _) = Self::SQUAD[seat];
-        let mut stats = Stats { speed, max_ap: 3, max_hp: 10, damage: Self::SQUAD_DAMAGE, range };
-        for upgrade in upgrades {
+    pub fn basic_member(seat: usize, name: &str) -> SquadMember {
+        SquadMember { name: name.to_string(), model: Model::START[seat], skill: None, upgrades: Vec::new() }
+    }
+
+    /// The start stats of this member: the model, the trait and the upgrades.
+    pub fn squad_stats(member: &SquadMember) -> Stats {
+        let mut stats = member.model.stats();
+        match member.skill {
+            Some(Trait::Veteran) => stats.max_hp += VETERAN_HP,
+            // Checked where they apply: `hit_chance_from`, `repair_max`.
+            Some(Trait::Gunner | Trait::Mechanic) | None => {}
+        }
+        for upgrade in &member.upgrades {
             match upgrade {
                 Upgrade::Plating => stats.max_hp += gear::PLATING_HP,
                 Upgrade::Piston => stats.damage += gear::PISTON_DAMAGE,
@@ -852,9 +882,9 @@ impl Game {
         stats
     }
 
-    /// The starting deck of the squad unit in place `seat` (0 to 2).
-    pub fn squad_deck(seat: usize) -> [Card; 6] {
-        Self::SQUAD[seat].3
+    /// The starting deck of this member. The model sets it.
+    pub fn squad_deck(member: &SquadMember) -> [Card; 6] {
+        member.model.deck()
     }
 
     /// An expedition of the first squad without upgrades.
@@ -863,7 +893,7 @@ impl Game {
     }
 
     /// An expedition of this squad: the member at index i is unit i + 1, with the stats and the deck of
-    /// this place, and with its upgrades. The squad changes nothing on the map of the seed.
+    /// its mech model, and with its trait and upgrades. The squad changes nothing on the map of the seed.
     pub fn with_squad(seed: u64, squad: &[SquadMember; 3]) -> Self {
         let mut rng = Rng::new(seed);
         let map = Self::generate_map(&mut rng);
@@ -871,9 +901,12 @@ impl Game {
         let mut units = Vec::new();
 
         for (i, (member, pos)) in squad.iter().zip(Self::SQUAD_START).enumerate() {
-            let stats = Self::squad_stats(i, &member.upgrades);
+            let stats = Self::squad_stats(member);
             let e = spawn(&mut world, i as u32 + 1, &member.name, Faction::Squad, pos, stats);
-            world.entity_mut(e).insert(Upgrades(member.upgrades.clone()));
+            world.entity_mut(e).insert((member.model, Upgrades(member.upgrades.clone())));
+            if let Some(skill) = member.skill {
+                world.entity_mut(e).insert(skill);
+            }
             units.push(e);
         }
 
@@ -910,8 +943,8 @@ impl Game {
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
-        for (i, e) in units.iter().take(squad.len()).enumerate() {
-            let mut deck = Deck::new(&Self::squad_deck(i));
+        for (member, e) in squad.iter().zip(&units) {
+            let mut deck = Deck::new(&Self::squad_deck(member));
             rng.shuffle(&mut deck.draw);
             world.entity_mut(*e).insert((deck, Mutation::default()));
         }
@@ -1240,6 +1273,11 @@ impl Game {
         self.world.get::<Upgrades>(e).is_some_and(|u| u.0.contains(&upgrade))
     }
 
+    /// True when the pilot of `e` (a squad unit or a turned pilot) has this trait.
+    fn has_trait(&self, e: Entity, skill: Trait) -> bool {
+        self.world.get::<Trait>(e) == Some(&skill)
+    }
+
     /// The open mutation offer of `e`. Empty for enemies and when no choice is open.
     fn offer(&self, e: Entity) -> &[Bonus] {
         self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
@@ -1248,22 +1286,31 @@ impl Game {
     /// `mutation 5/15 (level 1, next at 6)`, for the UNITS line of a squad unit. From `MUTATION_LIMIT`
     /// on: `mutation 13 (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16 (unstable,
     /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
-    /// `; Regrowth is off`. Empty for enemies.
+    /// `; Regrowth is off`. An open offer adds the number of bonuses that the unit can choose now, one
+    /// after the other: `, 2 bonuses to choose`. Empty for enemies.
     fn mutation_text(&self, e: Entity) -> String {
         let Some(value) = self.mutation(e) else {
             return String::new();
         };
         let level = mutation::level_for(value);
+        let choose = match self.world.get::<Mutation>(e).filter(|m| !m.offer.is_empty()) {
+            // Each reached level without a bonus is one choice.
+            Some(m) => match (m.level as usize).saturating_sub(m.bonuses.len()) {
+                0 | 1 => ", 1 bonus to choose".to_string(),
+                n => format!(", {n} bonuses to choose"),
+            },
+            None => String::new(),
+        };
         if value < MUTATION_LIMIT {
             let next = mutation::next_level_at(value).map_or_else(
                 || format!("all {} bonus levels reached", MUTATION_LEVELS.len()),
                 |at| format!("next at {at}"),
             );
-            return format!("mutation {value}/{TURN_LIMIT} (level {level}, {next})");
+            return format!("mutation {value}/{TURN_LIMIT} (level {level}, {next}{choose})");
         }
         let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
         let when = if value < TURN_LIMIT { TURN_LIMIT.to_string() } else { "the start of its next turn".to_string() };
-        format!("mutation {value} (unstable, turns at {when}, level {level}{off})")
+        format!("mutation {value} (unstable, turns at {when}, level {level}{choose}{off})")
     }
 
     /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
@@ -1519,7 +1566,7 @@ impl Game {
     }
 
     fn log(&mut self, text: impl Into<String>) {
-        self.events.push(Event { round: self.round, text: text.into() });
+        self.events.push(Event { round: self.round, text: text.into(), ship: false });
     }
 
     /// The unit whose turn it is. While the game is over, this is the unit that acted last.
@@ -1885,7 +1932,7 @@ impl Game {
     /// `DISTANCE_PENALTY` for each hex beyond the first between attacker and target (0 when
     /// adjacent). Aim: the attacker played Aim this turn. Brace: the target played Brace and its
     /// next turn has not started yet. Mutation: the attacker has Lens Eye. Lens: the mech of the
-    /// attacker has the lens upgrade. All modifiers apply at any distance.
+    /// attacker has the lens upgrade. Gunner: the pilot of the attacker has this trait. All modifiers apply at any distance.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
         self.hit_chance_from(attacker, self.pos(attacker), target)
     }
@@ -1913,7 +1960,11 @@ impl Game {
         let brace = if self.deck(target).is_some_and(|d| d.braced) { BRACE_MODIFIER } else { 0 };
         let mutation = if self.has_bonus(attacker, Bonus::Eye) { mutation::EYE_HIT } else { 0 };
         let lens = if self.has_upgrade(attacker, Upgrade::Lens) { LENS_HIT } else { 0 };
-        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace).with_mutation(mutation).with_lens(lens)
+        let gunner = if self.has_trait(attacker, Trait::Gunner) { GUNNER_HIT } else { 0 };
+        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace)
+            .with_mutation(mutation)
+            .with_lens(lens)
+            .with_gunner(gunner)
     }
 
     /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
@@ -2265,9 +2316,14 @@ impl Game {
         self.repair_problems(e).is_empty()
     }
 
+    /// The most HP that one repair of unit `e` gives.
+    fn repair_max(&self, e: Entity) -> u32 {
+        if self.has_trait(e, Trait::Mechanic) { MECHANIC_REPAIR_HP } else { REPAIR_HP }
+    }
+
     /// The HP that a repair gives unit `e` now.
     fn repair_gain(&self, e: Entity) -> u32 {
-        REPAIR_HP.min(self.stats(e).max_hp.saturating_sub(self.vitals(e).hp))
+        self.repair_max(e).min(self.stats(e).max_hp.saturating_sub(self.vitals(e).hp))
     }
 
     /// The active squad unit restores HP to itself. No randomness.
@@ -3646,7 +3702,8 @@ impl Game {
              distance {DISTANCE_PENALTY} per hex beyond the first; \
              aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; mutation {:+} if the attacker has Lens Eye; \
              lens {LENS_HIT:+} if the mech of the attacker has the lens upgrade (from the ship); \
-             clamped to {MIN_HIT}..{MAX_HIT}; \
+             gunner {GUNNER_HIT:+} if the pilot of the attacker has the trait gunner (from the ship); \
+             clamped to {MIN_HIT}..{MAX_HIT}; a hit needs a roll (0 to 99) below the chance; \
              the same rules apply to enemy attacks on the squad (enemies flank for each other too).",
             mutation::EYE_HIT
         )
@@ -3736,7 +3793,7 @@ impl Game {
              {TURN_LIMIT} this is every squad unit; a unit with kills turns earlier). A kill during a turn does not turn \
              the unit at once: it can still act and extract in that turn. A turned pilot (for example 'Turned Ada [1]', \
              map 'X', 'Y' or 'Z' for id 1, 2 or 3) stays on its hex and acts at once. It keeps its HP, damage, range, \
-             speed, AP and bonuses (but Regrowth is off), has no cards, gives no sight to the squad, and hunts like \
+             speed, AP, trait and bonuses (but Regrowth is off), has no cards, gives no sight to the squad, and hunts like \
              other awake enemies. The squad can attack it, and its kill counts as a normal kill.\n\
              MUTATION: the mutation of a squad unit (see UNITS) = the blight level, and {KILL_MUTATION} more for each \
              enemy that the unit destroyed itself (the last hit counts, also a jab). At mutation {} the unit reaches \
@@ -3757,8 +3814,8 @@ impl Game {
         format!(
             "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling = {:+} bio material (a turned \
              pilot gives none); the destroyed {APEX_NAME} = {:+} apex parts. VICTORY and RETREAT carry them to the ship; \
-             DEFEAT loses them. On the ship they pay analysis, research and mech upgrades. A mech without a line \
-             'upgrades' in UNITS is a basic mech.\n",
+             DEFEAT loses them. On the ship they pay analysis, research, mech upgrades, new mechs and new pilots. \
+             A mech without a line 'upgrades' in UNITS has no upgrades.\n",
             Self::MINERALS_PER_ROCK,
             gear::SALVAGE_MINERALS,
             gear::BLIGHTLING_BIO,
@@ -3828,6 +3885,8 @@ impl Game {
                         .get::<Mutation>(*e)
                         .filter(|_| !self.is_turned(*e))
                         .map(|m| m.offer.clone()),
+                    mech: self.world.get::<Model>(*e).copied(),
+                    skill: self.world.get::<Trait>(*e).copied(),
                     upgrades: self.world.get::<Upgrades>(*e).map(|u| u.0.clone()),
                 }
             })
@@ -3844,7 +3903,7 @@ impl Game {
             blight: BlightView { level: self.blight, limit: TURN_LIMIT, rounds_left: self.blight_rounds_left() },
             repair: RepairView {
                 ap_cost: REPAIR_AP,
-                hp: REPAIR_HP,
+                hp: active.map_or(REPAIR_HP, |e| self.repair_max(e)),
                 enemy_range: DISCARD_RANGE,
                 legal: active.is_some_and(|e| self.can_repair(e)),
             },
@@ -3994,8 +4053,8 @@ impl Game {
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
              salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
-             repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself, not above \
-             its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
+             repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself (a pilot \
+             with the trait mechanic: up to {MECHANIC_REPAIR_HP} HP), not above its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
              unit (a dormant enemy does not count); \
              mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
@@ -4086,6 +4145,10 @@ impl Game {
                     d.discard.len()
                 );
             }
+            // The mech model and the trait: squad units and turned pilots.
+            if let Some(model) = self.world.get::<Model>(*e) {
+                out += &format!("      mech: {model} | trait: {}\n", trait_key(self.world.get::<Trait>(*e).copied()));
+            }
             // The chosen bonuses and the open offer; no line when the unit has neither.
             if let Some(m) = self.world.get::<Mutation>(*e).filter(|m| !m.bonuses.is_empty() || !m.offer.is_empty()) {
                 let offer = if m.offer.is_empty() { String::new() } else { format!(" | offer: {}", m.offer_actions()) };
@@ -4126,7 +4189,8 @@ impl Game {
              b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
              {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
              not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the UNITS list shows the terrain under each unit; \
-             repair ({REPAIR_AP} AP, {REPAIR_HP:+} HP for the active unit itself) needs no special hex\n"
+             repair ({REPAIR_AP} AP, {:+} HP for the active unit itself) needs no special hex\n",
+            active.map_or(REPAIR_HP, |e| self.repair_max(e))
         );
         out += &format!(
             "Fog: remembered hexes (seen before, not in sight now; units there are not shown): {} plain   {} scrub   \
@@ -4465,6 +4529,12 @@ impl Game {
             if let Some(upgrades) = self.world.get::<Upgrades>(*e) {
                 copy.insert(upgrades.clone());
             }
+            if let Some(model) = self.world.get::<Model>(*e) {
+                copy.insert(*model);
+            }
+            if let Some(skill) = self.world.get::<Trait>(*e) {
+                copy.insert(*skill);
+            }
             if self.is_unaware(*e) {
                 copy.insert(Dormant);
             }
@@ -4526,6 +4596,9 @@ mod tests {
 
     /// Slice 12: materials, mech upgrades, the stop of `go` at the start of the hunt, the open turn note.
     mod gear_tests;
+
+    /// Slice 14: the mech models and the traits of the market in an expedition.
+    mod market_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -4970,7 +5043,8 @@ mod tests {
                 aim: 0,
                 brace: 0,
                 mutation: 0,
-                lens: 0
+                lens: 0,
+                gunner: 0
             }
         );
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
@@ -6715,12 +6789,14 @@ mod tests {
              attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
              does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
              the first; aim +20; brace -20; mutation +10 if the attacker has Lens Eye; lens +5 if the mech of the \
-             attacker has the lens upgrade (from the ship); clamped to 5..95; the same rules apply to enemy attacks on the squad (enemies flank for each other too)."
+             attacker has the lens upgrade (from the ship); gunner +5 if the pilot of the attacker has the trait \
+             gunner (from the ship); clamped to 5..95; a hit needs a roll (0 to 99) below the chance; the same rules \
+             apply to enemy attacks on the squad (enemies flank for each other too)."
         );
         assert!(
             lines[rules + 1].ends_with(
-                "clamped to 5..95; the same rules apply to enemy attacks on the squad (enemies flank for each other \
-                 too)."
+                "clamped to 5..95; a hit needs a roll (0 to 99) below the chance; the same rules apply to enemy \
+                 attacks on the squad (enemies flank for each other too)."
             ),
             "{}",
             lines[rules + 1]
@@ -6843,8 +6919,7 @@ mod tests {
         // Blightling b at distance 3 from Ada.
         let mut g = ada_with_only_b_at(Hex::new(-3, 0));
         let (ada, b) = (g.test_entity(1), g.test_entity(5));
-        assert_eq!(g.stats(ada).range, Game::ADA_RANGE);
-        assert_eq!(Game::ADA_RANGE, 4);
+        assert_eq!((g.stats(ada).range, Model::Strider.stats().range), (4, 4));
         assert!(g.legal_actions_raw().contains(&Action::Attack { target: 5 }));
         let info = info_for(&g, "attack 5");
         assert!(info.description.contains("distance 3"), "{}", info.description);

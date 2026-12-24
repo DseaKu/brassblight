@@ -1,124 +1,117 @@
-# Next step: Slice 14: the black market with new mechs and new pilots, in text mode and window mode
+# Next step: Slice 15: mission selection with three planets and two new apex monsters
 
 ## Why
-- **The black market is the next item of MVP 3** (design 3.1, design 5). The black market and mission selection are missing.
-- **The owner postponed this plan in cycle 0028.** The window step is now built. The builder report says that the gate passes.
-- **The squad stays weak.** All four players end expedition 1 in RETREAT. The Brassback stays alive. New mechs and pilots give a way to grow.
-- **Permanent death has a small effect.** A free recruit gets the same stats and deck. In p3, Brask dies and Tilda takes the place with no difference.
-- **Materials need more uses.** The reports show about 4 to 6 minerals from a successful first expedition.
-- **One text is wrong.** UNITS says `all 3 bonus levels reached` while an offer is still open (p2, p4). `Game::mutation_text` confirms this.
-- **Ship events show `[round 0]`** after expedition rounds (p1).
-- **The ship screen has little free space.** It has about 50 rows, and it uses most of them now. The market needs its own view.
+- **Mission selection is the last missing item of MVP 3** (design 3.1, design 5). The ship has materials, analysis, research, upgrades and the black market.
+- **Each expedition has the same apex.** All four players can hunt only the Brassback. p1 wins in round 13. p2, p3 and p4 end in RETREAT.
+- **The design wants a choice.** The player selects a planet and its apex. At the start, only easy planets are open.
+- **A mutation offer confuses a player** (p3). The p3 log shows the offer for Brask. Then `mutate claw` fails in the turn of Ada. The error does not name Brask.
+- **A lethal attack has no mark** (p2). Cog has 6 HP, the Brassback does 6 damage, and Cog dies.
+- **The carapace note disappears** (p2). The p3 log shows `HIT for 4 damage` with no carapace text.
+- **`observe` is too long** (p2, p4). The JSON sends about 400 tiles, and many tiles are unseen.
+- **Mechs are expensive for the income** (p3). No player buys a mech with success. The p4 report says `buy` works, but p4 does no `buy`.
 
 ## Tasks
-1. **Add mech models** (new module `game/core/src/market.rs`, `gear.rs`):
-   - A `SquadMember` has a name, a mech model, an optional pilot trait and upgrades.
-   - The model sets max HP, damage, range, speed and deck. The place sets only the id and the start hex.
-   - `Game::squad_stats` and `Game::squad_deck` use the member, not the place.
-   - The start squad uses `strider`, `bulwark` and `tinker` for places 1, 2 and 3.
-   - `Game::new(seed)` gives the same game as before.
+1. **Add the planets** (new module `game/core/src/mission.rs`):
 
-   | Key | Max HP | Damage | Range | Speed | Deck | Cost |
-   |---|---|---|---|---|---|---|
-   | `strider` | 10 | 3 | 4 | 5 | `ADA_DECK` | 3 minerals |
-   | `bulwark` | 10 | 3 | 1 | 3 | `BRASK_DECK` | 3 minerals |
-   | `tinker` | 10 | 3 | 1 | 4 | `COG_DECK` | 3 minerals |
-   | `rampart` | 15 | 3 | 1 | 2 | `BRASK_DECK` | 6 minerals |
-   | `ripper` | 10 | 4 | 1 | 4 | `COG_DECK` | 8 minerals, 1 bio |
-
-2. **Add pilots with traits** (`market.rs`):
-
-   | Key | Name | Trait | Effect | Cost |
+   | Key | Name | Level | Rock / scrub / ridge (%) | Apex |
    |---|---|---|---|---|
-   | `agna` | Agna | gunner | +5 to hit on attack, jab and harpoon | 3 minerals |
-   | `corvin` | Corvin | veteran | +2 max HP | 3 minerals |
-   | `sabeth` | Sabeth | mechanic | `repair` restores up to 6 HP | 3 minerals |
+   | `rustmoor` | Rustmoor | easy, open | 12 / 18 / 8 (as now) | Brassback |
+   | `fumefen` | Fume Fen | easy, open | 8 / 35 / 5 | Sporemaw |
+   | `ironreach` | Iron Reach | hard, locked | 15 / 10 / 18 | Gearhorn |
 
-   - The player can hire each pilot one time in a campaign.
-   - A trait adds to upgrades and mutation bonuses. The hit chance text shows `gunner +5`.
-   - A turned pilot keeps the trait.
-   - The `repair` text and JSON show the value of the active unit.
-3. **Add the ship actions** (`campaign.rs`):
-   - `buy <model key> <unit id>` changes the mech of this place. The upgrades move to the new mech. The old mech is gone.
-   - Reject `buy` if the mech already has this model.
-   - `hire <pilot key> <unit id>` puts the pilot in this place. The old pilot leaves the crew. The mech and upgrades stay.
-   - Each rejection gives all reasons, as `fit` does.
-   - The action list has one line for each model and each pilot, with `<unit id>`.
-   - Such a line is legal when one unit or more can take it. It names these unit ids.
-   - Add a public getter that gives the legality and the reason for one `ShipAction`.
-4. **Keep the roster rules:**
-   - An extracted pilot keeps the name, trait, mech model and upgrades.
-   - A dead or turned pilot is lost with the mech.
-   - The free recruit stays, so the player can always launch. The recruit has no trait.
-   - The recruit gets the start model of the place and no upgrades.
-5. **Show the market in text mode** (`campaign.rs`, `game.rs`, `game/headless/src/main.rs`):
-   - The ship text has a MARKET section with stats, deck, trait, cost and hired pilots.
-   - The ship JSON has `market`. Each roster entry has `mech`, `trait` and `deck`.
-   - The roster text shows the mech model, the trait and the deck of each place.
-   - UNITS and the expedition JSON show the mech model and the trait.
-   - Replace fixed range texts such as `Ada 4, others 1`. The range comes from the mech.
-   - Update the MCP instructions and the tool descriptions.
-6. **Show the market in the window mode** (`game/render`):
-   - Add a market view on the ship. Key `M` or a click on a line opens and closes it.
-   - The market view shows the stock, the roster, the models and the pilots. It shows costs and reasons.
-   - The player selects a model or a pilot, then the mech, as with `fit`.
-   - `Esc` cancels a selection. Without a selection, `Esc` closes the market view. `L` still does `launch`.
-   - The roster shows the mech model and the trait. Keep the sprite of the place.
-   - In the expedition panel, add the model and the trait to an existing line. Do not add rows.
-   - `--screenshot` with `--market` shows the market view.
+   | Apex | HP | Damage | Speed | Range | Carapace | Apex parts | Pay for VICTORY |
+   |---|---|---|---|---|---|---|---|
+   | Brassback | 26 | 6 | 4 | 1 | 2 | 2 | 3 minerals |
+   | Sporemaw | 34 | 4 | 3 | 2 | 0 | 2 | 3 minerals |
+   | Gearhorn | 34 | 7 | 5 | 1 | 3 | 3 | 8 minerals, 3 bio |
+
+   - Each apex has 3 AP, the id `APEX_ID` and the map glyph `A`.
+   - Each apex uses the current roam, hunt and AI code. Do not add new AI behaviour.
+   - Each planet has six Blightlings with the current values.
+   - `HexMap::generate` uses one roll for each hex, as now. The planet sets the limits.
+   - `Game::new(seed)` and `Game::with_squad` give Rustmoor. Their result does not change.
+   - Add a constructor that takes the seed, the planet and the squad.
+2. **Use the planet values everywhere** (`game.rs`, `apex.rs`):
+   - Replace the fixed `APEX_NAME`, stats, carapace and parts with the values of the planet.
+   - Events, rules, goal text, APEX SIGN, batch stop reasons and outcome texts show the correct apex name.
+   - The CARAPACE rule shows the damage for this planet. It explains range 2 for the Sporemaw.
+   - Add `PLANET: <name>` to the state text. Add `planet` and `apex.name` to the JSON.
+3. **Add the ship action** (`campaign.rs`):
+   - `select <planet key>` sets the planet for the next `launch`. It costs nothing.
+   - The default is `rustmoor`. The selection stays after an expedition.
+   - Iron Reach opens after one VICTORY on Rustmoor or Fume Fen.
+   - A rejected `select` gives the reason: locked, selected already or unknown key.
+   - A VICTORY adds the pay of the planet to the stock. RETREAT and DEFEAT give no pay.
+   - The expedition report shows the planet and the pay.
+   - The ship text and JSON have `PLANETS`. Show the level, terrain, apex values, rewards, lock state and victories.
+   - SHIP RULES say that apex parts come from each destroyed apex.
+4. **Tune the two new apex monsters** (`apex_tests.rs`):
+   - Extend `measure_apex` so that it takes a planet and a squad.
+   - The upgraded squad has `plating` on all units and `lens` on Ada.
+   - You can change the Sporemaw HP from 28 to 48 and its damage from 4 to 6.
+   - You can change the Gearhorn HP from 28 to 40 and its damage from 6 to 7.
+   - Report the result table with seeds 1 to 20.
+5. **Fix the four clarity problems:**
+   - Mutation offer event: add `Brask chooses in the turn of Brask (0 AP).`, with the correct name.
+   - A rejected `mutate` names each other unit that has an open offer.
+   - THREATS adds `(lethal)` when the damage is equal to or more than the target HP. Use the damage after Scale Plates.
+   - Apply this mark to the planned target and to `also in range`. Add `lethal` to the JSON.
+   - Attacks on an apex with carapace always show `(carapace -N)`, also `-0`. This includes the preview and the result.
+6. **Make `observe` shorter** (`game/headless/src/main.rs`):
+   - The JSON `tiles` list contains only visible and remembered hexes.
+   - Add `unseen_tiles` with the count of the other hexes.
+   - The core snapshot does not change.
+   - Update the MCP instructions and the tool descriptions for this change and for `select`.
+7. **Show the missions in the window mode** (`game/render`):
+   - The ship view shows the three planets, the selected planet, the apex and the lock state.
+   - A click selects a planet. Key `P` selects the next open planet.
+   - A click on a locked planet shows the reason.
+   - The expedition panel shows the correct apex name. Do not add rows.
+   - The new apex monsters use the `blightling` sprite, as the Brassback does now.
+   - Add `sporemaw` and `gearhorn` to `assets/manifest.toml` with the status `needs-sprite`.
    - Do not write rules in `game/render`. Update `game/render/README.md`.
-7. **Make these texts clear:**
-   - With an open offer, the mutation text shows the number of bonuses to choose. It does not say only `all 3 bonus levels reached`.
-   - HIT CHANCE: add `a hit needs a roll (0 to 99) below the chance`.
-   - Text outputs show `[ship]` for ship events. `log.jsonl` keeps round 0.
-   - SHIP RULES list the source of each material. Apex parts come only from the destroyed Brassback.
-8. **Change the mutation keys in the window mode** (`game/render`):
-   - `Q`, `W` and `T` take bonus 1, 2 and 3 of the open offer. Remove `F1`, `F2` and `F3`.
-   - Reason: on a Mac keyboard, `F1` to `F3` change the brightness and need `fn`. The click stays.
-   - Update the key hints, the tests and `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` passes without a change to its range.
-- You can change old test expectations only for new texts and new signatures.
+- You can change old test expectations only for new texts, new signatures, pay and `tiles`.
+- A new measurement test passes with seeds 1 to 20:
+  - Fume Fen, start squad, `grow` script: 8 to 16 victories.
+  - Iron Reach, start squad, `grow` script: fewer victories than Rustmoor.
+  - Iron Reach, upgraded squad: 4 victories or more, and more than the start squad.
+- If a range is not possible inside the tuning limits, report the table and the reason. Do not change other rules.
 - Core tests that the builder must add:
-  - `Game::new(seed)` is equal to `with_squad` with the start squad.
-  - Each of the five models gives its stats and deck in an expedition.
-  - `buy` rejects a missing cost, an unknown unit id and the same model.
-  - `buy` keeps the pilot, the trait and the upgrades.
-  - `plating` adds to the max HP of `rampart`. `piston` adds to the damage of `ripper`.
-  - `hire` rejects a missing cost and a second hire of the same pilot.
-  - Each of the three traits has its effect in an expedition.
-  - An extracted pilot keeps the model and the trait.
-  - A dead pilot and a turned pilot give a recruit with the start model and no trait.
-  - The same seed and actions give the same result for two expeditions with market purchases.
-  - A unit at level 3 with an open offer shows the number of bonuses to choose.
+  - `Game::new(seed)` is equal to the new constructor with Rustmoor and the start squad.
+  - Each planet gives its apex name, stats and carapace.
+  - The same seed, planet and actions give the same result.
+  - The Sporemaw attacks from distance 2.
+  - `select ironreach` fails before a VICTORY and works after a VICTORY.
+  - A VICTORY adds the pay and apex parts. RETREAT and DEFEAT add no pay.
+  - A rejected `mutate` names the unit with the open offer.
+  - `(lethal)` shows at the exact HP limit. It does not show one HP above the limit.
+  - `(carapace -0)` shows at a sufficient mutation level.
 - Headless tests that the builder must add:
-  - The batch `hire sabeth 1; launch` gives a session with Sabeth as unit 1.
-  - `actions` on the ship shows the `buy` and `hire` lines with costs and locked reasons.
-  - The ship state shows the deck of a recruit.
-  - A ship event shows `[ship]` in the `log` tool.
+  - The batch `select fumefen; launch` gives a session on Fume Fen with the Sporemaw.
+  - `actions` on the ship shows the `select` lines, with the locked reason for Iron Reach.
+  - `tiles` has no unseen hex, and `tiles` plus `unseen_tiles` gives 469.
 - Render tests that the builder must add:
-  - `M` and a click open and close the market view.
-  - `Q`, `W` and `T` take the correct bonus. `F1` to `F3` do nothing.
-  - Keys and clicks alone can do one `buy` and one `hire`.
-  - A `buy` or `hire` that is not legal shows its reason and does not change the state.
-  - Every legal ship action, with each unit id, has a key or a click.
-  - The text of the market view and of the ship view fits, with no cut rows. Test this with a selection open.
-- Make one screenshot of the market view and one of the ship view. Report what you see.
+  - A click and `P` select a planet. A locked planet shows its reason.
+  - Every legal ship action has a key or a click.
+  - The ship view fits, with no cut rows.
+  - The expedition panel shows `Sporemaw` on Fume Fen.
+- Make one screenshot of the ship view. Report what you see.
 
 ## Out of scope
-- Mission selection, planet types, new apex monsters and ship upgrades. These are later slices.
-- Escape device, one-use items, perks and new cards.
-- Random market stock, sales of items and saved games.
+- New AI behaviour, new enemy types, traps and points of interest.
+- Escape device, one-use items, perks, new cards, ship upgrades and saved games.
 - New sprites, sound and animations.
-- Changes to enemy stats, carapace, hit chance base values, discard rule, blight clock, mutation values or material sources.
+- Changes to the Brassback values, Blightling values, squad values, market costs or mutation values.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
-- These player reports, which need no change:
-  - p3, discard near the Brassback: the Brassback hunts at that time, so it counts as awake. The rule works.
-  - p3, no possible win: the carapace takes no damage off from mutation 6 (`apex::hit_damage`). The players did not reach this value.
-  - p4, `play harpoon 2`: the number is the target id, and unit 2 is Brask. The message is correct.
-  - p4, mutation without kills: the blight causes it. The BLIGHT rule says this.
-  - p1, Steam Heart: `Game::mutate` does not change the AP or the turn order of the current round.
-  - p2 and p3, long `observe` output and salvage wording: not necessary for this step.
+- These player reports need no change:
+  - p1, mutation rises with no kill: the blight causes this, and the BLIGHT rule says it.
+  - p1, "unstable": the TURNING rule already defines it.
+  - p1, `hire` removes mutation: the return to the ship removes all mutations (design 3.1).
+  - p4, the Brassback does not move: the p4 log shows normal roam and hunt turns.
+  - p3, `go` stops before a wreck: the result text already gives the reason.
+  - p4, `AP 0/3` before a turn: this is not necessary for this step.

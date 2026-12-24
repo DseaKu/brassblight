@@ -1,6 +1,7 @@
 //! Tests of the campaign: the two phases, the stock, analysis, research, upgrades and the roster.
 
 use super::*;
+use crate::market::Trait;
 
 fn act(c: &mut Campaign, action: &str) -> String {
     c.act_text(action).unwrap_or_else(|e| panic!("'{action}' must be accepted: {e}"))
@@ -111,9 +112,22 @@ fn actions_of_the_other_phase_are_rejected() {
 
 #[test]
 fn same_seed_and_actions_give_the_same_two_expeditions() {
+    assert_two_equal_expeditions(&["analyse minerals", "research plating", "fit plating 2"], &[]);
+}
+
+#[test]
+fn market_purchases_give_the_same_two_expeditions() {
+    let first = ["hire agna 1", "buy ripper 2", "buy strider 3"];
+    assert_two_equal_expeditions(&first, &["hire sabeth 3", "buy rampart 1"]);
+}
+
+/// Does the actions `first` on the ship, then expedition 1, then the actions `second` and expedition 2.
+/// Two campaigns with a large stock and the same seed must be equal at the end.
+fn assert_two_equal_expeditions(first: &[&str], second: &[&str]) {
     let run = |seed: u64| {
         let mut c = Campaign::new(seed);
-        for a in ["analyse minerals", "research plating", "fit plating 2", "launch"] {
+        c.stock = Materials::new(50, 50, 50);
+        for a in first.iter().chain(&["launch"]) {
             act(&mut c, a);
         }
         for expedition in 1..=2 {
@@ -126,7 +140,9 @@ fn same_seed_and_actions_give_the_same_two_expeditions() {
                 act(&mut c, &action.unwrap_or("end_turn".to_string()));
             }
             if expedition == 1 {
-                act(&mut c, "launch");
+                for a in second.iter().chain(&["launch"]) {
+                    act(&mut c, a);
+                }
             }
         }
         c
@@ -195,7 +211,7 @@ fn the_costs_and_unlocks_are_the_table() {
         assert!(left.pay(cost));
         assert_eq!((c.stock(), a.unlocks()), (left, unlocks.clone()));
         for u in Upgrade::ALL {
-            assert_eq!(c.problems(ShipAction::Research(u)).is_none(), unlocks.contains(&u), "{a}: {u}");
+            assert_eq!(c.ship_action_problem(ShipAction::Research(u)).is_none(), unlocks.contains(&u), "{a}: {u}");
         }
     }
     let costs = [m(2, 0, 0), m(0, 1, 0), m(2, 2, 0), m(2, 0, 1)];
@@ -259,11 +275,15 @@ fn the_action_list_agrees_with_the_rules() {
     assert_eq!(list.last().unwrap().action, "launch");
     for info in &list {
         let Ok(action) = ShipAction::parse(&info.action) else {
-            assert!(info.action.ends_with("<unit id>") && info.locked.is_some(), "{info:?}");
+            // One line for all units: legal when one unit or more can take it.
+            let start = info.action.strip_suffix("<unit id>").unwrap_or_else(|| panic!("{info:?}"));
+            let one = |id: u32| ShipAction::parse(&format!("{start}{id}")).unwrap();
+            let legal: Vec<u32> = (1..=3).filter(|id| c.ship_action_problem(one(*id)).is_none()).collect();
+            assert_eq!(info.locked.is_none(), !legal.is_empty(), "{info:?}");
             continue;
         };
         assert_eq!(action.to_string(), info.action);
-        assert_eq!(c.problems(action), info.locked, "{info:?}");
+        assert_eq!(c.ship_action_problem(action), info.locked, "{info:?}");
     }
     let text = c.ship_actions_text();
     let (legal, locked) = text.split_once("LOCKED").unwrap();
@@ -303,7 +323,7 @@ fn an_extracted_pilot_keeps_the_upgrades_and_a_lost_pilot_is_replaced() {
     for (id, name, max_hp, speed) in [(1, "Ada", 13, 5), (2, "Tilda", 10, 3), (3, "Orrin", 10, 4)] {
         let (e, s) = (g.test_entity(id), g.stats(g.test_entity(id)));
         assert_eq!((g.test_name(e), s.max_hp, g.vitals(e).hp, s.speed), (name, max_hp, max_hp, speed));
-        let mut deck = Game::squad_deck(id as usize - 1).to_vec();
+        let mut deck = Model::START[id as usize - 1].deck().to_vec();
         deck.sort();
         assert_eq!(g.test_deck(id).all_cards(), deck);
     }
@@ -337,6 +357,149 @@ fn recruit_names_are_new_every_time() {
         assert!(!seen.contains(&name), "{name}");
         seen.push(name);
     }
+}
+
+// ----- Black market -----
+
+#[test]
+fn buy_pays_the_cost_and_keeps_the_pilot_the_trait_and_the_upgrades() {
+    let mut c = rich();
+    for a in ["analyse minerals", "research plating", "fit plating 2", "hire corvin 2"] {
+        act(&mut c, a);
+    }
+    let stock = c.stock();
+    let msg = act(&mut c, "buy rampart 2");
+    assert!(msg.starts_with("Corvin [2] gets the mech rampart (max HP 15, damage 3, range 1, speed 2, deck: "), "{msg}");
+    assert!(msg.contains("Upgrades that move to it: plating. The old mech bulwark is gone."), "{msg}");
+    assert_eq!(c.stock().minerals, stock.minerals - 6);
+    let member = SquadMember {
+        name: "Corvin".to_string(),
+        model: Model::Rampart,
+        skill: Some(Trait::Veteran),
+        upgrades: vec![Upgrade::Plating],
+    };
+    assert_eq!(c.roster()[1], member);
+    let roster = &c.snapshot()["roster"][1];
+    assert_eq!((&roster["mech"], &roster["trait"], &roster["max_hp"]), (&"rampart".into(), &"veteran".into(), &20.into()));
+    assert_eq!(roster["deck"], json!(crate::cards::BRASK_DECK));
+    assert!(c.ship_text(false).contains("\n      mech: rampart | trait: veteran | deck: aim x1, brace x3, jab x2\n"));
+    // The other places stay.
+    assert_eq!((&c.roster()[0], &c.roster()[2]), (&Game::basic_squad()[0], &Game::basic_squad()[2]));
+}
+
+#[test]
+fn buy_rejects_a_missing_cost_an_unknown_unit_and_the_same_model() {
+    let mut c = Campaign::new(1);
+    let cost = "it costs 8 minerals, 1 bio material, and the stock is minerals 4, bio material 2, apex parts 0";
+    assert!(reject(&mut c, "buy ripper 3").contains(cost));
+    for id in [0, 4] {
+        assert!(reject(&mut c, &format!("buy strider {id}")).contains(&format!("no unit on the ship has id {id}")));
+    }
+    assert!(reject(&mut c, "buy strider 1").contains("now: the mech of Ada [1] is a strider already."));
+    // All reasons together.
+    c.stock = Materials::default();
+    let err = reject(&mut c, "buy strider 1");
+    assert!(err.contains("the mech of Ada [1] is a strider already; it costs 3 minerals, and the stock is "), "{err}");
+    // Wrong words.
+    assert!(reject(&mut c, "buy tank 1").contains("unknown mech 'tank'. Valid keys: strider, bulwark, tinker, rampart, ripper."));
+    assert!(reject(&mut c, "buy ripper Ada").contains("bad unit id: Ada"));
+    assert!(reject(&mut c, "buy ripper").contains("missing or extra words"));
+}
+
+#[test]
+fn hire_replaces_the_pilot_one_time_in_a_campaign() {
+    let mut c = rich();
+    for a in ["analyse minerals", "research plating", "fit plating 1", "buy ripper 1"] {
+        act(&mut c, a);
+    }
+    let stock = c.stock();
+    let msg = act(&mut c, "hire agna 1");
+    assert!(msg.starts_with("Agna [1] joins the squad with the trait gunner (+5 to hit on attack, jab and harpoon)"), "{msg}");
+    assert!(msg.contains("Ada leaves the crew."), "{msg}");
+    assert_eq!((c.stock().minerals, names(&c)), (stock.minerals - 3, ["Agna", "Brask", "Cog"]));
+    let member = &c.roster()[0];
+    assert_eq!((member.model, member.skill), (Model::Ripper, Some(Trait::Gunner)));
+    assert_eq!(member.upgrades, [Upgrade::Plating]);
+    // A second hire of the same pilot, also after the pilot left the crew.
+    assert!(reject(&mut c, "hire agna 2").contains("Agna is hired already (one time in a campaign)"));
+    act(&mut c, "hire sabeth 1");
+    assert!(reject(&mut c, "hire agna 1").contains("Agna is hired already"));
+    assert!(c.ship_text(false).contains("trait gunner: +5 to hit on attack, jab and harpoon | hired already\n"));
+    let hired: Vec<bool> =
+        c.snapshot()["market"]["pilots"].as_array().unwrap().iter().map(|p| p["hired"].as_bool().unwrap()).collect();
+    assert_eq!(hired, [true, false, true]);
+    // A missing cost, an unknown unit and an unknown pilot. All reasons together.
+    c.stock = Materials::default();
+    assert!(reject(&mut c, "hire corvin 1").contains("now: it costs 3 minerals, and the stock is minerals 0"));
+    let err = reject(&mut c, "hire agna 9");
+    assert!(err.contains("Agna is hired already (one time in a campaign); no unit on the ship has id 9"), "{err}");
+    assert!(err.contains("; it costs 3 minerals"), "{err}");
+    assert!(reject(&mut c, "hire bob 1").contains("unknown pilot 'bob'. Valid keys: agna, corvin, sabeth."));
+}
+
+#[test]
+fn the_market_lines_name_the_units_that_can_take_them() {
+    let find = |c: &Campaign, action: &str| c.ship_actions().into_iter().find(|i| i.action == action).unwrap();
+    let mut c = Campaign::new(1);
+    let info = find(&c, "buy strider <unit id>");
+    assert_eq!((info.locked, info.cost.as_str()), (None, "3 minerals"));
+    assert!(info.description.ends_with("Legal unit ids: 2, 3."), "{}", info.description);
+    assert!(find(&c, "hire agna <unit id>").description.ends_with("Legal unit ids: 1, 2, 3."));
+    let locked = find(&c, "buy ripper <unit id>").locked.unwrap();
+    assert_eq!(locked, "it costs 8 minerals, 1 bio material, and the stock is minerals 4, bio material 2, apex parts 0");
+    act(&mut c, "hire agna 1");
+    assert!(find(&c, "hire agna <unit id>").locked.unwrap().starts_with("Agna is hired already (one time in a campaign); "));
+    assert_eq!(c.ship_actions().iter().filter(|i| i.action.starts_with("buy ") || i.action.starts_with("hire ")).count(), 8);
+    // The ship text has the full stock of the market, and the rules name each source of the materials.
+    let text = c.ship_text(true);
+    for m in Model::ALL {
+        assert!(text.lines().any(|l| l.starts_with(&format!("  mech {m} ")) && l.contains(&m.describe())), "{m}: {text}");
+    }
+    assert!(text.contains("minerals = mine a rock (+1) or salvage a wreck (+2)"), "{text}");
+    assert!(text.contains("apex parts = only from the destroyed Brassback (+2)"), "{text}");
+}
+
+#[test]
+fn an_extracted_pilot_keeps_the_trait_and_the_mech_and_a_lost_one_does_not() {
+    let mut c = rich();
+    let actions =
+        ["hire agna 1", "buy ripper 1", "hire corvin 2", "buy rampart 2", "hire sabeth 3", "buy strider 3", "launch"];
+    for a in actions {
+        act(&mut c, a);
+    }
+    let squad = c.roster().clone();
+    // Corvin dies, and Sabeth turns at the start of the next turn.
+    let g = game(&mut c);
+    assert_eq!(g.stats(g.test_entity(2)).max_hp, 17);
+    g.test_damage(2, 99);
+    g.test_make_active(1);
+    g.test_place(1, crate::hex::Hex::new(-1, 0));
+    g.test_set_kills(3, 8);
+    act(&mut c, "end_turn");
+    while !game(&mut c).test_event_texts().iter().any(|t| t.starts_with("Sabeth mutates completely")) {
+        act(&mut c, "end_turn");
+    }
+    extract_all(&mut c);
+    assert_eq!(c.reports()[0].lost, ["Corvin", "Sabeth"]);
+    assert_eq!(c.roster()[0], squad[0]);
+    assert_eq!((squad[0].model, squad[0].skill), (Model::Ripper, Some(Trait::Gunner)));
+    assert_eq!(c.roster()[1], Game::basic_member(1, "Tilda"));
+    assert_eq!(c.roster()[2], Game::basic_member(2, "Orrin"));
+    assert_eq!((c.roster()[1].model, c.roster()[2].model), (Model::Bulwark, Model::Tinker));
+    assert!(reject(&mut c, "hire corvin 2").contains("Corvin is hired already"), "a dead pilot does not come back");
+    assert!(c.events().iter().any(|e| e.ship && e.text.contains("The recruit Tilda [2] gets the start mech bulwark")));
+}
+
+#[test]
+fn only_ship_events_have_the_ship_tag() {
+    let mut c = Campaign::new(1);
+    act(&mut c, "launch");
+    let tags: Vec<String> = c.events()[..4].iter().map(Event::tag).collect();
+    // The start and the launch on the ship, the landing (also round 0), and the first turn.
+    assert_eq!(tags, ["[ship]", "[ship]", "[round 0]", "[round 1]"]);
+    assert_eq!(c.events()[0].round, 0);
+    extract_all(&mut c);
+    assert_eq!(c.events().last().unwrap().tag(), "[ship]");
 }
 
 #[test]

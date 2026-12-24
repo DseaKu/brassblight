@@ -24,6 +24,7 @@ Options:
 |---|---|
 | `--seed N` | Campaign seed (default 1, as in the headless mode). Expedition 1 uses the same seed. |
 | `--actions FILE` | Apply these actions first: one action text per line, as in the text mode. The file can have ship actions and more than one expedition. Empty lines and lines starting with `#` are skipped. The program stops with an error at the first illegal action. |
+| `--market` | Open the market view of the ship, after the actions. The program stops with an error when the squad is on an expedition. |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
 
 **Rule for the start of an actions file:** if the first action is an expedition action (for example
@@ -38,11 +39,13 @@ A normal start opens the ship screen. From top to bottom it shows:
 - the result of the last expedition: outcome, materials, the pilots that came back, the lost pilots
   and the new recruits;
 - the stock of the three materials;
-- the roster: the start values, the free slots and the upgrades of each mech;
-- the actions `analyse`, `research`, `fit` and `launch`, each with its cost and its effect;
+- the roster: the mech model, the trait of the pilot, the start values, the free slots and the upgrades
+  of each mech;
+- the actions `analyse`, `research`, `fit` and `launch`, each with its cost and its effect, and the line
+  that opens the market view;
 - the result of the last input (the last line, after `>`).
 
-A legal action has `[click]` or `[key L]` and a lighter bar. An action that is not legal is grey, and
+A legal action has `[click]`, `[key L]` or `[key M]` and a lighter bar. An action that is not legal is grey, and
 the line below it gives the reason. A click on a grey line only shows the reason again.
 
 `fit` needs two clicks: first the upgrade, then the mech. The mech has a line below the selected
@@ -50,6 +53,16 @@ upgrade, and its line in the roster does the same. `Esc` cancels the selection.
 
 The end of an expedition opens a result screen with the outcome and the last events. One key or one
 click then opens the ship screen. This input does nothing else.
+
+### The market view
+
+`M`, or a click on the line `[key M] market`, opens the black market. `M`, or a click on the line
+`[key M] ship`, closes it. The view shows the stock, the roster, the 5 mech models and the 3 pilots, each
+with its cost and its values. A line that is not legal is grey and has its reason below it.
+
+`buy` and `hire` need two clicks, as `fit` does: first the model or the pilot, then the mech. A new mech
+keeps the pilot and the upgrades of the old mech. A new pilot keeps the mech and its upgrades. `Esc`
+cancels the selection; without a selection, `Esc` closes the market view. `L` does `launch` here too.
 
 ## The expedition screen
 
@@ -67,7 +80,8 @@ click then opens the ship screen. This input does nothing else.
   (enemies, only when in sight). The small label in the top-left corner is the text-mode glyph
   (`1`-`3`, `a`-`f`, `A` for the Brassback). The Brassback has no sprite yet: it uses the Blightling
   sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
-  for enemies). A recruit has the sprite of the pilot whose place it takes.
+  for enemies). A recruit, a new pilot or a new mech has the sprite of the place in the squad (1, 2 or
+  3). The new mech models `rampart` and `ripper` have no sprite yet.
 - **Open mutation offer:** a white plus on a dark square in the top-right corner of a squad unit that
   can choose a bonus, also when the unit is not active. The unit list shows `+ OFFER` for it.
 - **Turned pilots:** a squad unit that mutates completely becomes an enemy. It keeps the sprite of the
@@ -85,7 +99,7 @@ click then opens the ship screen. This input does nothing else.
 - **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
   extracted units (while the Brassback is alive and out of sight, the goal shows its sign: direction,
   nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
-  between `>` and `<`, enemies out of sight as `?`), the active unit with AP, hand and pile sizes,
+  between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand and pile sizes,
   the open mutation offer of the active unit (each bonus with its key and its full effect),
   the units in sight (each squad unit with its mutation, for example `mut 5/15`), the materials that
   the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6), threats, a `Signs:` line when hidden enemies are
@@ -113,12 +127,13 @@ click then opens the ship screen. This input does nothing else.
 |---|---|
 | Left click on a line with a lighter bar | Do this action: a ship action, or a bonus of the mutation offer. |
 | `L` | On the ship: `launch`, the start of the next expedition. |
-| `F1`, `F2`, `F3` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). Without an offer the key does nothing and the panel says why. On a Mac keyboard, hold `fn` for these keys, or click the line of the bonus. |
+| `M` | On the ship: open or close the market view. |
+| `Q`, `W`, `T` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). A click on the line of the bonus does the same. Without an offer the key does nothing and the panel says why. |
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex. |
 | `1` - `9` | Play the card in that hand slot. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the Brassback; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. |
 | `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
-| `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself, not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy does not count). Otherwise the key does nothing and the panel says why. |
-| `Esc` | Drop a card that waits for a target, or an upgrade that waits for a mech. |
+| `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy does not count). Otherwise the key does nothing and the panel says why. |
+| `Esc` | Drop a card that waits for a target, or an upgrade, a mech model or a pilot that waits for a mech. Without a selection, close the market view. |
 | `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the Brassback is dead: then the turn does not end by itself. |
 | `E` | End the turn. |
 | `R`, then `R` | Restart the full campaign with the same seed. All progress is lost, so the first `R` only asks. Any other input cancels the restart and does nothing else. On the result screen, `R` opens the ship screen, as any other key does. |
@@ -132,9 +147,10 @@ mutation, and mutation levels cut through the carapace of the Brassback.
 ```sh
 cargo run --release -p brassblight-render -- --seed 4 --screenshot /tmp/bb.png
 cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --screenshot /tmp/bb.png
+cargo run --release -p brassblight-render -- --market --screenshot /tmp/bb.png
 ```
 
-The first command shows the ship screen. To see the map, use an actions file: the line `launch` alone
+The first command shows the ship screen, and the last command shows the market view. To see the map, use an actions file: the line `launch` alone
 shows the start of expedition 1. The PNG shows the state after the last action. After the end of an
 expedition this is the result screen; a ship action after it shows the ship screen.
 

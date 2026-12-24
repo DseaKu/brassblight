@@ -8,6 +8,7 @@ pub mod game;
 pub mod gear;
 pub mod hex;
 pub mod map;
+pub mod market;
 pub mod mutation;
 pub mod rng;
 pub mod vision;
@@ -20,6 +21,7 @@ pub use game::{Action, ActionInfo, BatchWatch, Event, Faction, Game, HitChance, 
 pub use gear::{Materials, SquadMember, Upgrade};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain};
+pub use market::{Model, Pilot, Trait};
 pub use mutation::Bonus;
 pub use rng::Rng;
 pub use vision::{Sight, VISION_RANGE};
