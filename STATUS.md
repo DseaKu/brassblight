@@ -2,7 +2,7 @@
 
 _Updated 2026-12-24 08:07 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0027, commit (since 08:07, 0 min)
+🔴 **STOPPED** at 2026-12-24 08:07: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go`
 
