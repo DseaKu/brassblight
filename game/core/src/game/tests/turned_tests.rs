@@ -225,7 +225,10 @@ fn a_turned_pilot_does_not_count_for_the_result() {
     g.test_set_blight(TURN_LIMIT);
     g.test_act("end_turn");
     assert_eq!(g.outcome(), Some(Outcome::Defeat));
-    assert_eq!(*g.test_event_texts().last().unwrap(), "DEFEAT: all squad units are destroyed or turned. Minerals lost: 0.");
+    assert_eq!(
+        *g.test_event_texts().last().unwrap(),
+        "DEFEAT: all squad units are destroyed or turned. Materials lost: minerals 0, bio material 0, apex parts 0."
+    );
     // The views still work after the game is over.
     assert!(g.render_text().starts_with("GAME OVER: DEFEAT"));
     assert_eq!(g.snapshot()["outcome"], "defeat");

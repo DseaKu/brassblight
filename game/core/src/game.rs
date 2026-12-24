@@ -15,6 +15,7 @@ use crate::cards::{
     self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
     HARPOON_RANGE, JAB_DAMAGE, PATCH_HP, card_keys,
 };
+use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
@@ -88,11 +89,13 @@ pub struct HitChance {
     pub brace: i32,
     /// `mutation::EYE_HIT` when the attacker has Lens Eye, else 0.
     pub mutation: i32,
+    /// `gear::LENS_HIT` when the mech of the attacker has the lens upgrade, else 0.
+    pub lens: i32,
 }
 
 impl HitChance {
-    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`. The mutation part is 0 (see
-    /// `with_mutation`).
+    /// Sums the parts and clamps the result to `MIN_HIT..=MAX_HIT`. The mutation part and the lens
+    /// part are 0 (see `with_mutation` and `with_lens`).
     pub fn new(base: i32, cover: i32, flank: i32, height: i32, distance: i32, aim: i32, brace: i32) -> Self {
         Self {
             chance: clamp_hit(base + cover + flank + height + distance + aim + brace),
@@ -104,18 +107,35 @@ impl HitChance {
             aim,
             brace,
             mutation: 0,
+            lens: 0,
         }
     }
 
     /// The same hit chance with the mutation part set to `mutation`, summed and clamped again.
     pub fn with_mutation(self, mutation: i32) -> Self {
-        let raw =
-            self.base + self.cover + self.flank + self.height + self.distance + self.aim + self.brace + mutation;
-        Self { chance: clamp_hit(raw), mutation, ..self }
+        Self { mutation, ..self }.summed()
+    }
+
+    /// The same hit chance with the lens part set to `lens`, summed and clamped again.
+    pub fn with_lens(self, lens: i32) -> Self {
+        Self { lens, ..self }.summed()
+    }
+
+    fn summed(self) -> Self {
+        let raw = self.base
+            + self.cover
+            + self.flank
+            + self.height
+            + self.distance
+            + self.aim
+            + self.brace
+            + self.mutation
+            + self.lens;
+        Self { chance: clamp_hit(raw), ..self }
     }
 
     /// For example `55% to hit (base 75, cover -25)`. Lists only modifiers that are not zero, in
-    /// the order base, cover, flank, height, distance, aim, brace, mutation.
+    /// the order base, cover, flank, height, distance, aim, brace, mutation, lens.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("base {}", self.base)];
         let modifiers = [
@@ -126,6 +146,7 @@ impl HitChance {
             ("aim", self.aim),
             ("brace", self.brace),
             ("mutation", self.mutation),
+            ("lens", self.lens),
         ];
         for (name, value) in modifiers {
             if value != 0 {
@@ -554,6 +575,8 @@ struct UnitView {
     mutations: Option<Vec<Bonus>>,
     /// The bonuses the unit can choose from now, by key. Empty when no choice is open.
     mutation_offer: Option<Vec<Bonus>>,
+    /// The upgrades of the mech, by key. `null` for enemies that were never a squad unit.
+    upgrades: Option<Vec<Upgrade>>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -652,8 +675,12 @@ struct Snapshot {
     active_unit: Option<u32>,
     /// Unit ids in turn order; `null` for an enemy out of sight (`unknown enemy` in the text).
     turn_order: Vec<Option<u32>>,
-    /// Squad-wide mineral count, collected by mining.
+    /// Minerals of this expedition (mining and salvage).
     minerals: u32,
+    /// Bio material of this expedition (destroyed Blightlings).
+    bio: u32,
+    /// Apex parts of this expedition (the destroyed apex).
+    apex_parts: u32,
     /// The squad-wide blight (mutation clock).
     blight: BlightView,
     /// The basic action `repair`.
@@ -711,9 +738,9 @@ pub struct Game {
     map: HexMap,
     events: Vec<Event>,
     outcome: Option<Outcome>,
-    /// Minerals the whole squad has collected by mining (`MINERALS_PER_ROCK` per rock). They
-    /// have no use in the fight; the squad carries them home when it extracts.
-    minerals: u32,
+    /// The materials that the squad has collected in this expedition. They have no use in the fight;
+    /// the squad carries them to the ship when it extracts.
+    materials: Materials,
     /// What the squad sees and remembers. Updated after every action and every death.
     fog: Fog,
     /// The landing-zone hexes (`Game::landing_zone`).
@@ -764,7 +791,13 @@ impl Game {
     /// Jab (a card) reaches adjacent enemies only, whatever the range of the unit.
     pub const JAB_RANGE: u32 = 1;
     /// Squad minerals gained by mining one rock.
-    pub const MINERALS_PER_ROCK: u32 = 1;
+    pub const MINERALS_PER_ROCK: u32 = gear::MINE_MINERALS;
+    /// The three places of the squad, ids 1-3 in this order: (name of the first pilot, speed, range, deck).
+    const SQUAD: [(&'static str, u32, u32, [Card; 6]); 3] = [
+        ("Ada", 5, Self::ADA_RANGE, cards::ADA_DECK),
+        ("Brask", 3, Self::MELEE_RANGE, cards::BRASK_DECK),
+        ("Cog", 4, Self::MELEE_RANGE, cards::COG_DECK),
+    ];
     /// Mixed into the seed of `offer_rng` (the text "mutation" in ASCII), so that it does not
     /// repeat the values of `rng`.
     const OFFER_SEED: u64 = 0x6d75_7461_7469_6f6e;
@@ -798,22 +831,50 @@ impl Game {
         map
     }
 
+    /// The first squad: Ada, Brask and Cog with basic mechs.
+    pub fn basic_squad() -> [SquadMember; 3] {
+        Self::SQUAD.map(|(name, ..)| SquadMember { name: name.to_string(), upgrades: Vec::new() })
+    }
+
+    /// The start stats of the squad unit in place `seat` (0 to 2, the id is `seat + 1`) with these
+    /// upgrades.
+    pub fn squad_stats(seat: usize, upgrades: &[Upgrade]) -> Stats {
+        let (_, speed, range, _) = Self::SQUAD[seat];
+        let mut stats = Stats { speed, max_ap: 3, max_hp: 10, damage: Self::SQUAD_DAMAGE, range };
+        for upgrade in upgrades {
+            match upgrade {
+                Upgrade::Plating => stats.max_hp += gear::PLATING_HP,
+                Upgrade::Piston => stats.damage += gear::PISTON_DAMAGE,
+                // Checked where they apply: `hit_chance_from`, `damage_on`.
+                Upgrade::Lens | Upgrade::Piercer => {}
+            }
+        }
+        stats
+    }
+
+    /// The starting deck of the squad unit in place `seat` (0 to 2).
+    pub fn squad_deck(seat: usize) -> [Card; 6] {
+        Self::SQUAD[seat].3
+    }
+
+    /// An expedition of the first squad without upgrades.
     pub fn new(seed: u64) -> Self {
+        Self::with_squad(seed, &Self::basic_squad())
+    }
+
+    /// An expedition of this squad: the member at index i is unit i + 1, with the stats and the deck of
+    /// this place, and with its upgrades. The squad changes nothing on the map of the seed.
+    pub fn with_squad(seed: u64, squad: &[SquadMember; 3]) -> Self {
         let mut rng = Rng::new(seed);
         let map = Self::generate_map(&mut rng);
         let mut world = World::new();
         let mut units = Vec::new();
 
-        // (name, speed, range, start position, starting deck)
-        let [ada_at, brask_at, cog_at] = Self::SQUAD_START;
-        let squad = [
-            ("Ada", 5, Self::ADA_RANGE, ada_at, cards::ADA_DECK),
-            ("Brask", 3, Self::MELEE_RANGE, brask_at, cards::BRASK_DECK),
-            ("Cog", 4, Self::MELEE_RANGE, cog_at, cards::COG_DECK),
-        ];
-        for (i, (name, speed, range, pos, _)) in squad.into_iter().enumerate() {
-            let stats = Stats { speed, max_ap: 3, max_hp: 10, damage: Self::SQUAD_DAMAGE, range };
-            units.push(spawn(&mut world, i as u32 + 1, name, Faction::Squad, pos, stats));
+        for (i, (member, pos)) in squad.iter().zip(Self::SQUAD_START).enumerate() {
+            let stats = Self::squad_stats(i, &member.upgrades);
+            let e = spawn(&mut world, i as u32 + 1, &member.name, Faction::Squad, pos, stats);
+            world.entity_mut(e).insert(Upgrades(member.upgrades.clone()));
+            units.push(e);
         }
 
         // Enemy positions are drawn after the map, so a seed still gives the same map. Every
@@ -849,8 +910,8 @@ impl Game {
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
-        for (e, (_, _, _, _, cards)) in units.iter().zip(squad) {
-            let mut deck = Deck::new(&cards);
+        for (i, e) in units.iter().take(squad.len()).enumerate() {
+            let mut deck = Deck::new(&Self::squad_deck(i));
             rng.shuffle(&mut deck.draw);
             world.entity_mut(*e).insert((deck, Mutation::default()));
         }
@@ -869,7 +930,7 @@ impl Game {
             map,
             events: Vec::new(),
             outcome: None,
-            minerals: 0,
+            materials: Materials::default(),
             fog: Fog::default(),
             landing: Self::landing_zone(),
             wrecks,
@@ -1060,9 +1121,19 @@ impl Game {
         self.outcome
     }
 
-    /// Minerals the squad has collected by mining.
+    /// Minerals the squad has collected in this expedition.
     pub fn minerals(&self) -> u32 {
-        self.minerals
+        self.materials.minerals
+    }
+
+    /// The materials the squad has collected in this expedition.
+    pub fn materials(&self) -> Materials {
+        self.materials
+    }
+
+    /// Ids of the extracted squad units, in the order they left.
+    pub fn extracted_ids(&self) -> Vec<u32> {
+        self.extracted.iter().map(|(id, _)| *id).collect()
     }
 
     /// `(level, limit)` of the squad-wide blight.
@@ -1162,6 +1233,11 @@ impl Game {
     /// True when `e` is a squad unit or a turned pilot with this bonus.
     fn has_bonus(&self, e: Entity, bonus: Bonus) -> bool {
         self.world.get::<Mutation>(e).is_some_and(|m| m.has(bonus))
+    }
+
+    /// True when the mech of `e` (a squad unit or a turned pilot) has this upgrade.
+    fn has_upgrade(&self, e: Entity, upgrade: Upgrade) -> bool {
+        self.world.get::<Upgrades>(e).is_some_and(|u| u.0.contains(&upgrade))
     }
 
     /// The open mutation offer of `e`. Empty for enemies and when no choice is open.
@@ -1286,11 +1362,13 @@ impl Game {
 
     /// The damage of a hit of `amount` by `attacker` on `target`. Scale Plates take `PLATES_BLOCK` off
     /// each enemy hit (on a turned pilot: each squad hit), but it still does at least `MIN_ENEMY_HIT`.
-    /// The carapace of the apex takes damage off each squad hit (`apex::hit_damage` with the mutation level of the attacker).
+    /// The carapace of the apex takes damage off each squad hit (`apex::hit_damage`): each
+    /// mutation level of the attacker and the piercer upgrade ignore a part of it.
     fn damage_on(&self, attacker: Entity, target: Entity, amount: u32) -> u32 {
         if self.is_apex(target) {
             let level = self.mutation(attacker).map_or(0, mutation::level_for);
-            apex::hit_damage(amount, level)
+            let piercer = if self.has_upgrade(attacker, Upgrade::Piercer) { gear::PIERCER_POINTS } else { 0 };
+            apex::hit_damage(amount, level + piercer)
         } else if self.has_bonus(target, Bonus::Plates) {
             amount.saturating_sub(mutation::PLATES_BLOCK).max(mutation::MIN_ENEMY_HIT)
         } else {
@@ -1686,13 +1764,20 @@ impl Game {
     }
 
     /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill (for the
-    /// squad, and for the mutation of the squad unit `killer` that did the last hit), updates the
+    /// squad, and for the mutation of the squad unit `killer` that did the last hit), collects its
+    /// material (a Blightling: bio material, the apex: apex parts, a turned pilot: nothing), updates the
     /// fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
     /// acted yet this round loses its turn. The active unit never dies in its own turn.
     fn destroy(&mut self, e: Entity, killer: Option<Entity>) {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
         let apex = self.is_apex(e);
+        // A turned pilot gives no material.
+        let haul = match (enemy, apex) {
+            (true, true) => Materials::new(0, 0, gear::APEX_PARTS),
+            (true, false) if !self.is_turned(e) => Materials::new(0, gear::BLIGHTLING_BIO, 0),
+            _ => Materials::default(),
+        };
         if let Some(i) = self.order.iter().position(|x| *x == e) {
             self.order.remove(i);
             if i < self.active {
@@ -1709,6 +1794,10 @@ impl Game {
             self.log(format!("The {name} is destroyed. Return to the landing zone."));
         } else {
             self.log(format!("{name} is destroyed."));
+        }
+        if haul != Materials::default() {
+            self.materials.add(haul);
+            self.log(format!("The squad collects {}. Squad materials: {}.", haul.cost_text(), self.materials));
         }
         if let Some(killer) = killer.filter(|_| enemy) {
             self.count_kill(killer);
@@ -1765,20 +1854,22 @@ impl Game {
     }
 
     /// Why the game ended, for the log and the text view. Empty while play continues.
-    fn outcome_reason(&self) -> String {
+    pub(crate) fn outcome_reason(&self) -> String {
         let n = self.extracted.len();
         let units = if n == 1 { "unit" } else { "units" };
         match self.outcome {
             Some(Outcome::Victory) => format!(
-                "the {APEX_NAME} is destroyed and {n} squad {units} extracted. Minerals carried home: {}.",
-                self.minerals
+                "the {APEX_NAME} is destroyed and {n} squad {units} extracted. Materials carried home: {}.",
+                self.materials
             ),
             Some(Outcome::Retreat) => format!(
-                "{n} squad {units} extracted, but the {APEX_NAME} is alive. A retreat is not a win. Minerals carried \
+                "{n} squad {units} extracted, but the {APEX_NAME} is alive. A retreat is not a win. Materials carried \
                  home: {}.",
-                self.minerals
+                self.materials
             ),
-            Some(Outcome::Defeat) => format!("all squad units are destroyed or turned. Minerals lost: {}.", self.minerals),
+            Some(Outcome::Defeat) => {
+                format!("all squad units are destroyed or turned. Materials lost: {}.", self.materials)
+            }
             None => String::new(),
         }
     }
@@ -1793,8 +1884,8 @@ impl Game {
     /// attacker stands on a ridge, `-HEIGHT_BONUS` when only the target does. Distance:
     /// `DISTANCE_PENALTY` for each hex beyond the first between attacker and target (0 when
     /// adjacent). Aim: the attacker played Aim this turn. Brace: the target played Brace and its
-    /// next turn has not started yet. Mutation: the attacker has Lens Eye. All modifiers apply at
-    /// any distance.
+    /// next turn has not started yet. Mutation: the attacker has Lens Eye. Lens: the mech of the
+    /// attacker has the lens upgrade. All modifiers apply at any distance.
     pub fn hit_chance(&self, attacker: Entity, target: Entity) -> HitChance {
         self.hit_chance_from(attacker, self.pos(attacker), target)
     }
@@ -1821,7 +1912,8 @@ impl Game {
         let aim = if self.deck(attacker).is_some_and(|d| d.aimed) { AIM_BONUS } else { 0 };
         let brace = if self.deck(target).is_some_and(|d| d.braced) { BRACE_MODIFIER } else { 0 };
         let mutation = if self.has_bonus(attacker, Bonus::Eye) { mutation::EYE_HIT } else { 0 };
-        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace).with_mutation(mutation)
+        let lens = if self.has_upgrade(attacker, Upgrade::Lens) { LENS_HIT } else { 0 };
+        HitChance::new(BASE_HIT, cover, flank, height, distance, aim, brace).with_mutation(mutation).with_lens(lens)
     }
 
     /// One roll in 0..=99 from the seeded `rng`. In tests, forced rolls come first.
@@ -2241,7 +2333,8 @@ impl Game {
     }
 
     /// The active squad unit salvages the wreck under it: its hand goes to the discard pile, then it
-    /// takes `SALVAGE_CARDS` cards of the wreck content into the hand. No randomness.
+    /// takes `SALVAGE_CARDS` cards of the wreck content into the hand. The squad gets
+    /// `gear::SALVAGE_MINERALS` minerals. No randomness.
     fn salvage(&mut self) -> String {
         let e = self.active_unit();
         let (name, here) = (self.unit(e).name.clone(), self.pos(e));
@@ -2252,10 +2345,14 @@ impl Game {
         let old = deck.discard_hand();
         deck.hand.extend_from_slice(&new);
         let ap = self.spend_ap(e, Action::SALVAGE_AP);
+        self.materials.minerals += gear::SALVAGE_MINERALS;
         let old = if old.is_empty() { "no cards".to_string() } else { card_keys(&old) };
         let msg = format!(
-            "{name} salvages the wreck at {here}: new cards in hand: {}; discarded: {old}. AP left: {ap}.",
-            card_keys(&new)
+            "{name} salvages the wreck at {here}: new cards in hand: {}; discarded: {old}; {:+} minerals. Squad \
+             minerals: {}. AP left: {ap}.",
+            card_keys(&new),
+            gear::SALVAGE_MINERALS,
+            self.materials.minerals
         );
         self.log(msg.clone());
         msg
@@ -2394,7 +2491,8 @@ impl Game {
     /// Does a `go` of the active squad unit to `to` (checked by `act`): one normal `move` per
     /// path step, each with its own event, fog update and wake-ups. Stops when the unit reaches
     /// `to`, has no AP left, a hostile that was not in sight before the step is in sight, an
-    /// enemy in sight woke, or the next step is not possible. Logs and returns a summary that
+    /// enemy in sight woke, the apex starts to hunt (in sight or not), or the next step is not
+    /// possible. Logs and returns a summary that
     /// names every reason for the stop. When the whole path is longer than the hex distance, the
     /// summary has `Route: 7 steps (straight distance 4).` before the reasons.
     fn go(&mut self, to: Hex) -> String {
@@ -2416,6 +2514,7 @@ impl Game {
                 break;
             }
             let in_sight_before = self.enemies_in_sight();
+            let hunted_before = self.apex_state() == ApexState::Hunting;
             let dormant_before: Vec<Entity> = self.units.iter().copied().filter(|x| self.is_unaware(*x)).collect();
             self.apply(&mv);
             steps += 1;
@@ -2428,8 +2527,15 @@ impl Game {
             seen.extend(self.enemies_in_sight().into_iter().filter(|x| !in_sight_before.contains(x)));
             let woke: Vec<Entity> =
                 self.by_id(seen.into_iter().filter(|x| dormant_before.contains(x) && !self.is_unaware(*x)).collect());
+            // The start of the hunt is always logged, so this stop tells nothing new. It has no position.
+            let hunt_starts = self.apex_state() == ApexState::Hunting
+                && !hunted_before
+                && !woke.iter().any(|x| self.is_apex(*x));
             if self.pos(e) == to {
                 stops.push(format!("reached {to}"));
+            }
+            if hunt_starts {
+                stops.push(format!("the {APEX_NAME} starts hunting"));
             }
             if !new_in_sight.is_empty() {
                 stops.push(format!("enemy now in sight: {}", labels(new_in_sight)));
@@ -2832,8 +2938,9 @@ impl Game {
                         };
                         format!(
                             "Salvage the wreck: {old}take {} into the hand. The new cards stay in the deck of this unit \
-                             for the run.",
-                            card_keys(&[content; SALVAGE_CARDS])
+                             for the run. {:+} squad minerals.",
+                            card_keys(&[content; SALVAGE_CARDS]),
+                            gear::SALVAGE_MINERALS
                         )
                     }
                     Action::Repair => format!(
@@ -3105,6 +3212,23 @@ impl Game {
         self.is_landing(self.pos(self.active_unit())) && (self.turn_started_off_landing || !self.apex_alive)
     }
 
+    /// `OPEN TURN: Ada has 0 AP on a landing-zone hex. The turn stays open for 'extract'. ...` while the
+    /// turn of the active squad unit is open at 0 AP (`may_extract_at_zero_ap`). Else `None`.
+    pub fn open_turn_note(&self) -> Option<String> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        let e = self.active_unit();
+        if self.unit(e).faction != Faction::Squad || self.vitals(e).ap > 0 || !self.may_extract_at_zero_ap() {
+            return None;
+        }
+        let name = &self.unit(e).name;
+        Some(format!(
+            "OPEN TURN: {name} has 0 AP on a landing-zone hex. The turn stays open for 'extract'. Use 'extract' or \
+             'end_turn'."
+        ))
+    }
+
     /// What the squad can see now that decides whether a batch of actions goes on
     /// (`batch_stop_reason`). Holds only what players see.
     pub fn batch_watch(&self) -> BatchWatch {
@@ -3228,12 +3352,12 @@ impl Game {
             Action::Mine { at } => {
                 // No roll: mining always works and uses no rng.
                 self.map.set(at, Terrain::Scrub);
-                self.minerals += Self::MINERALS_PER_ROCK;
+                self.materials.minerals += Self::MINERALS_PER_ROCK;
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!(
                     "{name} mines the rock at {at}: it breaks into scrub (passable, cover {COVER_SCRUB}). \
                      Squad minerals: {}. AP left: {ap}.",
-                    self.minerals
+                    self.materials.minerals
                 );
                 self.log(msg.clone());
                 msg
@@ -3521,6 +3645,7 @@ impl Game {
              -{HEIGHT_BONUS} if the target stands on a ridge and the attacker does not; \
              distance {DISTANCE_PENALTY} per hex beyond the first; \
              aim {AIM_BONUS:+}; brace {BRACE_MODIFIER:+}; mutation {:+} if the attacker has Lens Eye; \
+             lens {LENS_HIT:+} if the mech of the attacker has the lens upgrade (from the ship); \
              clamped to {MIN_HIT}..{MAX_HIT}; \
              the same rules apply to enemy attacks on the squad (enemies flank for each other too).",
             mutation::EYE_HIT
@@ -3560,7 +3685,8 @@ impl Game {
              (0, 0) and does not attack; it does not count as an awake enemy for the card discard. It starts to hunt when \
              a squad unit comes within {} hexes of it or when it is damaged, and then it hunts the squad for the rest of \
              the game. CARAPACE: each squad hit on it (attack or jab) does {APEX_CARAPACE} less damage; each mutation \
-             level of the attacker ignores 1 point of the carapace; the minimum is {} damage; a harpoon (see \
+             level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
+             more; the minimum is {} damage; a harpoon (see \
              WRECK SALVAGE) ignores the carapace. So grow before you hunt: an attack ({} damage) does {} damage at mutation level \
              0, 1, 2. While it is alive and out of sight, the APEX SIGN line gives its direction (sectors as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ \
              hexes) from the nearest squad unit.\n",
@@ -3571,6 +3697,7 @@ impl Game {
             apex::APEX_RANGE,
             apex::ROAM_MIN_DISTANCE,
             Self::ALERT_RANGE,
+            gear::PIERCER_POINTS,
             apex::MIN_APEX_HIT,
             Self::SQUAD_DAMAGE,
             [0, 1, 2].map(|level| apex::hit_damage(Self::SQUAD_DAMAGE, level).to_string()).join(", ")
@@ -3586,12 +3713,13 @@ impl Game {
              wreck that is not salvaged, also when the hex is unseen: the walk then treats unseen hexes \
              as free and stops when the next step is not possible (then send it again: it finds a new way). On the \
              wreck, 'salvage' ({} AP, squad only, one time for each wreck): the unit discards its hand and takes {SALVAGE_CARDS} new cards of the content into its hand; they \
-             stay in its deck for the run. harpoon = {HARPOON_DAMAGE} damage within {HARPOON_RANGE} hexes, and it ignores \
+             stay in its deck for the run; the squad also gets {:+} minerals. harpoon = {HARPOON_DAMAGE} damage within {HARPOON_RANGE} hexes, and it ignores \
              the carapace of the {APEX_NAME}; patch = {PATCH_HP:+} HP.\n",
             wreck::WRECK_CONTENTS.len(),
             wreck::WRECK_MIN_DISTANCE,
             wreck::WRECK_MAX_DISTANCE,
-            Action::SALVAGE_AP
+            Action::SALVAGE_AP,
+            gear::SALVAGE_MINERALS
         )
     }
 
@@ -3621,6 +3749,20 @@ impl Game {
             mutation::OFFER_SIZE,
             Action::MUTATE_AP,
             Bonus::all_rules()
+        )
+    }
+
+    /// `MATERIALS: ...`: the sources of the materials and what happens to them.
+    fn material_rules() -> String {
+        format!(
+            "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling = {:+} bio material (a turned \
+             pilot gives none); the destroyed {APEX_NAME} = {:+} apex parts. VICTORY and RETREAT carry them to the ship; \
+             DEFEAT loses them. On the ship they pay analysis, research and mech upgrades. A mech without a line \
+             'upgrades' in UNITS is a basic mech.\n",
+            Self::MINERALS_PER_ROCK,
+            gear::SALVAGE_MINERALS,
+            gear::BLIGHTLING_BIO,
+            gear::APEX_PARTS
         )
     }
 
@@ -3686,6 +3828,7 @@ impl Game {
                         .get::<Mutation>(*e)
                         .filter(|_| !self.is_turned(*e))
                         .map(|m| m.offer.clone()),
+                    upgrades: self.world.get::<Upgrades>(*e).map(|u| u.0.clone()),
                 }
             })
             .collect();
@@ -3695,7 +3838,9 @@ impl Game {
             outcome: self.outcome,
             active_unit: active.map(|e| self.unit(e).id),
             turn_order: self.order.iter().map(|e| self.in_sight(*e).then(|| self.unit(*e).id)).collect(),
-            minerals: self.minerals,
+            minerals: self.materials.minerals,
+            bio: self.materials.bio,
+            apex_parts: self.materials.apex_parts,
             blight: BlightView { level: self.blight, limit: TURN_LIMIT, rounds_left: self.blight_rounds_left() },
             repair: RepairView {
                 ap_cost: REPAIR_AP,
@@ -3834,7 +3979,7 @@ impl Game {
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
-             into sight or wakes; not in the actions list; it also accepts a wreck, see WRECK SALVAGE); \
+             into sight or wakes, or when the {APEX_NAME} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -3881,6 +4026,7 @@ impl Game {
         out += &Self::apex_rules();
         out += &Self::wreck_rules();
         out += &Self::blight_rules();
+        out += &Self::material_rules();
         out += &format!(
             "Goal: destroy the {APEX_NAME}, then extract every living squad unit at the landing zone (L) with \
              'extract'. The run ends when no squad unit is left on the map: VICTORY when the {APEX_NAME} is dead and at \
@@ -3945,6 +4091,10 @@ impl Game {
                 let offer = if m.offer.is_empty() { String::new() } else { format!(" | offer: {}", m.offer_actions()) };
                 out += &format!("      bonuses: {}{offer}\n", bonus_keys(&m.bonuses));
             }
+            // The upgrades of the mech; no line without one.
+            if let Some(Upgrades(list)) = self.world.get::<Upgrades>(*e).filter(|u| !u.0.is_empty()) {
+                out += &format!("      upgrades: {}\n", upgrade_keys(list));
+            }
         }
         let hidden = self.units.iter().filter(|e| !self.in_sight(**e)).count();
         if hidden > 0 && self.outcome.is_none() {
@@ -3953,9 +4103,9 @@ impl Game {
         // Units that turn into enemies soon; no line when there are none.
         out += &self.blight_warnings_text();
         out += &format!(
-            "SQUAD MINERALS: {} (collected by mining; kept if the squad extracts: they go to the ship (not used in this \
-             fight))\n",
-            self.minerals
+            "SQUAD MATERIALS: {} (not used in this fight; they go to the ship when at least 1 unit extracts, a \
+             DEFEAT loses them)\n",
+            self.materials
         );
         // What each enemy in sight will attack next; nothing when the game is over.
         out += &self.threats_text();
@@ -4312,6 +4462,9 @@ impl Game {
             if let Some(mutation) = self.world.get::<Mutation>(*e) {
                 copy.insert(mutation.clone());
             }
+            if let Some(upgrades) = self.world.get::<Upgrades>(*e) {
+                copy.insert(upgrades.clone());
+            }
             if self.is_unaware(*e) {
                 copy.insert(Dormant);
             }
@@ -4338,7 +4491,7 @@ impl Game {
             map: self.map.clone(),
             events: self.events.clone(),
             outcome: self.outcome,
-            minerals: self.minerals,
+            materials: self.materials,
             fog: self.fog.clone(),
             landing: self.landing.clone(),
             wrecks: self.wrecks.clone(),
@@ -4370,6 +4523,9 @@ mod tests {
 
     /// Slice 11: `repair`, the kill warning, the texts of Regrowth and the bonus levels.
     mod repair_tests;
+
+    /// Slice 12: materials, mech upgrades, the stop of `go` at the start of the hunt, the open turn note.
+    mod gear_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -4813,7 +4969,8 @@ mod tests {
                 distance: 0,
                 aim: 0,
                 brace: 0,
-                mutation: 0
+                mutation: 0,
+                lens: 0
             }
         );
         let info = g.legal_actions().into_iter().find(|a| a.action == "attack 4").unwrap();
@@ -5246,7 +5403,10 @@ mod tests {
         kill_apex(&mut g);
         // The kill alone does not end the game.
         assert_eq!(g.outcome(), None);
-        assert_eq!(*g.test_event_texts().last().unwrap(), "The Brassback is destroyed. Return to the landing zone.");
+        assert!(g.test_event_texts().ends_with(&[
+            "The Brassback is destroyed. Return to the landing zone.",
+            "The squad collects 2 apex parts. Squad materials: minerals 0, bio material 0, apex parts 2."
+        ]));
         assert!(g.render_text().contains("\nENEMIES: 6 remain (the Brassback is dead: extract to win) | in sight: 0"));
         assert!(
             info_for(&g, "extract").description.ends_with("The Brassback is dead (VICTORY if the run ended now).")
@@ -5258,7 +5418,7 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"VICTORY: the Brassback is destroyed and 3 squad units extracted. Minerals carried home: 0.")
+            Some(&"VICTORY: the Brassback is destroyed and 3 squad units extracted. Materials carried home: minerals 0, bio material 0, apex parts 2.")
         );
         assert!(g.legal_actions().is_empty());
         assert_eq!(g.act(&Action::EndTurn), Err("The game is over: victory.".to_string()));
@@ -5281,7 +5441,7 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"VICTORY: the Brassback is destroyed and 1 squad unit extracted. Minerals carried home: 0.")
+            Some(&"VICTORY: the Brassback is destroyed and 1 squad unit extracted. Materials carried home: minerals 0, bio material 0, apex parts 2.")
         );
     }
 
@@ -5298,8 +5458,8 @@ mod tests {
         assert_eq!(
             g.test_event_texts().last(),
             Some(
-                &"RETREAT: 3 squad units extracted, but the Brassback is alive. A retreat is not a win. Minerals \
-                  carried home: 0."
+                &"RETREAT: 3 squad units extracted, but the Brassback is alive. A retreat is not a win. Materials \
+                  carried home: minerals 0, bio material 3, apex parts 0."
             )
         );
         assert_eq!(g.act(&Action::EndTurn), Err("The game is over: retreat.".to_string()));
@@ -6554,8 +6714,8 @@ mod tests {
             "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +10 if another unit of the \
              attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
              does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
-             the first; aim +20; brace -20; mutation +10 if the attacker has Lens Eye; clamped to 5..95; the same \
-             rules apply to enemy attacks on the squad (enemies flank for each other too)."
+             the first; aim +20; brace -20; mutation +10 if the attacker has Lens Eye; lens +5 if the mech of the \
+             attacker has the lens upgrade (from the ship); clamped to 5..95; the same rules apply to enemy attacks on the squad (enemies flank for each other too)."
         );
         assert!(
             lines[rules + 1].ends_with(
@@ -7140,11 +7300,11 @@ mod tests {
             ),
             "{rules}"
         );
-        assert!(text.contains("SQUAD MINERALS: 0"), "{text}");
+        assert!(text.contains("SQUAD MATERIALS: minerals 0,"), "{text}");
         let minerals = lines
             .iter()
-            .position(|l| *l == "SQUAD MINERALS: 0 (collected by mining; kept if the squad extracts: they go to the ship (not used in this fight))")
-            .expect("a SQUAD MINERALS line");
+            .position(|l| *l == "SQUAD MATERIALS: minerals 0, bio material 0, apex parts 0 (not used in this fight; they go to the ship when at least 1 unit extracts, a DEFEAT loses them)")
+            .expect("a SQUAD MATERIALS line");
         // After the UNITS list, before the map.
         let units = lines.iter().position(|l| l.starts_with("UNITS (")).expect("UNITS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
@@ -7158,7 +7318,7 @@ mod tests {
         let before = rocks(&g);
         g.test_act("mine 1 -1");
         let text = g.render_text();
-        assert!(text.contains("SQUAD MINERALS: 1 (collected by mining; kept if the squad extracts: they go to the ship (not used in this fight))\n"), "{text}");
+        assert!(text.contains("SQUAD MATERIALS: minerals 1, bio material 0, apex parts 0 (not used in this fight; they go to the ship when at least 1 unit extracts, a DEFEAT loses them)\n"), "{text}");
         assert_eq!(g.snapshot()["minerals"], 1);
         assert_eq!(rocks(&g), before - 1);
         assert_eq!(g.map.get(ROCK), Some(Terrain::Scrub));
@@ -7793,9 +7953,9 @@ mod tests {
         assert_eq!(lines[header], THREATS_HEADER);
         assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
 
-        // Right after SQUAD MINERALS: the header, one line per enemy by id, the SIGNS or FAR SIGN line
+        // Right after SQUAD MATERIALS: the header, one line per enemy by id, the SIGNS or FAR SIGN line
         // of the hidden enemies, the WRECKS line, a blank line, MAP.
-        let minerals = lines.iter().position(|l| l.starts_with("SQUAD MINERALS:")).expect("SQUAD MINERALS");
+        let minerals = lines.iter().position(|l| l.starts_with("SQUAD MATERIALS:")).expect("SQUAD MATERIALS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(minerals < header && header < map, "{text}");
         assert_eq!(header, minerals + 1, "{text}");
@@ -7948,8 +8108,8 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         let text = g.render_text();
         assert!(!text.lines().any(|l| l.starts_with("THREATS")), "{text}");
-        // SQUAD MINERALS is still followed by the blank line and MAP.
-        assert!(text.contains("(not used in this fight))\n\nMAP "), "{text}");
+        // SQUAD MATERIALS is still followed by the blank line and MAP.
+        assert!(text.contains(", a DEFEAT loses them)\n\nMAP "), "{text}");
         assert_eq!(g.snapshot()["threats"], serde_json::json!([]));
     }
 
@@ -8064,7 +8224,8 @@ mod tests {
             texts,
             [
                 msg.as_str(),
-                "VICTORY: the Brassback is destroyed and 1 squad unit extracted. Minerals carried home: 0."
+                "VICTORY: the Brassback is destroyed and 1 squad unit extracted. Materials carried home: minerals 0, bio \
+                 material 3, apex parts 0."
             ]
         );
         assert!(!texts.iter().any(|t| t.contains("ends the turn")), "{texts:?}");
@@ -9099,6 +9260,7 @@ mod tests {
             "BLIGHT:",
             "TURNING:",
             "MUTATION:",
+            "MATERIALS:",
             "Goal:",
         ];
         for prefix in rules {
@@ -9881,17 +10043,17 @@ mod tests {
                 g.test_act("extract");
             }
             let last = *g.test_event_texts().last().unwrap();
-            assert!(last.starts_with(title) && last.ends_with(" Minerals carried home: 1."), "{last}");
+            assert!(last.starts_with(title) && last.ends_with(" Materials carried home: minerals 1, bio material 0, apex parts 0."), "{last}");
             let first = g.render_text().lines().next().unwrap().to_string();
-            assert!(first.starts_with("GAME OVER: ") && first.contains("Minerals carried home: 1."), "{first}");
+            assert!(first.starts_with("GAME OVER: ") && first.contains("Materials carried home: minerals 1, bio material 0, apex parts 0."), "{first}");
             assert_eq!(g.snapshot()["minerals"], 1);
         }
         let mut g = open_game();
-        g.minerals = 2;
+        g.materials.minerals = 2;
         for id in 1..=3 {
             g.test_damage(id, 99);
         }
-        assert_eq!(*g.test_event_texts().last().unwrap(), "DEFEAT: all squad units are destroyed or turned. Minerals lost: 2.");
+        assert_eq!(*g.test_event_texts().last().unwrap(), "DEFEAT: all squad units are destroyed or turned. Materials lost: minerals 2, bio material 0, apex parts 0.");
     }
 
     /// `sign_policy`, but with no normal sign the active unit walks in the direction of the far

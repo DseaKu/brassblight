@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 08:07 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 08:25 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 08:07: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟢 **RUNNING**: cycle 0028, commit (since 08:25, 0 min)
 
-**Next step:** Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go`
+**Next step:** Slice 13: add the black market with new mechs and new pilots
 
-**This run:** started 2026-12-24 04:01, 1 cycles finished, usage $6.77 of $40, time 4 h 06 min of 8 h.  
-**Today:** usage $37.53.  
-**Subscription:** session 18% (resets 2026-12-24 12:50, threshold 85%), week 42% (resets 2026-12-29 04:00, threshold 90%). Measured 08:07.
+**This run:** started 2026-12-24 08:08, 1 cycles finished, usage $7.31 of $40, time 18 min of 8 h.  
+**Today:** usage $44.84.  
+**Subscription:** session 40% (resets 2026-12-24 12:50, threshold 85%), week 44% (resets 2026-12-29 04:00, threshold 90%). Measured 08:25.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
 | 0027 | 2026-12-24 07:52 | 16 min | ok | $5.52 (1x) | $0.68 | $0.57 | **$6.77** | Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go` |
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
 | 0025 | 2026-12-24 03:18 | 19 min | ok | $6.76 (1x) | $1.21 | $0.70 | **$8.67** | Slice 10: complete mutation, a local discard rule, and two safety fixes |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 08:07 (local time on the dev PC). Written by the harness; do
 | 0019 | 2026-12-13 18:36 | 14 min | ok | $4.28 (1x) | $1.14 | $0.36 | **$5.78** | Slice 4: dormant enemies keep hands, shorter contact distance, batched `act`, compact `act` output |
 | 0018 | 2026-12-12 08:42 | 17 min | ok | $6.98 (1x) | $0.72 | $0.25 | **$7.95** | Expedition slice 3: readable signs, a short fight pace, a mutation counter and a legible hand |
 | 0017 | 2026-12-12 08:24 | 18 min | ok | $7.49 (1x) | $0.46 | $0.30 | **$8.25** | Expedition slice 2: multi-hex `go`, scouting signs, fog fixes, keep cards when no enemy is in sight |
-| 0016 | 2026-12-11 09:03 | 22 min | ok | $7.27 (1x) | $0.31 | $0.26 | **$7.84** | Expedition slice 1 — large map, fog of war, dormant enemies, extraction |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 4 | $37.53 | 1 h 40 min | 3 h 50 min |
+| 2026-12-24 | 5 | $44.84 | 2 h 02 min | 3 h 50 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,13 +43,13 @@ _Updated 2026-12-24 08:07 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 6 | $40.23 | 37% | 15 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 20% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 13% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 6 | $4.24 | 4% | 2 min |
-| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 13% | 3 min |
+| builder | claude-opus-5-6 / medium | 7 | $45.66 | 39% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 19% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 12% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 7 | $4.97 | 4% | 2 min |
+| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 12% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 36 | $9.88 | 9% | 2 min |
+| player | haiku / low | 40 | $11.02 | 9% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 3% | 1 min |
 
 ---

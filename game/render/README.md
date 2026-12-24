@@ -70,8 +70,9 @@ Options:
   actions, and an `--actions` file accepts them), the last 10 events, and the result of your
   last input. When the game is over, the panel shows VICTORY (the Brassback is dead and at least 1
   squad unit extracted), RETREAT (extracted while the Brassback is alive; not a win) or DEFEAT.
-  The outcome event in the event list gives the minerals: carried home after a VICTORY or RETREAT,
-  lost after a DEFEAT (all squad units are destroyed or turned).
+  The outcome event in the event list gives the materials (minerals, bio material, apex parts): carried
+  home after a VICTORY or RETREAT, lost after a DEFEAT (all squad units are destroyed or turned). The
+  render mode has no ship: it is always one expedition without upgrades.
 - **Mutation:** the mutation of a squad unit is the blight + 2 for each of its own kills. From 12 on
   the panel shows `unstable`: Regrowth stops. From 15 on it shows `turns next`: the unit turns into an
   enemy at the start of its next turn. The blight takes no HP. The JSON state also has

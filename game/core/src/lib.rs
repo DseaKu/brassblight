@@ -2,8 +2,10 @@
 
 mod ai;
 pub mod apex;
+pub mod campaign;
 pub mod cards;
 pub mod game;
+pub mod gear;
 pub mod hex;
 pub mod map;
 pub mod mutation;
@@ -12,8 +14,10 @@ pub mod vision;
 pub mod wreck;
 
 pub use apex::{ApexSign, ApexState};
+pub use campaign::{Campaign, CampaignWatch, ExpeditionReport, ShipAction, ShipActionInfo};
 pub use cards::{Card, Deck};
 pub use game::{Action, ActionInfo, BatchWatch, Event, Faction, Game, HitChance, Outcome, SPEED_RULE};
+pub use gear::{Materials, SquadMember, Upgrade};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain};
 pub use mutation::Bonus;

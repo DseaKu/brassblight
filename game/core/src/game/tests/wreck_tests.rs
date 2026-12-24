@@ -185,7 +185,8 @@ fn salvage_gives_two_cards_and_discards_the_hand() {
     let msg = g.test_act("salvage");
     assert_eq!(
         msg,
-        "Ada salvages the wreck at (-6, 0): new cards in hand: harpoon, harpoon; discarded: aim, jab. AP left: 2."
+        "Ada salvages the wreck at (-6, 0): new cards in hand: harpoon, harpoon; discarded: aim, jab; +2 minerals. \
+         Squad minerals: 2. AP left: 2."
     );
     assert_eq!(g.test_event_texts().last(), Some(&msg.as_str()));
     let deck = g.test_deck(1);

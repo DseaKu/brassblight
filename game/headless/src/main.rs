@@ -1,11 +1,11 @@
 //! Brassblight headless game as an MCP server over stdio.
-//! One process = one game instance. Player agents see only these tools:
-//! observe, actions, act, log.
+//! One process = one campaign: it starts on the ship, and `launch` starts an expedition. Player agents
+//! see only these tools: observe, actions, act, log.
 //!
 //! Usage: brassblight-headless [--seed N] [--log PATH] [--max-calls N] [--max-actions N]
 //! After a limit is reached, every tool answers with SESSION OVER.
 
-use brassblight_core::{Action, Game};
+use brassblight_core::{Action, Campaign, Game};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -14,13 +14,14 @@ use std::path::Path;
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 
 struct Session {
-    game: Game,
+    campaign: Campaign,
     log: Option<File>,
     calls: u64,
     actions: u64,
     max_calls: u64,
     max_actions: u64,
-    game_over_logged: bool,
+    /// Finished expeditions that have a `game_over` entry in the log.
+    game_overs_logged: usize,
 }
 
 const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached. Stop playing and write your report now.";
@@ -29,7 +30,7 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) and one apex monster, the Brassback [10] ('A' on the map), somewhere on it. Goal: destroy the Brassback, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The run ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the Brassback is alive, DEFEAT when all squad units are destroyed or turned into enemies. Blightling kills are optional: they give mutation. The Brassback is strong: it has much more HP than a Blightling, and its carapace takes 2 damage off each squad hit (minimum 1 damage); each mutation level of the attacker ignores 1 point of the carapace, so grow before you hunt. At the start it roams: it moves 1 hex per turn, stays 6 or more hexes away from (0, 0) and does not attack. It starts to hunt when a squad unit comes within 4 hexes of it or when it is damaged; then it hunts for the rest of the game. The events always say when its hunt starts ('The Brassback starts hunting.' when it is out of sight). While it is alive and out of sight, the APEX SIGN line gives its direction and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank (a wreck that is not salvaged shows as W, also there); each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. If no sign shows, a far sign shows the nearest hidden enemy, from the first turn on. The FAR SIGN line gives a direction and a distance band (7-9, 10-12 or 13+ hexes). SIGNS and FAR SIGN never show the Brassback. Blightlings start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows the number of KILLS, the state of the Brassback (APEX roaming, hunting or dead) and the BLIGHT counter ('BLIGHT 5/15 (rises each round; ...)'): it rises by 1 at the start of each round from round 6 (round 6 = 1) up to 15 (round 20); at 15 each squad unit turns into an enemy at the start of its turn, so do not stay on the planet too long. Mutation makes your units stronger, but too much mutation turns them into enemies: the mutation of a squad unit (in UNITS: 'mutation 5/15 (level 1, next at 6)') is the BLIGHT level plus 2 for each enemy that this unit destroyed itself (the last hit). At mutation 3, 6 and 9 the unit reaches a mutation level and gets an offer of 3 bonuses; 'mutate <key>' (0 AP, only the active unit, e.g. 'mutate hide') chooses one, and the offer stays until the unit chooses. The keys: hide (+4 max HP and +4 HP), claw (+1 damage on the basic attack), eye (+10 to hit), plates (each enemy hit does 1 less damage), heart (+1 max AP, -2 speed, from the next turn or round on), regrow (+1 HP at the start of each turn, only below mutation 12). From mutation 12 on a unit is unstable ('mutation 13 (unstable, turns at 15, level 3)'). A unit whose own mutation is 15 or more at the start of its turn turns into an enemy, so a unit with kills turns earlier than the BLIGHT counter says. A kill during a turn does not turn the unit at once: it can still act and extract in that turn. An attack, jab or harpoon in the actions list that can kill ends with a warning when the mutation after the kill is 12 or more, e.g. '[a kill gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]'. A turned pilot (e.g. 'Turned Ada [1]', X, Y or Z on the map for unit 1, 2 or 3) stays on its hex, keeps its HP, damage, range, AP and bonuses, has no cards, gives no sight and hunts the squad from the same turn on; you can attack it, and its kill is a normal kill. A BLIGHT WARNING line names a unit that turns into an enemy this round, next round, or before the unit can reach the landing zone, with the round in which it turns (at the start of its turn, before it can act) and the number of turns to the landing zone. The LANDING ZONE line under the map lists the landing hexes and the units on them. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex, or toward a wreck that is not salvaged (also on an unseen hex; the path then treats unseen hexes as open): one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes; when the way is longer than the straight distance, the result says so ('Route: 7 steps (straight distance 4).'). go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy in sight of the squad is 6 hexes or less from the unit, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy does not count; with no awake enemy in sight within 6 hexes the unit keeps them and only tops up to 2; it also keeps them when no awake enemy in sight was within 6 hexes at the start of its turn and it has fewer than 2 AP left (an enemy came near or woke during the turn); a card costs 1 AP (aim, brace, jab, harpoon, patch). 'play aim' works only with 2 or more AP and an enemy in sight. 3 crashed mechs lie 5-8 hexes from (0, 0). The WRECKS line shows the hex and the content of each one from the start (W on the map), also on unseen hexes. 'salvage' (1 AP, squad only) works on the hex of a wreck that is not salvaged: the unit discards its hand and takes 2 cards of the wreck (2 harpoon or 2 patch) into its hand; the cards stay in its deck, and each wreck works once. A unit gets harpoon and patch only from a wreck, but it can play them on any hex. Harpoon: 'play harpoon <unit id>' on an enemy in sight within 3 hexes, 4 damage with the normal hit chance, and it ignores the carapace of the Brassback. Patch: 'play patch <unit id>' gives +4 HP (up to the max HP) to the unit itself or to an adjacent squad unit that has lost HP. 'repair' (2 AP, squad only, on any hex, no card): the active unit restores up to 4 HP to itself, not above its max HP; it is legal only below max HP and when no awake enemy in sight is 6 hexes or less from the unit (a dormant enemy does not count), so repair between fights. 'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack, and with a MUTATION line when the active unit has a free bonus to choose. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral (minerals are not used in this fight; the squad carries them to the ship when it extracts, and a defeat loses them); scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'salvage', 'repair', 'mutate hide', 'extract', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, the Brassback starts hunting (also out of sight), an awake enemy comes into sight, the Brassback comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the Brassback is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a repair or an extract when the turn passed to another unit by itself since the previous action (not after an end_turn; 'extract; extract' extracts two units; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. After the death of the Brassback, a RETURN line at the end of the actions list gives the next call that brings the squad to the landing zone (send it, then read the new RETURN line). In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]', and one with no enemy in range ends with '[no target in range now: aim ends with this turn]'. In the actions list, a move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. Speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn (a turned pilot with Steam Heart: up to 4). When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game. The session starts on the ship, and 'launch' starts the expedition. The campaign has two phases: ship and expedition. ON THE SHIP you pay for mech upgrades with materials (minerals, bio material, apex parts); a new campaign has 4 minerals and 2 bio material. 'analyse <minerals|bio|apex>' unlocks research; 'research <plating|lens|piston|piercer>' unlocks the upgrade; 'fit <key> <unit id>' (1 mineral) puts it on one mech (2 slots for each mech, no upgrade two times on one mech). Each analysis and each research works once. plating = +3 max HP, lens = +5 to hit on attack, jab and harpoon, piston = +1 damage on the basic attack, piercer = the attacks of this mech ignore 1 carapace point of the Brassback. A good first call on the ship: act \"analyse minerals; research plating; fit plating 1; launch\". The actions tool lists the ship actions with costs, and the locked ones with the reason. When an expedition ends, you are on the ship again: VICTORY and RETREAT add the collected materials to the stock, DEFEAT loses them (the stock stays). Then 'launch' starts the next expedition on a new map, so the session goes on after an expedition. An extracted pilot keeps the mech and its upgrades; a dead or turned pilot is lost with the mech and its upgrades, and a free recruit with a basic mech gets the place (same id, stats and deck, new name). Mutation, bonuses, new cards and HP loss do not go to the next expedition. Materials of an expedition: 'mine' = 1 mineral, 'salvage' = 2 minerals, a destroyed Blightling = 1 bio material (a turned pilot gives none), the destroyed Brassback = 2 apex parts. IN AN EXPEDITION: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) and one apex monster, the Brassback [10] ('A' on the map), somewhere on it. Goal: destroy the Brassback, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. The expedition ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the Brassback is alive, DEFEAT when all squad units are destroyed or turned into enemies. Blightling kills are optional: they give mutation. The Brassback is strong: it has much more HP than a Blightling, and its carapace takes 2 damage off each squad hit (minimum 1 damage); each mutation level of the attacker ignores 1 point of the carapace, so grow before you hunt. At the start it roams: it moves 1 hex per turn, stays 6 or more hexes away from (0, 0) and does not attack. It starts to hunt when a squad unit comes within 4 hexes of it or when it is damaged; then it hunts for the rest of the game. The events always say when its hunt starts ('The Brassback starts hunting.' when it is out of sight). While it is alive and out of sight, the APEX SIGN line gives its direction and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank (a wreck that is not salvaged shows as W, also there); each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. If no sign shows, a far sign shows the nearest hidden enemy, from the first turn on. The FAR SIGN line gives a direction and a distance band (7-9, 10-12 or 13+ hexes). SIGNS and FAR SIGN never show the Brassback. Blightlings start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows the number of KILLS, the state of the Brassback (APEX roaming, hunting or dead) and the BLIGHT counter ('BLIGHT 5/15 (rises each round; ...)'): it rises by 1 at the start of each round from round 6 (round 6 = 1) up to 15 (round 20); at 15 each squad unit turns into an enemy at the start of its turn, so do not stay on the planet too long. Mutation makes your units stronger, but too much mutation turns them into enemies: the mutation of a squad unit (in UNITS: 'mutation 5/15 (level 1, next at 6)') is the BLIGHT level plus 2 for each enemy that this unit destroyed itself (the last hit). At mutation 3, 6 and 9 the unit reaches a mutation level and gets an offer of 3 bonuses; 'mutate <key>' (0 AP, only the active unit, e.g. 'mutate hide') chooses one, and the offer stays until the unit chooses. The keys: hide (+4 max HP and +4 HP), claw (+1 damage on the basic attack), eye (+10 to hit), plates (each enemy hit does 1 less damage), heart (+1 max AP, -2 speed, from the next turn or round on), regrow (+1 HP at the start of each turn, only below mutation 12). From mutation 12 on a unit is unstable ('mutation 13 (unstable, turns at 15, level 3)'). A unit whose own mutation is 15 or more at the start of its turn turns into an enemy, so a unit with kills turns earlier than the BLIGHT counter says. A kill during a turn does not turn the unit at once: it can still act and extract in that turn. An attack, jab or harpoon in the actions list that can kill ends with a warning when the mutation after the kill is 12 or more, e.g. '[a kill gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]'. A turned pilot (e.g. 'Turned Ada [1]', X, Y or Z on the map for unit 1, 2 or 3) stays on its hex, keeps its HP, damage, range, AP and bonuses, has no cards, gives no sight and hunts the squad from the same turn on; you can attack it, and its kill is a normal kill. A BLIGHT WARNING line names a unit that turns into an enemy this round, next round, or before the unit can reach the landing zone, with the round in which it turns (at the start of its turn, before it can act) and the number of turns to the landing zone. The LANDING ZONE line under the map lists the landing hexes and the units on them. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a known (visible or remembered) hex, or toward a wreck that is not salvaged (also on an unseen hex; the path then treats unseen hexes as open): one move (1 AP) per step along the shortest known path without rock or ridge, up to its AP; it stops early when an enemy comes into sight or wakes, or when the Brassback starts hunting (also out of sight); when the way is longer than the straight distance, the result says so ('Route: 7 steps (straight distance 4).'). go is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy in sight of the squad is 6 hexes or less from the unit, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy does not count; with no awake enemy in sight within 6 hexes the unit keeps them and only tops up to 2; it also keeps them when no awake enemy in sight was within 6 hexes at the start of its turn and it has fewer than 2 AP left (an enemy came near or woke during the turn); a card costs 1 AP (aim, brace, jab, harpoon, patch). 'play aim' works only with 2 or more AP and an enemy in sight. 3 crashed mechs lie 5-8 hexes from (0, 0). The WRECKS line shows the hex and the content of each one from the start (W on the map), also on unseen hexes. 'salvage' (1 AP, squad only) works on the hex of a wreck that is not salvaged: the unit discards its hand and takes 2 cards of the wreck (2 harpoon or 2 patch) into its hand; the cards stay in its deck for this expedition, the squad gets +2 minerals, and each wreck works once. A unit gets harpoon and patch only from a wreck, but it can play them on any hex. Harpoon: 'play harpoon <unit id>' on an enemy in sight within 3 hexes, 4 damage with the normal hit chance, and it ignores the carapace of the Brassback. Patch: 'play patch <unit id>' gives +4 HP (up to the max HP) to the unit itself or to an adjacent squad unit that has lost HP. 'repair' (2 AP, squad only, on any hex, no card): the active unit restores up to 4 HP to itself, not above its max HP; it is legal only below max HP and when no awake enemy in sight is 6 hexes or less from the unit (a dormant enemy does not count), so repair between fights. 'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack, and with a MUTATION line when the active unit has a free bonus to choose. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral (materials are not used in the fight; the squad carries them to the ship when it extracts, and a defeat loses them); scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. An attack (2 AP) reaches enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; a recruit has the range of the place); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'salvage', 'repair', 'mutate hide', 'extract', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, after 'launch', when the expedition ends, an enemy in sight wakes, the Brassback starts hunting (also out of sight), an awake enemy comes into sight, the Brassback comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the Brassback is dead; then an OPEN TURN note shows; use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a repair or an extract when the turn passed to another unit by itself since the previous action (not after an end_turn; 'extract; extract' extracts two units; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. After the death of the Brassback, a RETURN line at the end of the actions list gives the next call that brings the squad to the landing zone (send it, then read the new RETURN line). In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]', and one with no enemy in range ends with '[no target in range now: aim ends with this turn]'. In the actions list, a move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. Speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn (a turned pilot with Steam Heart: up to 4). When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
 
 /// The most actions in one `act` call (separated by `;`).
 const MAX_BATCH: usize = 6;
@@ -56,6 +57,10 @@ fn legal_actions_text(game: &Game) -> Option<String> {
     for note in game.action_notes() {
         text += &format!("{note}\n");
     }
+    // The turn is open at 0 AP on the landing zone.
+    if let Some(note) = game.open_turn_note() {
+        text += &format!("{note}\n");
+    }
     // After the death of the apex: the way back to the landing zone as one batch.
     if let Some(hint) = game.return_hint() {
         text += &format!("{hint}\n");
@@ -75,52 +80,51 @@ impl Session {
         }
     }
 
-    /// Texts of all game events from index `first` on.
+    /// Texts of all events from index `first` on.
     fn event_texts(&self, first: usize) -> Vec<String> {
-        self.game.events()[first..].iter().map(|e| e.text.clone()).collect()
+        self.campaign.events()[first..].iter().map(|e| e.text.clone()).collect()
     }
 
-    /// Writes one `game_over` entry when the game has ended.
+    /// Writes one `game_over` entry for each expedition that has ended since the last call. The
+    /// materials are the ones that the squad collected in this expedition (a defeat loses them).
     fn log_game_over(&mut self) {
-        if self.game_over_logged {
-            return;
-        }
-        if let Some(outcome) = self.game.outcome() {
-            self.game_over_logged = true;
-            let round = self.game.round();
-            let minerals = self.game.minerals();
-            self.write_log(
-                json!({ "type": "game_over", "outcome": outcome.to_string(), "round": round, "minerals": minerals }),
-            );
+        let entries: Vec<Value> = self.campaign.reports()[self.game_overs_logged..]
+            .iter()
+            .map(|r| {
+                json!({
+                    "type": "game_over", "expedition": r.expedition, "outcome": r.outcome.to_string(), "round": r.round,
+                    "minerals": r.materials.minerals, "bio": r.materials.bio, "apex_parts": r.materials.apex_parts
+                })
+            })
+            .collect();
+        self.game_overs_logged += entries.len();
+        for entry in entries {
+            self.write_log(entry);
         }
     }
 
-    /// `text`, then the legal actions of the active unit after a blank line (nothing when the game
-    /// is over).
-    fn with_legal_list(&self, mut text: String, is_error: bool) -> (String, bool) {
-        if let Some(list) = legal_actions_text(&self.game) {
-            text += &format!("\n\n{list}");
+    /// The legal actions now: of the active unit in an expedition, else of the ship.
+    fn list_text(&self) -> String {
+        match self.campaign.expedition() {
+            Some(game) => legal_actions_text(game).unwrap_or_default(),
+            None => self.campaign.ship_actions_text(),
         }
-        (text, is_error)
+    }
+
+    /// `text`, then the legal actions after a blank line.
+    fn with_legal_list(&self, text: String, is_error: bool) -> (String, bool) {
+        (format!("{text}\n\n{}", self.list_text()), is_error)
     }
 
     /// Does one action and writes its `act` line to the log (with every event it caused,
-    /// including enemy turns that ran after it). Counts toward `max_actions`. Returns the result
-    /// or error text and whether the action was done.
+    /// including enemy turns that ran after it; round 0 on the ship). Counts toward `max_actions`.
+    /// Returns the result or error text and whether the action was done.
     fn run_action(&mut self, raw: &str) -> (String, bool) {
-        let round = self.game.round();
-        let first_event = self.game.events().len();
+        let round = self.campaign.round();
+        let first_event = self.campaign.events().len();
         self.actions += 1;
-        let (text, ok) = match Action::parse(raw) {
-            Ok(a) => match self.game.act(&a) {
-                Ok(t) => (t, true),
-                Err(e) => (e, false),
-            },
-            // A 'mutate' with a wrong or missing key: the parser does not know the offer, so it is added.
-            Err(e) if raw.split_whitespace().next() == Some("mutate") => {
-                let offer = self.game.mutation_offer_text().map(|o| format!(" {o}.")).unwrap_or_default();
-                (e + &offer, false)
-            }
+        let (text, ok) = match self.campaign.act_text(raw) {
+            Ok(t) => (t, true),
             Err(e) => (e, false),
         };
         let events = self.event_texts(first_event);
@@ -129,26 +133,26 @@ impl Session {
         (text, ok)
     }
 
-    /// The EVENTS section from event `first_event` on, the compact state and the legal actions.
+    /// The EVENTS section from event `first_event` on, the compact state (of the expedition or the ship)
+    /// and the legal actions.
     fn events_state_and_list(&self, first_event: usize) -> String {
         let mut out = "EVENTS (everything that happened, including enemy turns):\n".to_string();
-        for e in &self.game.events()[first_event..] {
+        for e in &self.campaign.events()[first_event..] {
             out += &format!("  [round {}] {}\n", e.round, e.text);
         }
         out += "\n";
-        out += &self.game.render_text_compact();
-        // The next legal actions follow, so no extra `actions` call is needed. Nothing is
-        // appended when the game is over.
-        if let Some(list) = legal_actions_text(&self.game) {
-            out += &format!("\n{list}");
-        }
-        out
+        out += &match self.campaign.expedition() {
+            Some(game) => game.render_text_compact(),
+            None => self.campaign.ship_text(false) + "Rules: call observe.\n",
+        };
+        // The next legal actions follow, so no extra `actions` call is needed.
+        out + "\n" + &self.list_text()
     }
 
     /// One action: `RESULT: ...`, the events, the compact state and the legal actions; or
     /// `ERROR: ...` and the legal actions.
     fn act_single(&mut self, raw: &str) -> (String, bool) {
-        let first_event = self.game.events().len();
+        let first_event = self.campaign.events().len();
         let (text, ok) = self.run_action(raw);
         if ok {
             (format!("RESULT: {text}\n\n{}", self.events_state_and_list(first_event)), false)
@@ -159,9 +163,9 @@ impl Session {
 
     /// Several actions in one call, in order, each exactly like its own `act` call (own log
     /// line, own count toward `max_actions`). The batch stops after an action that is rejected,
-    /// ends the game, wakes an enemy in sight, starts the hunt of the apex, brings an awake enemy or
+    /// starts or ends an expedition, wakes an enemy in sight, starts the hunt of the apex, brings an awake enemy or
     /// the apex into sight, costs a squad unit HP or its life, turns a squad unit into an enemy, kills
-    /// an enemy, or brings a squad unit to a new mutation level (`Game::batch_stop_reason`), and
+    /// an enemy, or brings a squad unit to a new mutation level (`Campaign::batch_stop_reason`), and
     /// before an action when the session's action limit is reached. It also stops before an
     /// `end_turn`, a `play ...`, a `mutate ...`, a `salvage`, a `repair` or an `extract` when the active
     /// unit is not the unit that did the previous action (its turn ended by itself at 0 AP, or it
@@ -171,7 +175,7 @@ impl Session {
     /// Other actions (`go`, `move`, `attack`, ...) still run after a turn change. Done actions
     /// stay done.
     fn act_batch(&mut self, parts: &[&str]) -> (String, bool) {
-        let first_event = self.game.events().len();
+        let first_event = self.campaign.events().len();
         let mut lines: Vec<String> = Vec::new();
         let mut stop: Option<(usize, String)> = None;
         let mut any_ok = false;
@@ -186,7 +190,8 @@ impl Session {
                 stop = Some((i, "the action limit of this session is reached".to_string()));
                 break;
             }
-            let actor = self.game.active_label().zip(self.game.active_name());
+            // `None` on the ship.
+            let actor = self.campaign.expedition().and_then(|g| g.active_label().zip(g.active_name()));
             let action = Action::parse(part);
             if let (Some((was, was_name)), Some((now, now_name))) = (&previous, &actor)
                 && was != now
@@ -204,7 +209,7 @@ impl Session {
             }
             previous = if matches!(action, Ok(Action::EndTurn)) { None } else { actor };
             after_extract = matches!(action, Ok(Action::Extract));
-            let watch = self.game.batch_watch();
+            let watch = self.campaign.batch_watch();
             let (text, ok) = self.run_action(part);
             let n = i + 1;
             if !ok {
@@ -215,7 +220,7 @@ impl Session {
             }
             any_ok = true;
             lines.push(format!("{n}) RESULT: {text}"));
-            if let Some(why) = self.game.batch_stop_reason(&watch) {
+            if let Some(why) = self.campaign.batch_stop_reason(&watch) {
                 stop = Some((n, why));
                 break;
             }
@@ -275,24 +280,27 @@ impl Session {
         }
         match name {
             "observe" => {
-                // The opening events (enemy turns inside Game::new) are visible here from the first call.
-                let events = self.game.events();
+                // The opening events of an expedition are visible here from the first call.
+                let events = self.campaign.events();
                 let start = events.len().saturating_sub(RECENT_EVENTS);
                 let mut out = format!("RECENT EVENTS (last {RECENT_EVENTS}; use the log tool for more)\n");
                 for e in &events[start..] {
                     out += &format!("  [round {}] {}\n", e.round, e.text);
                 }
-                let json = serde_json::to_string(&self.game.snapshot()).expect("json");
-                out += &format!("\n{}\nJSON STATE\n{}", self.game.render_text(), json);
+                let state = match self.campaign.expedition() {
+                    Some(game) => format!(
+                        "EXPEDITION {} | SHIP STOCK: {}\n{}",
+                        self.campaign.reports().len() + 1,
+                        self.campaign.stock(),
+                        game.render_text()
+                    ),
+                    None => self.campaign.ship_text(true),
+                };
+                let json = serde_json::to_string(&self.campaign.snapshot()).expect("json");
+                out += &format!("\n{state}\nJSON STATE\n{json}");
                 (out, false)
             }
-            "actions" => match legal_actions_text(&self.game) {
-                Some(text) => (text, false),
-                None => {
-                    let outcome = self.game.outcome().map(|o| o.to_string()).unwrap_or_default();
-                    (format!("No legal actions: the game is over ({outcome})."), false)
-                }
-            },
+            "actions" => (self.list_text(), false),
             "act" => {
                 let Some(raw) = args.get("action").and_then(Value::as_str) else {
                     return self.with_legal_list("Missing argument 'action'.".to_string(), true);
@@ -313,7 +321,7 @@ impl Session {
             }
             "log" => {
                 let n = args.get("n").and_then(Value::as_u64).unwrap_or(20) as usize;
-                let events = self.game.events();
+                let events = self.campaign.events();
                 let start = events.len().saturating_sub(n);
                 let text = events[start..]
                     .iter()
@@ -331,26 +339,26 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 game events (including enemy turns before your first action), then the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, the goal, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting; a turned pilot such as 'Turned Ada [1]' is an enemy with the statuses hunting and turned, X, Y or Z on the map), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), each squad unit's mutation, mutation level, bonuses and open offer (JSON 'mutation', 'mutation_level', 'mutations' and 'mutation_offer'), the squad's minerals, and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more), or a FAR SIGN line when there are no signs (JSON 'far_sign'), a WRECKS line with the hex, content and direction of each wreck, also on unseen hexes (JSON 'wrecks': pos, content, salvaged; W on the map), an APEX SIGN line with the direction and distance band of the Brassback while it is alive and out of sight (JSON 'apex': state 'roaming', 'hunting' or 'dead', sign, and hp when it is in sight), BLIGHT WARNING lines for units that soon turn into enemies (JSON 'blight_warnings': unit, mutation, turn_round and arrival_round at the landing zone) and the LANDING ZONE line under the map. The first line also shows the number of KILLS, the state of the Brassback (APEX) and the BLIGHT counter (JSON 'blight': level, limit and rounds_left). JSON 'repair' has the values of the repair action (ap_cost, hp, enemy_range) and 'legal' for the active unit. Only observe shows the rules; the act result shows the same state without them.",
+            "description": "Show the last 15 events, then the state. The session starts on the ship, and 'launch' starts the expedition. On the ship the state is the stock of materials, the analysis, the research, the roster with the upgrades of each mech, the result of the last expedition and the ship rules (JSON 'phase': 'ship', with 'stock', 'analysis', 'research', 'roster', 'actions' and 'last_expedition'). In an expedition (JSON 'phase': 'expedition', with 'expedition' = its number and 'ship_stock') it is the game state the squad can see: round, outcome, the ENEMIES line (enemies remaining, the goal, enemies in sight, extracted units), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP, the terrain each one stands on, dormant or hunting; a turned pilot such as 'Turned Ada [1]' is an enemy with the statuses hunting and turned, X, Y or Z on the map), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), each squad unit's mutation, mutation level, bonuses and open offer (JSON 'mutation', 'mutation_level', 'mutations' and 'mutation_offer'), the upgrades of each mech (JSON 'upgrades'), the materials of this expedition (JSON 'minerals', 'bio' and 'apex_parts'), and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON (each tile has 'visibility' and, on the landing zone, 'landing': true). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), and at what hit chance, and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more), or a FAR SIGN line when there are no signs (JSON 'far_sign'), a WRECKS line with the hex, content and direction of each wreck, also on unseen hexes (JSON 'wrecks': pos, content, salvaged; W on the map), an APEX SIGN line with the direction and distance band of the Brassback while it is alive and out of sight (JSON 'apex': state 'roaming', 'hunting' or 'dead', sign, and hp when it is in sight), BLIGHT WARNING lines for units that soon turn into enemies (JSON 'blight_warnings': unit, mutation, turn_round and arrival_round at the landing zone) and the LANDING ZONE line under the map. The first line also shows the number of KILLS, the state of the Brassback (APEX) and the BLIGHT counter (JSON 'blight': level, limit and rounds_left). JSON 'repair' has the values of the repair action (ap_cost, hp, enemy_range) and 'legal' for the active unit. Only observe shows the rules; the act result shows the same state without them.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "List all legal actions for the active unit, with AP cost: mutation bonuses to choose from an open offer ('mutate <key>', 0 AP, listed first with the effect), moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, damage (on the Brassback also what its carapace takes off, e.g. 'carapace -2'), hit chance and its modifiers), cards in hand ('play aim' only with 2 or more AP and an enemy in sight, 'play brace', 'play jab <unit id>' on an adjacent enemy only and 'play harpoon <unit id>' on an enemy in sight within 3 hexes, with hit chance, 'play patch <unit id>' on this unit or an adjacent squad unit that has lost HP), 'salvage' (1 AP, only on a wreck that is not salvaged: discard the hand, take 2 cards of the wreck), 'repair' (2 AP: the active unit restores up to 4 HP to itself, only below max HP and with no awake enemy in sight within 6 hexes of it), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack. A MUTATION line at the end says that the active unit has a free bonus to choose. An attack, jab or harpoon that can kill ends with a warning when the mutation of the unit after the kill is 12 or more ('[a kill gives Ada mutation 15: ...]'). A move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'.",
+            "description": "On the ship: list the legal ship actions with their costs ('analyse <key>', 'research <key>', 'fit <key> <unit id>', 'launch'), then the locked ones with the reason. In an expedition: list all legal actions for the active unit, with AP cost: mutation bonuses to choose from an open offer ('mutate <key>', 0 AP, listed first with the effect), moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (Ada 4, others 1 = adjacent only; with distance, damage (on the Brassback also what its carapace takes off, e.g. 'carapace -2'), hit chance and its modifiers), cards in hand ('play aim' only with 2 or more AP and an enemy in sight, 'play brace', 'play jab <unit id>' on an adjacent enemy only and 'play harpoon <unit id>' on an enemy in sight within 3 hexes, with hit chance, 'play patch <unit id>' on this unit or an adjacent squad unit that has lost HP), 'salvage' (1 AP, only on a wreck that is not salvaged: discard the hand, take 2 cards of the wreck, +2 squad minerals), 'repair' (2 AP: the active unit restores up to 4 HP to itself, only below max HP and with no awake enemy in sight within 6 hexes of it), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack. An OPEN TURN note says that the turn of a unit with 0 AP on a landing-zone hex stays open for 'extract'. A MUTATION line at the end says that the active unit has a free bonus to choose. An attack, jab or harpoon that can kill ends with a warning when the mutation of the unit after the kill is 12 or more ('[a kill gives Ada mutation 15: ...]'). A move, climb or flank that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "Do one action for the active unit, or several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, the game ends, an enemy in sight wakes, the Brassback starts hunting (also out of sight), an awake enemy comes into sight, the Brassback comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done). A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the Brassback is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a repair or an extract when the turn passed to another unit by itself since the previous action (not after an end_turn; 'extract; extract' extracts two units); other actions (go, move, attack, ...) run for the new active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'salvage', 'repair', 'mutate hide', 'extract' or 'end_turn'. 'repair' (2 AP) restores up to 4 HP to the active unit itself; it is legal only below max HP and with no awake enemy in sight within 6 hexes of the unit. 'mutate <key>' (0 AP) chooses a bonus from the open mutation offer of the active unit. 'salvage' (1 AP) on a wreck (W) that is not salvaged discards the hand and gives 2 cards of the wreck. 'go <q> <r>' (not listed) repeats moves toward a known hex or a wreck that is not salvaged (also an unseen one) along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the run ends when no squad unit is left on the map (VICTORY only when the Brassback is dead). An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only; harpoon reaches 3 hexes. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. No list is added when the game is over.",
+            "description": "The session starts on the ship, and 'launch' starts the expedition. On the ship: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer>', 'fit <key> <unit id>' and 'launch', e.g. 'analyse minerals; research plating; fit plating 1; launch'. The end of an expedition returns to the ship, and then 'launch' starts the next one. In an expedition: do one action for the active unit. Both phases accept several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, after 'launch', when the expedition ends, an enemy in sight wakes, the Brassback starts hunting (also out of sight), an awake enemy comes into sight, the Brassback comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done). A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the Brassback is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a repair or an extract when the turn passed to another unit by itself since the previous action (not after an end_turn; 'extract; extract' extracts two units); other actions (go, move, attack, ...) run for the new active unit. Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'salvage', 'repair', 'mutate hide', 'extract' or 'end_turn'. 'repair' (2 AP) restores up to 4 HP to the active unit itself; it is legal only below max HP and with no awake enemy in sight within 6 hexes of the unit. 'mutate <key>' (0 AP) chooses a bonus from the open mutation offer of the active unit. 'salvage' (1 AP) on a wreck (W) that is not salvaged discards the hand and gives 2 cards of the wreck and +2 squad minerals. 'go <q> <r>' (not listed) repeats moves toward a known hex or a wreck that is not salvaged (also an unseen one) along the shortest known free path, up to the unit's AP, and stops early when an enemy comes into sight or wakes, or when the Brassback starts hunting. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the expedition ends when no squad unit is left on the map (VICTORY only when the Brassback is dead). An attack reaches enemies within the unit's range (Ada 4, others 1 = adjacent only); jab is adjacent only; harpoon reaches 3 hexes. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. After the end of an expedition the result shows the ship and the ship actions.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "action": { "type": "string", "description": "Action text, or up to 6 action texts separated by ';' (e.g. 'go 0 5; go 1 4'): 'move <q> <r>' (absolute target hex), 'go <q> <r>' (absolute known hex, or the hex of a wreck that is not salvaged; repeated moves up to the unit's AP), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim' (2 or more AP and an enemy in sight), 'play brace', 'play jab <unit id>' (an adjacent enemy), 'play harpoon <unit id>' (an enemy in sight within 3 hexes), 'play patch <unit id>' (this unit or an adjacent squad unit that has lost HP), 'salvage' (on a wreck that is not salvaged; 1 AP), 'repair' (the active unit restores up to 4 HP to itself; 2 AP, below max HP, no awake enemy in sight within 6 hexes), 'mutate <key>' (a key of the active unit's offer: hide, claw, eye, plates, heart or regrow; 0 AP), 'extract' (on a landing-zone hex) or 'end_turn'." } },
+                "properties": { "action": { "type": "string", "description": "Action text, or up to 6 action texts separated by ';' (e.g. 'go 0 5; go 1 4'). On the ship: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer>', 'fit <plating|lens|piston|piercer> <unit id>' (unit id 1, 2 or 3) or 'launch'. In an expedition: 'move <q> <r>' (absolute target hex), 'go <q> <r>' (absolute known hex, or the hex of a wreck that is not salvaged; repeated moves up to the unit's AP), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim' (2 or more AP and an enemy in sight), 'play brace', 'play jab <unit id>' (an adjacent enemy), 'play harpoon <unit id>' (an enemy in sight within 3 hexes), 'play patch <unit id>' (this unit or an adjacent squad unit that has lost HP), 'salvage' (on a wreck that is not salvaged; 1 AP), 'repair' (the active unit restores up to 4 HP to itself; 2 AP, below max HP, no awake enemy in sight within 6 hexes), 'mutate <key>' (a key of the active unit's offer: hide, claw, eye, plates, heart or regrow; 0 AP), 'extract' (on a landing-zone hex) or 'end_turn'." } },
                 "required": ["action"]
             }
         },
         {
             "name": "log",
-            "description": "Show the last game events.",
+            "description": "Show the last events of the campaign (ship events have round 0).",
             "inputSchema": {
                 "type": "object",
                 "properties": { "n": { "type": "integer", "description": "Number of events (default 20)." } }
@@ -386,18 +394,16 @@ fn main() {
     });
 
     let mut session = Session {
-        game: Game::new(seed),
+        campaign: Campaign::new(seed),
         log,
         calls: 0,
         actions: 0,
         max_calls,
         max_actions,
-        game_over_logged: false,
+        game_overs_logged: 0,
     };
-    // Enemies faster than the first squad unit already acted inside Game::new.
     let events = session.event_texts(0);
     session.write_log(json!({ "type": "start", "seed": seed, "events": events }));
-    session.log_game_over();
 
     let stdin = io::stdin();
     let mut out = io::stdout().lock();
@@ -427,15 +433,35 @@ mod tests {
     use brassblight_core::Hex;
     use brassblight_core::game::{MUTATION_PER_ROUND_AFTER, REPAIR_AP, REPAIR_HP, TURN_LIMIT};
 
-    fn session(seed: u64) -> Session {
+    /// A new session on the ship.
+    fn ship_session(seed: u64) -> Session {
         Session {
-            game: Game::new(seed),
+            campaign: Campaign::new(seed),
             log: None,
             calls: 0,
             actions: 0,
             max_calls: u64::MAX,
             max_actions: u64::MAX,
-            game_over_logged: false,
+            game_overs_logged: 0,
+        }
+    }
+
+    /// A session in expedition 1 without upgrades. The launch does not count as a call or an action.
+    fn session(seed: u64) -> Session {
+        let mut s = ship_session(seed);
+        s.campaign.act_text("launch").expect("launch");
+        s
+    }
+
+    impl Session {
+        /// The running expedition.
+        fn game(&self) -> &Game {
+            self.campaign.expedition().expect("an expedition")
+        }
+
+        /// True when the campaign is on the ship.
+        fn on_ship(&self) -> bool {
+            self.campaign.expedition().is_none()
         }
     }
 
@@ -467,11 +493,11 @@ mod tests {
         for _ in 0..6 {
             act(&mut s, "end_turn");
         }
-        assert!(s.game.events().len() > RECENT_EVENTS);
+        assert!(s.game().events().len() > RECENT_EVENTS);
         let (text, _) = s.call("observe", &json!({}));
         let section = text.split("\n\n").next().unwrap();
         assert_eq!(section.lines().count(), 1 + RECENT_EVENTS, "{section}");
-        let last = s.game.events().last().unwrap();
+        let last = s.game().events().last().unwrap();
         assert!(section.ends_with(&format!("  [round {}] {}", last.round, last.text)), "{section}");
     }
 
@@ -480,7 +506,7 @@ mod tests {
         let mut s = session(1);
         // Two moves leave Ada with 1 AP.
         for _ in 0..2 {
-            let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
+            let mv = s.game().legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
             let (_, is_error) = act(&mut s, &mv.action);
             assert!(!is_error);
         }
@@ -524,7 +550,7 @@ mod tests {
 
         // Card plays are listed and can be done.
         let (mut s, name) = active_with_card("brace");
-        let label = s.game.active_label().unwrap();
+        let label = s.game().active_label().unwrap();
         let (text, is_error) = act(&mut s, "play brace");
         assert!(!is_error, "{text}");
         assert!(text.contains(&format!("{name} plays Brace")), "{text}");
@@ -620,7 +646,7 @@ mod tests {
 
         // observe shows the minerals as text and JSON.
         let (text, _) = s.call("observe", &json!({}));
-        assert!(text.contains("SQUAD MINERALS: 0 ("), "{text}");
+        assert!(text.contains("SQUAD MATERIALS: minerals 0, bio material 0, apex parts 0 ("), "{text}");
         assert!(text.contains("\"minerals\":0"), "{text}");
         assert!(text.contains("mine = 1 AP"), "{text}");
 
@@ -629,7 +655,7 @@ mod tests {
         let (mut s, step, rock) = (1..=50)
             .find_map(|seed| {
                 let s = session(seed);
-                let snap = s.game.snapshot();
+                let snap = s.game().snapshot();
                 let rocks: Vec<Hex> = snap["tiles"]
                     .as_array()
                     .unwrap()
@@ -638,7 +664,7 @@ mod tests {
                     .map(|t| Hex::new(t["q"].as_i64().unwrap() as i32, t["r"].as_i64().unwrap() as i32))
                     .collect();
                 let found = s
-                    .game
+                    .game()
                     .legal_actions()
                     .iter()
                     .filter_map(|a| match Action::parse(&a.action) {
@@ -664,7 +690,7 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("rubble"), "{text}");
-        assert!(text.contains("SQUAD MINERALS: 1 ("), "{text}");
+        assert!(text.contains("SQUAD MATERIALS: minerals 1, bio material 0, apex parts 0 ("), "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 1/3 "), "{text}");
 
         // A mine without coordinates gives an example and the legal actions.
@@ -746,26 +772,36 @@ mod tests {
         assert!(text.contains("\"threats\":["), "{text}");
         // The section comes after the minerals and before the map.
         let threats = text.find("\nTHREATS (").unwrap();
-        assert!(text.find("SQUAD MINERALS: ").unwrap() < threats);
+        assert!(text.find("SQUAD MATERIALS: ").unwrap() < threats);
         assert!(threats < text.find("\nMAP (").unwrap());
     }
 
     #[test]
-    fn no_legal_actions_after_game_over() {
+    fn a_retreat_returns_to_the_ship_and_a_second_launch_works() {
         // The whole squad extracts at once, without kills: a retreat.
         let mut s = session(1);
         let mut last = String::new();
         for _ in 0..3 {
             last = act(&mut s, "extract").0;
         }
-        assert_eq!(s.game.outcome(), Some(brassblight_core::Outcome::Retreat));
-        assert!(last.contains("GAME OVER: RETREAT"), "{last}");
+        assert!(s.on_ship());
+        assert_eq!(s.campaign.reports()[0].outcome, brassblight_core::Outcome::Retreat);
+        assert!(last.contains("] RETREAT: 3 squad units extracted"), "{last}");
+        assert!(last.contains("\nLAST EXPEDITION: number 1, RETREAT in round 1: "), "{last}");
+        // The result ends with the ship actions, not with the actions of a unit.
         assert!(!last.contains("LEGAL ACTIONS"), "{last}");
+        let (list, _) = s.call("actions", &json!({}));
+        assert!(last.ends_with(&list) && list.starts_with("SHIP ACTIONS "), "{last}");
         let (text, is_error) = act(&mut s, "end_turn");
-        assert!(is_error);
-        assert_eq!(text, "ERROR: The game is over: retreat.");
-        let (text, _) = s.call("actions", &json!({}));
-        assert_eq!(text, "No legal actions: the game is over (retreat).");
+        assert!(is_error && text.starts_with("ERROR: 'end_turn' is an expedition action"), "{text}");
+        let (text, is_error) = act(&mut s, "launch");
+        assert!(!is_error, "{text}");
+        assert!(text.starts_with("RESULT: Expedition 2 starts: Ada, Brask, Cog leave the ship.\n"), "{text}");
+        assert!(text.contains("\nROUND 1 | active unit: Ada [1] | AP 3/3 "), "{text}");
+        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
+        let (text, _) = s.call("observe", &json!({}));
+        assert!(text.contains("\nEXPEDITION 2 | SHIP STOCK: minerals 4, bio material 2, apex parts 0\nROUND 1 "), "{text}");
+        assert_ne!(s.game().seed(), 1);
     }
 
     #[test]
@@ -834,12 +870,12 @@ mod tests {
     fn scripted_session_walks_out_returns_and_extracts() {
         let mut s = session(1);
         let origin = Hex::new(0, 0);
-        let listed = |s: &Session, action: &str| s.game.legal_actions().iter().any(|a| a.action == action);
+        let listed = |s: &Session, action: &str| s.game().legal_actions().iter().any(|a| a.action == action);
         // Round 1: Ada walks away from the landing zone (the move that ends farthest from (0, 0));
         // her third move ends her turn. Cog and Brask wait.
         for _ in 0..3 {
             let to = s
-                .game
+                .game()
                 .legal_actions()
                 .iter()
                 .filter_map(|a| move_target(&a.action))
@@ -853,8 +889,8 @@ mod tests {
             let (text, is_error) = act(&mut s, "end_turn");
             assert!(!is_error, "{text}");
         }
-        assert_eq!(s.game.active_label().as_deref(), Some("Ada [1]"));
-        assert_eq!(s.game.round(), 2);
+        assert_eq!(s.game().active_label().as_deref(), Some("Ada [1]"));
+        assert_eq!(s.game().round(), 2);
         // Off the landing zone: no extract, and a rejection with the reason.
         assert!(!listed(&s, "extract"));
         let (text, is_error) = act(&mut s, "extract");
@@ -862,12 +898,12 @@ mod tests {
         assert!(text.contains("is not on the landing zone"), "{text}");
         // Back toward (0, 0) until extract is listed.
         for _ in 0..20 {
-            if listed(&s, "extract") && s.game.active_label().as_deref() == Some("Ada [1]") {
+            if listed(&s, "extract") && s.game().active_label().as_deref() == Some("Ada [1]") {
                 break;
             }
-            let action = if s.game.active_label().as_deref() == Some("Ada [1]") {
+            let action = if s.game().active_label().as_deref() == Some("Ada [1]") {
                 let to = s
-                    .game
+                    .game()
                     .legal_actions()
                     .iter()
                     .filter_map(|a| move_target(&a.action))
@@ -879,7 +915,7 @@ mod tests {
             };
             let (text, is_error) = act(&mut s, &action);
             assert!(!is_error, "{text}");
-            ada_round = s.game.round();
+            ada_round = s.game().round();
         }
         assert!(listed(&s, "extract"), "Ada is back on the landing zone");
         let (text, is_error) = act(&mut s, "extract");
@@ -892,11 +928,11 @@ mod tests {
         assert!(text.starts_with("RESULT: Cog extracts at "), "{text}");
         let (text, _) = act(&mut s, "extract");
         assert!(text.starts_with("RESULT: Brask extracts at "), "{text}");
-        assert!(text.contains("GAME OVER: RETREAT"), "{text}");
+        assert!(text.contains("] RETREAT: 3 squad units extracted"), "{text}");
         assert!(ada_round >= 2);
         let (text, _) = s.call("observe", &json!({}));
         assert!(text.contains("\"outcome\":\"retreat\""), "{text}");
-        assert!(text.contains("\"extracted\":[1,3,2]"), "{text}");
+        assert!(text.contains("\"extracted\":[\"Ada\",\"Brask\",\"Cog\"]"), "{text}");
     }
 
     /// The `(q, r)` of a JSON tile.
@@ -915,7 +951,7 @@ mod tests {
         assert!(!list.contains("\n  go "), "{list}");
 
         // Ada goes to a visible plain or scrub hex 3 steps from (0, 0): the first one the walk reaches.
-        let snap = s.game.snapshot();
+        let snap = s.game().snapshot();
         let targets: Vec<Hex> = snap["tiles"]
             .as_array()
             .unwrap()
@@ -942,7 +978,7 @@ mod tests {
         for _ in 0..2 {
             assert!(!act(&mut s, "end_turn").1);
         }
-        assert_eq!((s.game.active_label().as_deref(), s.game.round()), (Some("Ada [1]"), 2));
+        assert_eq!((s.game().active_label().as_deref(), s.game().round()), (Some("Ada [1]"), 2));
         let (text, is_error) = act(&mut s, "go 0 0");
         assert!(!is_error, "{text}");
         assert!(text.starts_with("RESULT: Ada goes toward (0, 0): 3 steps, now at (0, 0), AP left: 0."), "{text}");
@@ -956,23 +992,23 @@ mod tests {
             assert!(!is_error && text.starts_with(&format!("RESULT: {name} extracts at ")), "{text}");
             last = text;
         }
-        assert!(last.contains("GAME OVER: RETREAT"), "{last}");
+        assert!(last.contains("] RETREAT: 3 squad units extracted"), "{last}");
         let (text, _) = s.call("observe", &json!({}));
-        assert!(text.contains("\"extracted\":[1,3,2]"), "{text}");
+        assert!(text.contains("\"extracted\":[\"Ada\",\"Brask\",\"Cog\"]"), "{text}");
     }
 
     #[test]
     fn observe_shows_signs() {
         // No sign at the start: enemies start 8-10 hexes out, beyond the 6-hex sense range.
         let mut s = session(1);
-        assert_eq!(s.game.snapshot()["signs"], json!([]));
+        assert_eq!(s.game().snapshot()["signs"], json!([]));
         let (text, _) = s.call("observe", &json!({}));
         assert!(!text.contains("\nSIGNS: "), "{text}");
         // Ada scouts 3 hexes in one of the six directions until a sign appears.
         let found = brassblight_core::hex::DIRECTIONS.iter().find_map(|d| {
             let mut s = session(1);
             let (_, is_error) = act(&mut s, &format!("go {} {}", 3 * d.q, 3 * d.r));
-            let signs = s.game.snapshot()["signs"].as_array().unwrap().clone();
+            let signs = s.game().snapshot()["signs"].as_array().unwrap().clone();
             (!is_error && !signs.is_empty()).then_some(s)
         });
         let mut s = found.expect("seed 1: a sign after Ada scouts 3 hexes in some direction");
@@ -982,7 +1018,7 @@ mod tests {
         assert!(!line.contains("7-9"), "{line}");
         assert!(!line.contains("Blightling"), "{line}");
         // One part per sign; '(N hidden)' only on merged signs.
-        let signs = s.game.snapshot()["signs"].as_array().unwrap().clone();
+        let signs = s.game().snapshot()["signs"].as_array().unwrap().clone();
         let parts: Vec<&str> = line["SIGNS: ".len()..].split("; ").collect();
         assert_eq!(parts.len(), signs.len(), "{line}");
         for (part, sign) in parts.iter().zip(&signs) {
@@ -1011,10 +1047,10 @@ mod tests {
         for seed in 1..=20 {
             let mut s = session(seed);
             for _ in 0..40 {
-                if s.game.outcome().is_some() {
+                if s.on_ship() {
                     break;
                 }
-                let snap = s.game.snapshot();
+                let snap = s.game().snapshot();
                 let enemy_in_sight = snap["units"].as_array().unwrap().iter().any(|u| u["faction"] == "enemy");
                 let hand = snap["units"]
                     .as_array()
@@ -1035,7 +1071,7 @@ mod tests {
                 }
                 // The move that ends farthest from (0, 0); with no move, end the turn.
                 let action = s
-                    .game
+                    .game()
                     .legal_actions()
                     .into_iter()
                     .filter_map(|a| match Action::parse(&a.action) {
@@ -1056,7 +1092,7 @@ mod tests {
         // Three moves use Ada's 3 AP; the first two keep the turn with Ada.
         let mut text = String::new();
         for ap_left in [2, 1, 0] {
-            let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
+            let mv = s.game().legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
             let is_error;
             (text, is_error) = act(&mut s, &mv.action);
             assert!(!is_error, "{text}");
@@ -1117,7 +1153,7 @@ mod tests {
 
     /// `(id, pos)` of the active unit and the hexes of all units in sight.
     fn active_and_taken(s: &Session) -> ((u64, Hex), Vec<Hex>) {
-        let snap = s.game.snapshot();
+        let snap = s.game().snapshot();
         let units = snap["units"].as_array().unwrap();
         let pos = |u: &Value| Hex::new(u["pos"]["q"].as_i64().unwrap() as i32, u["pos"]["r"].as_i64().unwrap() as i32);
         let active = units.iter().find(|u| u["active"] == true).expect("an active squad unit");
@@ -1128,7 +1164,7 @@ mod tests {
     /// farthest from (0, 0) first (tie: lowest hex).
     fn go_candidates(s: &Session, max: i32) -> Vec<Hex> {
         let ((_, here), taken) = active_and_taken(s);
-        let snap = s.game.snapshot();
+        let snap = s.game().snapshot();
         let mut out: Vec<Hex> = snap["tiles"]
             .as_array()
             .unwrap()
@@ -1186,8 +1222,8 @@ mod tests {
         assert_eq!(text.matches("\nUNITS (").count(), 1, "{text}");
         assert_eq!(text.matches("LEGAL ACTIONS for ").count(), 1, "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
-        assert_eq!(a.game.snapshot(), b.game.snapshot());
-        assert_eq!(a.game.events(), b.game.events());
+        assert_eq!(a.campaign.snapshot(), b.campaign.snapshot());
+        assert_eq!(a.campaign.events(), b.campaign.events());
         // One log line per action, with the same fields as before.
         let lines = act_lines(&path);
         assert_eq!(lines.len(), 3);
@@ -1207,10 +1243,10 @@ mod tests {
         for seed in 1..=30 {
             let mut s = session(seed);
             for _ in 0..60 {
-                if s.game.outcome().is_some() {
+                if s.on_ship() {
                     break;
                 }
-                let ap = s.game.active_ap().unwrap().0 as i32;
+                let ap = s.game().active_ap().unwrap().0 as i32;
                 let Some(to) = go_candidates(&s, ap).first().copied() else {
                     act(&mut s, "end_turn");
                     continue;
@@ -1232,7 +1268,7 @@ mod tests {
                     let woke = stopped.split("enemy woke: ").nth(1).unwrap().split(". Not run").next().unwrap();
                     let woke = woke.split(';').next().unwrap();
                     let id: u64 = woke.rsplit_once('[').unwrap().1.trim_end_matches(']').parse().unwrap();
-                    let units = s.game.snapshot()["units"].as_array().unwrap().clone();
+                    let units = s.game().snapshot()["units"].as_array().unwrap().clone();
                     assert!(units.iter().any(|u| u["id"] == id && u["statuses"] == json!(["hunting"])), "{woke}");
                     println!("seed {seed}: {stopped}");
                     return;
@@ -1245,15 +1281,15 @@ mod tests {
     #[test]
     fn batch_stops_after_a_rejected_action() {
         let mut s = session(1);
-        let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move").action;
+        let mv = s.game().legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move").action;
         let (text, is_error) = act(&mut s, &format!("{mv}; attack 99; end_turn"));
         assert!(is_error);
         assert!(text.starts_with("1) RESULT: Ada moves to "), "{text}");
         assert!(text.contains("\n2) ERROR: 'attack 99' is not a legal action now"), "{text}");
         assert!(text.contains("\nBATCH STOPPED after 2 of 3: action 2 ('attack 99') was rejected. Not run: end_turn\n"), "{text}");
         // The move stays done; end_turn did not run.
-        assert_eq!(s.game.active_label().as_deref(), Some("Ada [1]"));
-        assert_eq!(s.game.active_ap(), Some((2, 3)));
+        assert_eq!(s.game().active_label().as_deref(), Some("Ada [1]"));
+        assert_eq!(s.game().active_ap(), Some((2, 3)));
         assert_eq!((s.calls, s.actions), (1, 2));
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
         // A first action that is rejected: nothing is done, the list follows.
@@ -1268,20 +1304,20 @@ mod tests {
     #[test]
     fn batch_of_seven_runs_nothing() {
         let mut s = session(1);
-        let events = s.game.events().len();
+        let events = s.game().events().len();
         let seven = ["end_turn"; 7].join("; ");
         let (text, is_error) = act(&mut s, &seven);
         assert!(is_error);
         assert!(text.starts_with("ERROR: 7 actions in one call; the maximum is 6. No action was done."), "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
-        assert_eq!((s.actions, s.game.events().len(), s.game.round()), (0, events, 1));
+        assert_eq!((s.actions, s.game().events().len(), s.game().round()), (0, events, 1));
         // Six is allowed.
         let six = ["end_turn"; 6].join("; ");
         let (text, is_error) = act(&mut s, &six);
         assert!(!is_error, "{text}");
         assert_eq!(s.actions, 6);
         assert!(text.contains("\n6) RESULT: "), "{text}");
-        assert_eq!(s.game.round(), 3);
+        assert_eq!(s.game().round(), 3);
     }
 
     #[test]
@@ -1340,8 +1376,8 @@ mod tests {
         for seed in 1..=20 {
             let mut s = session(seed);
             for _ in 0..3 {
-                if s.game.legal_actions().iter().any(|a| a.action == format!("play {card}")) {
-                    let name = s.game.active_name().unwrap();
+                if s.game().legal_actions().iter().any(|a| a.action == format!("play {card}")) {
+                    let name = s.game().active_name().unwrap();
                     return (s, name);
                 }
                 act(&mut s, "end_turn");
@@ -1353,10 +1389,10 @@ mod tests {
     /// Two moves of the active unit (it has 1 AP left after them).
     fn two_moves(s: &mut Session) {
         for _ in 0..2 {
-            let mv = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move").action;
+            let mv = s.game().legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move").action;
             assert!(!act(s, &mv).1, "{mv}");
         }
-        assert_eq!(s.game.active_ap().unwrap().0, 1);
+        assert_eq!(s.game().active_ap().unwrap().0, 1);
     }
 
     #[test]
@@ -1387,13 +1423,13 @@ mod tests {
         let (text, is_error) = act(&mut s, "play brace; end_turn");
         assert!(!is_error, "{text}");
         assert!(text.starts_with(&format!("1) RESULT: {name} plays Brace: ")), "{text}");
-        let next = s.game.active_name().unwrap();
+        let next = s.game().active_name().unwrap();
         assert_ne!(next, name);
         assert_eq!(
             stop_line(&text),
             format!("BATCH STOPPED after 1 of 2: the turn of {name} ended; {next} is now active. Not run: end_turn")
         );
-        assert_eq!(s.game.active_ap().unwrap(), (3, 3), "the next unit keeps all AP");
+        assert_eq!(s.game().active_ap().unwrap(), (3, 3), "the next unit keeps all AP");
         assert!(!text.contains(&format!("] {next} ends the turn")), "{text}");
     }
 
@@ -1419,7 +1455,7 @@ mod tests {
             "BATCH STOPPED after 1 of 3: the turn of Ada ended; Cog is now active. Not run: play aim; end_turn"
         );
         assert!(!text.contains("plays Aim"), "{text}");
-        assert_eq!(s.game.active_ap().unwrap(), (3, 3));
+        assert_eq!(s.game().active_ap().unwrap(), (3, 3));
         assert_eq!(s.actions, 1);
     }
 
@@ -1434,15 +1470,15 @@ mod tests {
                 stop_line(&text),
                 format!("BATCH STOPPED after 1 of 2: the turn of Ada ended; Cog is now active. Not run: {late}")
             );
-            assert!(s.game.extracted().is_empty(), "{text}");
-            assert_eq!((s.game.active_name().unwrap(), s.game.active_ap().unwrap()), ("Cog".to_string(), (3, 3)));
+            assert!(s.game().extracted().is_empty(), "{text}");
+            assert_eq!((s.game().active_name().unwrap(), s.game().active_ap().unwrap()), ("Cog".to_string(), (3, 3)));
             assert_eq!(s.actions, 1);
         }
         // After an explicit end_turn or extract, the next unit is meant.
         let mut s = session(1);
         let (text, is_error) = act(&mut s, "end_turn; extract; extract");
         assert!(!is_error && !text.contains("BATCH STOPPED"), "{text}");
-        assert_eq!(s.game.extracted(), ["Cog", "Brask"]);
+        assert_eq!(s.game().extracted(), ["Cog", "Brask"]);
         // Only an extract may follow an extract.
         let mut s = session(1);
         let (text, _) = act(&mut s, "extract; salvage");
@@ -1455,7 +1491,7 @@ mod tests {
         let mut s = session(1);
         let away = go_three_steps(1, &[]);
         act(&mut s, &away);
-        while s.game.active_name().unwrap() != "Ada" {
+        while s.game().active_name().unwrap() != "Ada" {
             act(&mut s, "end_turn");
         }
         let (ada, _) = active_and_taken(&s);
@@ -1463,7 +1499,7 @@ mod tests {
         let home = go_candidates(&s, 3).into_iter().chain(Game::landing_zone()).find(|h| {
             let mut t = session(1);
             act(&mut t, &away);
-            while t.game.active_name().unwrap() != "Ada" {
+            while t.game().active_name().unwrap() != "Ada" {
                 act(&mut t, "end_turn");
             }
             Game::landing_zone().contains(h) && act(&mut t, &format!("go {} {}", h.q, h.r)).0.contains("| AP 0/3 |")
@@ -1471,7 +1507,7 @@ mod tests {
         let home = home.expect("a landing hex that Ada reaches with her last AP");
         let (text, is_error) = act(&mut s, &format!("go {} {}; extract", home.q, home.r));
         assert!(!is_error && !text.contains("BATCH STOPPED"), "{text}");
-        assert_eq!(s.game.extracted(), ["Ada"]);
+        assert_eq!(s.game().extracted(), ["Ada"]);
     }
 
     #[test]
@@ -1521,11 +1557,11 @@ mod tests {
         let mut s = session(seed);
         let mut done: Vec<String> = Vec::new();
         for _ in 0..200 {
-            if s.game.outcome().is_some() {
+            if s.on_ship() {
                 return None;
             }
-            let attack = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("attack "));
-            let ap = s.game.active_ap()?.0;
+            let attack = s.game().legal_actions().into_iter().find(|a| a.action.starts_with("attack "));
+            let ap = s.game().active_ap()?.0;
             let action = match attack {
                 Some(a) if ap == 2 => {
                     let id = a.action["attack ".len()..].parse().unwrap();
@@ -1534,7 +1570,7 @@ mod tests {
                 Some(a) => a.action,
                 None => {
                     let ((_, here), _) = active_and_taken(&s);
-                    let snap = s.game.snapshot();
+                    let snap = s.game().snapshot();
                     let foe = snap["units"].as_array().unwrap().iter().find(|u| u["faction"] == "enemy").map(|u| {
                         Hex::new(u["pos"]["q"].as_i64().unwrap() as i32, u["pos"]["r"].as_i64().unwrap() as i32)
                     });
@@ -1568,7 +1604,7 @@ mod tests {
             for d in &done {
                 act(&mut s, d);
             }
-            let first = s.game.active_name().unwrap();
+            let first = s.game().active_name().unwrap();
             let (text, _) = act(&mut s, &format!("attack {id}; attack {id}; attack {id}"));
             assert!(text.starts_with(&format!("1) RESULT: {first} attacks ")), "{text}");
             assert!(!text.contains(" is now active."), "a turn change stopped attacks: {text}");
@@ -1600,16 +1636,16 @@ mod tests {
     #[test]
     fn slice4_act_result_size() {
         let mut s = session(1);
-        while s.game.round() < 3 {
-            let ap = s.game.active_ap().unwrap().0 as i32;
+        while s.game().round() < 3 {
+            let ap = s.game().active_ap().unwrap().0 as i32;
             let action = go_candidates(&s, ap).first().map_or("end_turn".to_string(), |to| format!("go {} {}", to.q, to.r));
             act(&mut s, &action);
         }
-        let ap = s.game.active_ap().unwrap().0 as i32;
+        let ap = s.game().active_ap().unwrap().0 as i32;
         let action = go_candidates(&s, ap).first().map_or("end_turn".to_string(), |to| format!("go {} {}", to.q, to.r));
         let (text, is_error) = act(&mut s, &action);
         assert!(!is_error, "{text}");
-        let (compact, full) = (s.game.render_text_compact(), s.game.render_text());
+        let (compact, full) = (s.game().render_text_compact(), s.game().render_text());
         assert!(text.contains(&compact));
         let before = text.len() - compact.len() + full.len();
         println!("act result in round 3 ({action}): {before} characters before, {} now", text.len());
@@ -1626,17 +1662,17 @@ mod tests {
             let mut s = session(seed);
             let mut done: Vec<String> = Vec::new();
             for _ in 0..60 {
-                if s.game.outcome().is_some() {
+                if s.on_ship() {
                     break;
                 }
-                let snap = s.game.snapshot();
+                let snap = s.game().snapshot();
                 let units = snap["units"].as_array().unwrap();
                 let awake = units.iter().any(|u| u["statuses"][0] == "hunting");
                 let active = units.iter().find(|u| u["active"] == true).unwrap();
                 let hand: Vec<&str> =
                     active["cards"]["hand"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-                let name = s.game.active_name().unwrap();
-                let ap = s.game.active_ap().unwrap().0;
+                let name = s.game().active_name().unwrap();
+                let ap = s.game().active_ap().unwrap().0;
                 let options = go_candidates(&s, ap as i32);
                 if awake && ap == 3 && hand.len() == 2 {
                     let line = format!("] {name} discards the unplayed hand: {}.\n", hand.join(", "));
@@ -1683,7 +1719,13 @@ mod tests {
         let log = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let over: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-        assert_eq!(over, json!({ "type": "game_over", "outcome": "retreat", "round": 1, "minerals": 0 }));
+        assert_eq!(
+            over,
+            json!({
+                "type": "game_over", "expedition": 1, "outcome": "retreat", "round": 1, "minerals": 0, "bio": 0,
+                "apex_parts": 0
+            })
+        );
     }
 
     // ----- Slice 7: mutation levels in the texts and batches -----
@@ -1691,7 +1733,7 @@ mod tests {
     /// A session on seed 1 in round 8 (blight 3) after `end_turn`s: each squad unit has an offer.
     fn session_with_offers() -> Session {
         let mut s = session(1);
-        while s.game.round() < 8 {
+        while s.game().round() < 8 {
             assert!(!act(&mut s, "end_turn").1);
         }
         s
@@ -1699,7 +1741,7 @@ mod tests {
 
     /// The `mutation_offer` of the active unit in the JSON state.
     fn active_offer(s: &Session) -> Vec<String> {
-        let snap = s.game.snapshot();
+        let snap = s.game().snapshot();
         let active = snap["units"].as_array().unwrap().iter().find(|u| u["active"] == true).unwrap();
         active["mutation_offer"].as_array().unwrap().iter().map(|b| b.as_str().unwrap().to_string()).collect()
     }
@@ -1707,7 +1749,7 @@ mod tests {
     #[test]
     fn batch_stops_at_a_new_mutation_level() {
         let mut s = session(1);
-        while s.game.round() < 7 {
+        while s.game().round() < 7 {
             act(&mut s, "end_turn");
         }
         // The third end_turn starts round 8 with blight 3.
@@ -1717,19 +1759,19 @@ mod tests {
         assert!(line.starts_with("BATCH STOPPED after 3 of 4: "), "{line}");
         assert!(line.contains("Ada [1] reached mutation level 1"), "{line}");
         assert!(line.ends_with(". Not run: end_turn"), "{line}");
-        assert_eq!(s.game.round(), 8);
+        assert_eq!(s.game().round(), 8);
         assert!(text.contains("] Ada reaches mutation level 1. Choose: mutate "), "{text}");
     }
 
     #[test]
     fn mutate_after_an_automatic_turn_change_does_not_run() {
         let mut s = session_with_offers();
-        let name = s.game.active_name().unwrap();
+        let name = s.game().active_name().unwrap();
         two_moves(&mut s);
-        let last = s.game.legal_actions().into_iter().find(|a| a.action.starts_with("move")).unwrap().action;
+        let last = s.game().legal_actions().into_iter().find(|a| a.action.starts_with("move")).unwrap().action;
         let key = active_offer(&s).remove(0);
         let (text, _) = act(&mut s, &format!("{last}; mutate {key}"));
-        let next = s.game.active_name().unwrap();
+        let next = s.game().active_name().unwrap();
         assert_eq!(
             stop_line(&text),
             format!("BATCH STOPPED after 1 of 2: the turn of {name} ended; {next} is now active. Not run: mutate {key}")
@@ -1755,7 +1797,7 @@ mod tests {
     #[test]
     fn observe_and_actions_show_the_offer() {
         let mut s = session_with_offers();
-        let name = s.game.active_name().unwrap();
+        let name = s.game().active_name().unwrap();
         let offer = active_offer(&s);
         assert_eq!(offer.len(), 3);
         let (text, _) = s.call("observe", &json!({}));
@@ -1799,12 +1841,12 @@ mod tests {
         for seed in 1..=30 {
             let mut s = session(seed);
             for _ in 0..60 {
-                if s.game.outcome().is_some() {
+                if s.on_ship() {
                     break;
                 }
-                let ap = s.game.active_ap().unwrap().0 as i32;
+                let ap = s.game().active_ap().unwrap().0 as i32;
                 let ((_, here), _) = active_and_taken(&s);
-                let sign = s.game.snapshot()["apex"]["sign"]["direction"].as_str().map(str::to_string);
+                let sign = s.game().snapshot()["apex"]["sign"]["direction"].as_str().map(str::to_string);
                 let names = ["E", "NE", "NW", "W", "SW", "SE"];
                 let step = names.iter().position(|n| Some(*n) == sign.as_deref()).map(|i| brassblight_core::hex::DIRECTIONS[i]);
                 let mut options = go_candidates(&s, ap);
@@ -1827,7 +1869,7 @@ mod tests {
                     assert!(stopped.contains(". Not run: ") && stopped.ends_with("end_turn"), "{stopped}");
                     assert!(s.actions - before < 3, "{text}");
                     // It is on the map, in the list of units and no longer a sign.
-                    let snap = s.game.snapshot();
+                    let snap = s.game().snapshot();
                     assert!(snap["units"].as_array().unwrap().iter().any(|u| u["id"] == 10 && u["name"] == "Brassback"));
                     assert!(snap["apex"]["sign"].is_null() && snap["apex"]["hp"].is_u64(), "{}", snap["apex"]);
                     assert!(!text.contains("\nAPEX SIGN: "), "{text}");
@@ -1893,14 +1935,14 @@ mod tests {
         for seed in 1..=30 {
             let mut s = session(seed);
             for _ in 0..150 {
-                if s.game.outcome().is_some() {
+                if s.on_ship() {
                     break;
                 }
-                let legal: Vec<String> = s.game.legal_actions().into_iter().map(|a| a.action).collect();
+                let legal: Vec<String> = s.game().legal_actions().into_iter().map(|a| a.action).collect();
                 if let Some(a) = legal.iter().find(|a| a.starts_with(wanted)) {
                     return (s, a.clone());
                 }
-                let snap = s.game.snapshot();
+                let snap = s.game().snapshot();
                 let wreck = snap["wrecks"].as_array().unwrap().iter().find(|w| w["content"] == card && w["salvaged"] == false);
                 let go = wreck.map(|w| format!("go {} {}", w["pos"]["q"], w["pos"]["r"]));
                 let first = |verb: &str| legal.iter().find(|a| a.starts_with(verb)).cloned();
@@ -1936,7 +1978,7 @@ mod tests {
     #[test]
     fn act_accepts_salvage() {
         let (mut s, action) = play_until("harpoon", "salvage");
-        let name = s.game.active_name().unwrap();
+        let name = s.game().active_name().unwrap();
         let (text, is_error) = act(&mut s, &action);
         assert!(!is_error && text.starts_with(&format!("RESULT: {name} salvages the wreck at ")), "{text}");
         assert!(text.contains(") salvaged"), "{text}");
@@ -1947,7 +1989,7 @@ mod tests {
     #[test]
     fn act_accepts_harpoon() {
         let (mut s, action) = play_until("harpoon", "play harpoon ");
-        let name = s.game.active_name().unwrap();
+        let name = s.game().active_name().unwrap();
         let (text, is_error) = act(&mut s, &action);
         assert!(!is_error && text.starts_with(&format!("RESULT: {name} harpoons ")), "{action}: {text}");
     }
@@ -1955,7 +1997,7 @@ mod tests {
     #[test]
     fn act_accepts_patch() {
         let (mut s, action) = play_until("patch", "play patch ");
-        let name = s.game.active_name().unwrap();
+        let name = s.game().active_name().unwrap();
         let (text, is_error) = act(&mut s, &action);
         assert!(!is_error && text.starts_with(&format!("RESULT: {name} plays Patch on ")), "{action}: {text}");
     }
@@ -1972,7 +2014,7 @@ mod tests {
             "BATCH STOPPED after 1 of 2: the turn of Ada ended; Cog is now active. Not run: repair"
         );
         assert!(!is_error && !text.contains("repairs itself"), "{text}");
-        assert_eq!((s.actions, s.game.active_ap().unwrap()), (1, (3, 3)));
+        assert_eq!((s.actions, s.game().active_ap().unwrap()), (1, (3, 3)));
         // After an explicit end_turn the next unit is meant: the action runs (and Cog has full HP).
         let (text, is_error) = act(&mut session(1), "end_turn; repair");
         assert!(is_error && text.contains("2) ERROR: 'repair' is not a legal action now: Cog has full HP"), "{text}");
@@ -1981,7 +2023,7 @@ mod tests {
     #[test]
     fn act_accepts_repair() {
         let (mut s, action) = play_until("harpoon", "repair");
-        let name = s.game.active_name().unwrap();
+        let name = s.game().active_name().unwrap();
         let (text, _) = s.call("actions", &json!({}));
         assert!(text.contains(&format!("AP {REPAIR_AP}  Repair {name} [")), "{text}");
         let (text, is_error) = act(&mut s, &action);
@@ -2003,6 +2045,124 @@ mod tests {
         }
         assert!(INSTRUCTIONS.contains("only from a wreck, but it can play them on any hex"));
         assert!(INSTRUCTIONS.contains("(at the start of its turn, before it can act)"));
+    }
+
+    // ----- Slice 12: the ship -----
+
+    #[test]
+    fn a_new_session_starts_on_the_ship() {
+        let mut s = ship_session(1);
+        let (text, is_error) = s.call("observe", &json!({}));
+        assert!(!is_error && text.starts_with("RECENT EVENTS "), "{text}");
+        for part in [
+            "\nSHIP | expeditions finished: 0 |",
+            "\nSTOCK: minerals 4, bio material 2, apex parts 0\n",
+            "\nANALYSIS: ",
+            "\nRESEARCH: ",
+            "\nROSTER ",
+            "\nLAST EXPEDITION: none\n",
+            "\nSHIP RULES: ",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let state: Value = serde_json::from_str(text.split_once("\nJSON STATE\n").unwrap().1).unwrap();
+        assert_eq!((&state["phase"], &state["stock"]["minerals"]), (&json!("ship"), &json!(4)));
+        assert_eq!(state["roster"].as_array().unwrap().len(), 3);
+        for key in ["analysis", "research", "actions", "last_expedition"] {
+            assert!(state.get(key).is_some(), "{key}: {state}");
+        }
+        let (list, _) = s.call("actions", &json!({}));
+        assert!(list.starts_with("SHIP ACTIONS ") && list.contains("\n  analyse minerals   cost: 1 mineral. "), "{list}");
+        assert!(list.contains("Locked: it needs 'analyse apex' first; it costs 2 minerals, 1 apex part"), "{list}");
+        // A rejected ship action gives the reason and the list, also for a batch and an empty text.
+        let (text, is_error) = act(&mut s, "research lens");
+        assert!(is_error && text.starts_with("ERROR: 'research lens' is not a legal action now: it needs 'analyse bio' first."));
+        assert!(text.ends_with(&list), "{text}");
+        assert!(act(&mut s, "").0.ends_with(&list));
+        // The texts say how the session starts.
+        let start = "The session starts on the ship, and 'launch' starts the expedition.";
+        for text in [INSTRUCTIONS.to_string(), tool_description("observe"), tool_description("act")] {
+            assert!(text.contains(start), "{text}");
+        }
+        let schema = tools()[2]["inputSchema"].to_string();
+        for text in [INSTRUCTIONS.to_string(), tool_description("actions"), tool_description("act"), schema] {
+            for verb in ["'analyse <", "'research <", "'fit <", "'launch'"] {
+                assert!(text.contains(verb), "{verb}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_buys_plating_and_launches() {
+        let (_, path) = session_with_log(1, "plating");
+        let mut s = ship_session(1);
+        s.log = Some(OpenOptions::new().append(true).open(&path).unwrap());
+        let (text, is_error) = act(&mut s, "analyse minerals; research plating; fit plating 1; launch; go 1 1");
+        assert!(!is_error, "{text}");
+        // The batch stops after the launch.
+        assert_eq!(stop_line(&text), "BATCH STOPPED after 4 of 5: expedition 1 started. Not run: go 1 1");
+        assert_eq!((s.calls, s.actions), (1, 4));
+        let snap = s.game().snapshot();
+        let hp: Vec<u64> = snap["units"].as_array().unwrap().iter().map(|u| u["max_hp"].as_u64().unwrap()).collect();
+        assert_eq!(hp, [13, 10, 10]);
+        assert!(text.contains("  HP 13/13 ") && text.contains("\n      upgrades: plating\n"), "{text}");
+        // The log: round 0 on the ship, the same fields as in an expedition.
+        let lines = act_lines(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(lines.len(), 4);
+        for line in &lines {
+            assert_eq!((&line["round"], &line["ok"]), (&json!(0), &json!(true)));
+            let keys: Vec<&String> = line.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["action", "events", "ok", "result", "round", "type"]);
+        }
+        assert!(lines[3]["events"].to_string().contains("The squad lands on the planet"));
+    }
+
+    #[test]
+    fn a_batch_stops_after_the_end_of_an_expedition() {
+        let mut s = session(1);
+        let (text, _) = act(&mut s, "extract; extract; extract; launch");
+        assert_eq!(
+            stop_line(&text),
+            "BATCH STOPPED after 3 of 4: expedition 1 is over (retreat); the squad is on the ship. Not run: launch"
+        );
+        assert!(s.on_ship());
+    }
+
+    #[test]
+    fn the_log_has_one_game_over_for_each_expedition() {
+        let (mut s, path) = session_with_log(1, "two-expeditions");
+        act(&mut s, "extract; extract; extract");
+        act(&mut s, "analyse bio");
+        act(&mut s, "launch");
+        act(&mut s, "extract; extract; extract");
+        let log = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let overs: Vec<Value> =
+            log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &Value| v["type"] == "game_over").collect();
+        assert_eq!(overs.iter().map(|v| v["expedition"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+        for over in overs {
+            assert_eq!(over["outcome"], "retreat");
+            assert!(over["minerals"].is_u64() && over["bio"].is_u64() && over["apex_parts"].is_u64(), "{over}");
+        }
+    }
+
+    #[test]
+    fn an_open_turn_at_0_ap_shows_a_note() {
+        let mut s = session(1);
+        let away = go_three_steps(1, &[]);
+        act(&mut s, &away);
+        act(&mut s, "end_turn; end_turn");
+        let (text, is_error) = act(&mut s, "go 0 0");
+        assert!(!is_error, "{text}");
+        assert_eq!(s.game().active_ap(), Some((0, 3)), "{text}");
+        let note = "OPEN TURN: Ada has 0 AP on a landing-zone hex. The turn stays open for 'extract'. Use 'extract' or 'end_turn'.";
+        assert!(text.lines().next().unwrap().ends_with(note), "{text}");
+        let (list, _) = s.call("actions", &json!({}));
+        assert!(list.lines().any(|l| l == note), "{list}");
+        // A normal turn has no note.
+        let (text, _) = act(&mut s, "end_turn");
+        assert!(!text.contains("OPEN TURN"), "{text}");
     }
 
     #[test]
