@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 09:04 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 09:45 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 09:04: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0031, session usage 86% >= threshold 85%; waiting until 2026-12-24 12:52 (since 09:45)
 
 **Next step:** Slice 15: mission selection with three planets and two new apex monsters
 
-**This run:** started 2026-12-24 08:44, 1 cycles finished, usage $9.09 of $40, time 21 min of 8 h.  
+**This run:** started 2026-12-24 09:45, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $59.64.  
-**Subscription:** session 84% (resets 2026-12-24 12:50, threshold 85%), week 48% (resets 2026-12-29 04:00, threshold 90%). Measured 09:04.
+**Subscription:** session 86% (resets 2026-12-24 12:50, threshold 85%), week 48% (resets 2026-12-29 04:00, threshold 90%). Measured 09:45.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0031 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0030 | 2026-12-24 08:44 | 21 min | ok | $6.78 (1x) | $1.52 | $0.79 | **$9.09** | Slice 15: mission selection with three planets and two new apex monsters |
 | 0029 | 2026-12-24 08:26 | 18 min | ok | $3.81 (1x) | $1.15 | $0.76 | **$5.71** | Slice 14: the black market with new mechs and new pilots, in text mode and window mode |
 | 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 09:04 (local time on the dev PC). Written by the harness; do
 | 0022 | 2026-12-23 22:04 | 14 min | ok | $3.47 (1x) | $1.28 | $0.91 | **$5.66** | Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix |
 | 0021 | 2026-12-14 19:22 | 17 min | ok | $4.34 (1x) | $1.29 | $0.34 | **$5.98** | Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text |
 | 0020 | 2026-12-14 14:32 | 16 min | ok | $5.20 (1x) | $0.65 | $0.33 | **$6.18** | Slice 5: safe batches, wake-tag check, clearer `go` errors, aim warning, text fixes |
-| 0019 | 2026-12-13 18:36 | 14 min | ok | $4.28 (1x) | $1.14 | $0.36 | **$5.78** | Slice 4: dormant enemies keep hands, shorter contact distance, batched `act`, compact `act` output |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 7 | $59.64 | 2 h 50 min | 3 h 50 min |
+| 2026-12-24 | 7 | $59.64 | 2 h 50 min | 10 h 43 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |

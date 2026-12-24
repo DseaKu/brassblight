@@ -268,3 +268,10 @@
 {"cache_read_tokens":894751,"cache_write_tokens":120660,"cost_usd":0.7903831000000001,"cycle":30,"effort":"high","end":1798099466,"input_tokens":24,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":21822,"role":"logic-lead","seconds":142,"session_pct":84.0,"start":1798099323,"ts":1798099466,"turns":39,"type":"agent","week_pct":48.0}
 {"cycle":30,"end":1798099466,"result":"ok","start":1798098247,"title":"Slice 15: mission selection with three planets and two new apex monsters","ts":1798099466,"type":"cycle"}
 {"cycle":30,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798099475,"type":"run_stop"}
+{"cycle":0,"session_reset":1798113000,"session_util":0.85,"ts":1798099487,"type":"usage","week_reset":1798513200,"week_util":0.48}
+{"cycle":0,"ts":1798099503,"type":"run_start"}
+{"cycle":31,"session_reset":1798113000,"session_util":0.85,"ts":1798099506,"type":"usage","week_reset":1798513200,"week_util":0.48}
+{"cycle":31,"label":"cycle-start","message":"session usage 85% >= threshold 85%","seconds":13614,"ts":1798099506,"type":"limit_wait"}
+{"cycle":0,"ts":1798101954,"type":"run_start"}
+{"cycle":31,"session_reset":1798113000,"session_util":0.86,"ts":1798101957,"type":"usage","week_reset":1798513200,"week_util":0.48}
+{"cycle":31,"label":"cycle-start","message":"session usage 86% >= threshold 85%","seconds":11163,"ts":1798101957,"type":"limit_wait"}
