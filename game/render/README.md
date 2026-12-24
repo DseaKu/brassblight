@@ -42,6 +42,9 @@ Options:
   (`1`-`3`, `a`-`f`, `A` for the Brassback). The Brassback has no sprite yet: it uses the Blightling
   sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
   for enemies).
+- **Turned pilots:** a squad unit that mutates completely becomes an enemy. It keeps the sprite of the
+  pilot, but with a red tint, a red ring, a red HP bar and a red label (`X`, `Y` or `Z` for unit 1, 2
+  or 3, as in the text mode). It is drawn only when the squad sees it, like other enemies.
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
   mine; green = a legal flank; red = an enemy you can attack (or an enemy target of the card you
   picked; a squad unit that Patch can heal has a green ring); white = the landing zone.
@@ -55,11 +58,8 @@ Options:
   extracted units (while the Brassback is alive and out of sight, the goal shows its sign: direction,
   nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
   between `>` and `<`, enemies out of sight as `?`), the active unit with AP, hand and pile sizes,
-  the units in sight, the squad minerals, the blight counter (`Blight 2/12`: it rises by 1 each round from round 4; the personal
-  mutation of a squad unit is the blight + 2 for each of its own kills, and from 12 on the unit
-  loses 1 HP at the start of each of its turns; the panel does not show the mutation, but the JSON
-  state has `mutation`, `mutation_level`, `mutations` and `mutation_offer` for each squad unit and
-  `rounds_left`, the rounds until the shared blight limit), threats, a `Signs:` line when hidden enemies are
+  the units in sight (each squad unit with its mutation, for example `mut 5/15`), the squad minerals,
+  the blight counter (`Blight 2/15`: it rises by 1 each round from round 4), threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
   several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line when
   no sign shows, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
@@ -71,7 +71,12 @@ Options:
   last input. When the game is over, the panel shows VICTORY (the Brassback is dead and at least 1
   squad unit extracted), RETREAT (extracted while the Brassback is alive; not a win) or DEFEAT.
   The outcome event in the event list gives the minerals: carried home after a VICTORY or RETREAT,
-  lost after a DEFEAT.
+  lost after a DEFEAT (all squad units are destroyed or turned).
+- **Mutation:** the mutation of a squad unit is the blight + 2 for each of its own kills. From 12 on
+  the panel shows `unstable`: Regrowth stops. From 15 on it shows `turns next`: the unit turns into an
+  enemy at the start of its next turn. The blight takes no HP. The JSON state also has
+  `mutation_level`, `mutations` and `mutation_offer` for each squad unit, and `rounds_left`, the rounds
+  until the blight is 15.
 
 ## Controls
 

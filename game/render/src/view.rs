@@ -1,6 +1,7 @@
 //! What the renderer draws, read from the JSON state of `Game::snapshot` (the same state the text
 //! mode shows) plus the events and the legal actions. No game rules here.
 
+use brassblight_core::game::turned_glyph;
 use brassblight_core::{Action, Card, Game, HitChance, Hex, apex};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -29,6 +30,9 @@ pub struct UnitView {
     pub active: bool,
     pub cards: Option<CardsView>,
     pub statuses: Vec<String>,
+    /// The personal mutation of a squad unit. `None` for enemies and in older JSON states without it.
+    #[serde(default)]
+    pub mutation: Option<u32>,
 }
 
 impl UnitView {
@@ -36,11 +40,18 @@ impl UnitView {
         self.faction == "squad"
     }
 
+    /// True for a turned pilot: a former squad unit that is an enemy now.
+    pub fn is_turned(&self) -> bool {
+        self.statuses.iter().any(|s| s == "turned")
+    }
+
     /// The map label, as in the text mode: the id for squad units, the letter for enemies
-    /// (`Blightling a` -> `a`) and `A` for the Brassback.
+    /// (`Blightling a` -> `a`), `A` for the Brassback and `X`, `Y`, `Z` for turned pilots.
     pub fn glyph(&self) -> String {
         if self.is_squad() {
             self.id.to_string()
+        } else if let Some(glyph) = turned_glyph(self.id).filter(|_| self.is_turned()) {
+            glyph.to_string()
         } else if self.id == apex::APEX_ID {
             apex::APEX_GLYPH.to_string()
         } else {
@@ -53,12 +64,13 @@ impl UnitView {
         format!("{} [{}]", self.name, self.id)
     }
 
-    /// The sprite id of this unit. The Brassback has no sprite yet: it uses the Blightling sprite.
+    /// The sprite id of this unit. The Brassback has no sprite yet: it uses the Blightling sprite. A
+    /// turned pilot (`Turned Ada`) keeps the sprite of the pilot; the renderer adds an enemy mark.
     pub fn sprite_id(&self) -> &'static str {
-        if !self.is_squad() {
+        if !self.is_squad() && !self.is_turned() {
             return "blightling";
         }
-        match self.name.to_lowercase().as_str() {
+        match self.name.to_lowercase().trim_start_matches("turned ") {
             "brask" => "brask",
             "cog" => "cog",
             _ => "ada",
@@ -391,6 +403,23 @@ mod tests {
         assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), "Brassback [10]".into(), "blightling"));
         (unit.id, unit.name) = (4, "Blightling a".into());
         assert_eq!(unit.glyph(), "a");
+    }
+
+    #[test]
+    fn a_turned_pilot_keeps_its_sprite_and_has_the_glyph_of_the_text_mode() {
+        let snap = Game::new(1).snapshot();
+        for (i, (name, glyph, sprite)) in [("Ada", "X", "ada"), ("Brask", "Y", "brask"), ("Cog", "Z", "cog")].into_iter().enumerate() {
+            let mut unit = snap["units"].as_array().unwrap().iter().find(|u| u["name"] == name).unwrap().clone();
+            assert_eq!(unit["id"], i + 1);
+            (unit["name"], unit["faction"]) = (format!("Turned {name}").into(), "enemy".into());
+            unit["statuses"] = serde_json::json!(["hunting", "turned"]);
+            (unit["cards"], unit["mutation"]) = (serde_json::Value::Null, serde_json::Value::Null);
+            let unit: UnitView = serde_json::from_value(unit).unwrap();
+            assert!(unit.is_turned() && !unit.is_squad());
+            assert_eq!((unit.glyph().as_str(), unit.sprite_id()), (glyph, sprite));
+            assert_eq!(unit.label(), format!("Turned {name} [{}]", i + 1));
+        }
+        assert!(!View::from_game(&Game::new(1)).unit(1).unwrap().is_turned());
     }
 
     #[test]

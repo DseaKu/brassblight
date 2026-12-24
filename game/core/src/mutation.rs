@@ -3,10 +3,12 @@
 //! The mutation of a squad unit is the shared blight level plus `KILL_MUTATION` for each of its own
 //! kills. At each value in `MUTATION_LEVELS` the unit reaches a mutation level and gets an offer of
 //! `OFFER_SIZE` different bonuses that it does not have. It picks one with `mutate <key>` (0 AP).
-//! At `MUTATION_LIMIT` (see `game`) the blight starts to burn the unit.
+//! From `MUTATION_LIMIT` (see `game`) on the unit is unstable, and at `TURN_LIMIT` it turns into an
+//! enemy at the start of its turn.
 //!
 //! This module has the bonuses, the levels and the offer draw. `Game` applies them.
 
+use crate::game::MUTATION_LIMIT;
 use crate::rng::Rng;
 use bevy_ecs::prelude::Component;
 use serde::{Deserialize, Serialize};
@@ -90,8 +92,8 @@ impl Bonus {
                 format!("+{HEART_AP} max AP from the next turn on and -{HEART_SPEED} speed from the next round on")
             }
             Bonus::Regrow => format!(
-                "+{REGROW_HP} HP at the start of each turn, up to max HP; it stops when the mutation of the unit is at \
-                 the limit"
+                "+{REGROW_HP} HP at the start of each turn, up to max HP; it stops from mutation {MUTATION_LIMIT} on \
+                 (unstable)"
             ),
         }
     }
@@ -131,7 +133,8 @@ pub fn next_level_at(mutation: u32) -> Option<u32> {
     MUTATION_LEVELS.into_iter().find(|at| mutation < *at)
 }
 
-/// The personal mutation state of a squad unit. Enemies do not have it.
+/// The personal mutation state of a squad unit. A turned pilot keeps it for the bonuses. Other enemies
+/// do not have it.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mutation {
     /// Enemies this unit destroyed itself.

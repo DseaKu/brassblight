@@ -15,6 +15,12 @@ size = "16x16"
 status = "needs-sprite"
 
 [[asset]]
+id = "turned_pilot"
+description = "Turned pilot: a squad mech (Ada, Brask or Cog) after its complete mutation, now an enemy (text-mode glyphs X, Y, Z for unit 1, 2, 3). Alien growth breaks through the brass hull and the cockpit glass. It must read as an enemy and as a former squad mech at a glance. Until it has a sprite, the renderer uses the sprite of the pilot with a red tint and a red ring."
+size = "16x16"
+status = "needs-sprite"
+
+[[asset]]
 id = "wreck"
 description = "Wreck: a crashed squad mech of an earlier expedition, broken brass plates and a bent leg on the ground, no living pilot (text-mode glyph W). Squad units salvage it for cards, so it must read as a point of interest and not as a living unit or as rock. It lies on top of a terrain tile. Until it has a sprite, the renderer draws the letter W."
 size = "16x16"

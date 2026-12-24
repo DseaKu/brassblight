@@ -73,33 +73,35 @@ fn setup_of_seeds_1_to_5_is_unchanged() {
 // ----- The late blight warning -----
 
 #[test]
-fn arrival_in_the_death_round_is_too_late() {
-    // Round 16 at the limit, Ada active: she dies in round 16 + HP. Known hexes to the west.
-    let far = |hp: u32, q: i32| {
+fn arrival_in_the_turn_round_is_too_late() {
+    // Round 16, or round 15 with 0 kills, Ada active: the unit turns in round 18. Known hexes to the west.
+    let far = |round: u32, q: i32| {
         let mut g = blight_game();
+        g.round = round;
+        g.test_set_blight(blight_for_round(round));
         g.test_place(1, Hex::new(-6, 0));
         g.test_place(1, Hex::new(q, 0));
-        g.test_set_hp(1, hp);
         g
     };
-    // (HP, q, arrival round, warning): the same round is too late, one round earlier is in time.
-    for (hp, q, arrival, late) in
-        [(2, -8, 18, true), (2, -7, 17, false), (3, -11, 19, true), (3, -8, 18, false), (2, -4, 16, false)]
+    // (round, q, arrival round, warning): the same round is too late, one round earlier is in time.
+    for (round, q, arrival, late) in
+        [(16, -8, 18, true), (16, -7, 17, false), (15, -11, 18, true), (15, -8, 17, false), (16, -4, 16, false)]
     {
-        let g = far(hp, q);
+        let g = far(round, q);
         assert_eq!(g.landing_walk(g.test_entity(1), true).map(|(_, r)| r), Some(arrival), "q {q}");
         let warnings = g.blight_warnings();
-        assert_eq!(warnings.iter().any(|w| w.unit == 1), late, "HP {hp}, q {q}: {warnings:?}");
+        assert_eq!(warnings.iter().any(|w| w.unit == 1), late, "round {round}, q {q}: {warnings:?}");
         if late {
-            assert_eq!((warnings[0].death_round, warnings[0].arrival_round), (arrival, Some(arrival)));
-            assert!(warnings[0].death_round >= g.round() + 2);
+            assert_eq!((warnings[0].turn_round, warnings[0].arrival_round), (arrival, Some(arrival)));
+            assert!(warnings[0].turn_round >= g.round() + 2);
         }
     }
 }
 
-/// The death round in the warning is the real one, with and without kills and Regrowth.
+/// The turn round in the warning is the real one, with and without kills. HP and Regrowth do not
+/// change it.
 #[test]
-fn warning_shows_the_real_death_round() {
+fn warning_shows_the_real_turn_round() {
     let mut rounds = Vec::new();
     for (kills, regrow) in [(0, false), (1, false), (2, false), (3, false), (0, true), (2, true)] {
         // Ridges around Ada: `go` knows no route, so she always has a warning.
@@ -114,15 +116,15 @@ fn warning_shows_the_real_death_round() {
         if regrow {
             give(&mut g, 1, Bonus::Regrow);
         }
-        let predicted = g.blight_warnings().iter().find(|w| w.unit == 1).expect("a warning").death_round;
-        while g.entity_by_id(1).is_some() {
+        let predicted = g.blight_warnings().iter().find(|w| w.unit == 1).expect("a warning").turn_round;
+        while !g.is_turned(g.test_entity(1)) {
             g.test_act("end_turn");
         }
-        assert_eq!(g.round(), predicted, "{kills} kills, regrow {regrow}");
+        let turned = g.events().iter().find(|e| e.text.contains(" mutates completely at ")).expect("an event").round;
+        assert_eq!(turned, predicted, "{kills} kills, regrow {regrow}");
         rounds.push(predicted);
     }
-    // 3 HP: three burns from round 15, 13, 11 and 9 on. With Regrowth she burns from 10 HP down.
-    assert_eq!(rounds, [17, 15, 13, 11, 24, 20]);
+    assert_eq!(rounds, [18, 16, 14, 12, 18, 14]);
 }
 
 // ----- Personal mutation -----
@@ -135,7 +137,7 @@ fn a_kill_adds_mutation_to_the_killer_only() {
     g.test_force_rolls(&[0]);
     g.test_act("attack 4");
     assert_eq!([1, 2, 3].map(|id| mutation_of(&g, id)), [KILL_MUTATION, 0, 0]);
-    assert!(g.test_event_texts().contains(&"Ada gets +2 mutation for the kill: mutation 2/12."));
+    assert!(g.test_event_texts().contains(&"Ada gets +2 mutation for the kill: mutation 2/15."));
     assert!(state(&g, 1).offer.is_empty(), "level 1 is at 3");
 
     // A jab kill counts too, and here it brings level 1.
@@ -155,24 +157,29 @@ fn a_kill_adds_mutation_to_the_killer_only() {
 }
 
 #[test]
-fn two_kills_burn_four_rounds_earlier() {
+fn two_kills_turn_a_unit_four_rounds_earlier() {
     let mut g = open_game();
     state_mut(&mut g, 1).kills = 2;
-    // Round 10: Ada (1 HP) burns and dies in round 11; the warning says so.
-    wait_until(&mut g, 10);
-    g.test_set_hp(1, 1);
+    // Round 13: Ada turns in round 14; the warning says so.
+    wait_until(&mut g, 13);
     assert_eq!(
         lines_with(&g, "BLIGHT WARNING"),
-        ["BLIGHT WARNING: Ada [1] 1 HP dies in round 11; stands on the landing zone"]
+        ["BLIGHT WARNING: Ada [1] (mutation 14) turns into an enemy in round 14; stands on the landing zone"]
     );
-    g.test_set_hp(1, 10);
-    wait_until(&mut g, 16);
-    let first_burn = |name: &str| {
-        let text = format!("The blight burns {name}: -1 HP.");
-        g.events().iter().find(|e| e.text == text).expect("a burn").round
+    // Brask and Cog are far away, so Ada cannot reach them before round 18.
+    g.test_place(2, Hex::new(-12, 0));
+    g.test_place(3, Hex::new(-12, 1));
+    for id in [2, 3] {
+        g.test_set_hp(id, 99);
+    }
+    while g.outcome().is_none() {
+        g.test_act("end_turn");
+    }
+    let turned = |name: &str| {
+        let text = format!("{name} mutates completely at ");
+        g.events().iter().find(|e| e.text.starts_with(&text)).expect("a turned pilot").round
     };
-    // With 0 kills the burn starts in round 15, as before.
-    assert_eq!((first_burn("Ada"), first_burn("Brask"), first_burn("Cog")), (11, 15, 15));
+    assert_eq!((turned("Ada"), turned("Brask"), turned("Cog")), (14, 18, 18));
 }
 
 // ----- Levels and offers -----
@@ -343,12 +350,12 @@ fn mutate_is_listed_first_and_blocks_nothing() {
 fn state_and_rules_show_the_mutation() {
     let mut g = open_game();
     let line = |g: &Game, id: u32| lines_with(g, &format!("  [{id}] ")).remove(0);
-    assert!(line(&g, 1).ends_with("  range 4  mutation 0/12 (level 0, next at 3) <- active"), "{}", line(&g, 1));
+    assert!(line(&g, 1).ends_with("  range 4  mutation 0/15 (level 0, next at 3) <- active"), "{}", line(&g, 1));
     g.test_set_blight(1);
     state_mut(&mut g, 3).kills = 2;
     let cog = g.test_entity(3);
     g.update_mutation_level(cog);
-    assert!(line(&g, 3).ends_with("  mutation 5/12 (level 1, next at 6)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).ends_with("  mutation 5/15 (level 1, next at 6)"), "{}", line(&g, 3));
     let offer = state(&g, 3).offer.clone();
     let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions());
     assert!(g.render_text_compact().lines().any(|l| l == shown), "{shown}");
@@ -362,20 +369,24 @@ fn state_and_rules_show_the_mutation() {
     let unit = json(&g, 3);
     assert_eq!(unit["mutations"], serde_json::json!([offer[1].key()]));
     assert_eq!(unit["mutation_offer"], serde_json::json!([]));
-    // At the limit and above, and at the highest level.
+    // At the highest level, then unstable, then at the turn limit and above.
     g.test_set_blight(5);
-    assert!(line(&g, 3).contains("mutation 9/12 (level 3, highest level)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).contains("mutation 9/15 (level 3, highest level)"), "{}", line(&g, 3));
+    g.test_set_blight(7);
+    assert!(line(&g, 3).contains("mutation 11/15 (level 3, highest level)"), "{}", line(&g, 3));
     g.test_set_blight(9);
-    assert!(line(&g, 3).contains("mutation 13 (limit 12, level 3: loses 1 HP per turn)"), "{}", line(&g, 3));
-    assert!(!line(&g, 3).contains("/12"), "{}", line(&g, 3));
-    // Exactly at the limit. Regrowth is off at the limit and above.
+    assert!(line(&g, 3).contains("mutation 13 (unstable, turns at 15, level 3)"), "{}", line(&g, 3));
+    // Regrowth is off from mutation 12 on.
     g.test_set_blight(8);
-    assert!(line(&g, 3).contains("mutation 12/12 (level 3, at the limit: loses 1 HP per turn)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).contains("mutation 12 (unstable, turns at 15, level 3)"), "{}", line(&g, 3));
     state_mut(&mut g, 3).bonuses = vec![Bonus::Regrow];
-    assert!(line(&g, 3).contains("at the limit: loses 1 HP per turn; Regrowth is off)"), "{}", line(&g, 3));
-    g.test_set_blight(10);
+    assert!(line(&g, 3).contains("mutation 12 (unstable, turns at 15, level 3; Regrowth is off)"), "{}", line(&g, 3));
+    g.test_set_blight(12);
     let text = line(&g, 3);
-    assert!(text.contains("mutation 14 (limit 12, level 3: loses 1 HP per turn; Regrowth is off)"), "{text}");
+    assert!(
+        text.contains("mutation 16 (unstable, turns at the start of its next turn, level 3; Regrowth is off)"),
+        "{text}"
+    );
     g.test_set_blight(5);
     assert!(!line(&g, 3).contains("Regrowth is off"), "{}", line(&g, 3));
     // Enemies have no mutation.
@@ -497,11 +508,11 @@ fn regrow_heals_up_to_max_hp_and_stops_at_the_limit() {
     let texts = g.test_event_texts();
     assert!(texts.contains(&"Ada regrows: +1 HP. Ada HP 9/10."), "{texts:?}");
     assert_eq!(texts.iter().filter(|t| t.contains(" regrows: ")).count(), 2, "no line at max HP");
-    // At the limit of the unit (here by kills) it burns and does not heal.
+    // An unstable unit (here by kills: mutation 14) does not heal and loses no HP.
     g.test_set_hp(1, 5);
     state_mut(&mut g, 1).kills = 6;
     wait_until(&mut g, 5);
-    assert_eq!(hp(&g, 1), 4);
+    assert_eq!((mutation_of(&g, 1), hp(&g, 1)), (14, 5));
     assert_eq!(g.test_event_texts().iter().filter(|t| t.contains(" regrows: ")).count(), 2);
 }
 

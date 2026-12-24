@@ -390,7 +390,13 @@ fn redraw(
 
     // Units, HP bars and map labels.
     for u in &view.units {
-        commands.spawn(hex_sprite(layout, u.pos, sprites.get(u.sprite_id()), white, 2.0));
+        // A turned pilot: the sprite of the pilot with a red tint, a red ring and a red label.
+        let turned = u.is_turned();
+        let tint = if turned { Color::srgb(1.0, 0.45, 0.45) } else { white };
+        commands.spawn(hex_sprite(layout, u.pos, sprites.get(u.sprite_id()), tint, 2.0));
+        if turned {
+            commands.spawn(hex_sprite(layout, u.pos, ring.clone(), pal('r'), 2.1));
+        }
         let (x, y) = layout.hex_top_left(u.pos);
         let bar_w = 12 * s;
         commands.spawn(rect(x + 2 * s, y, bar_w, 2 * s, pal('k'), 3.0));
@@ -399,7 +405,7 @@ fn redraw(
         commands.spawn(rect(x + 2 * s, y, fill, 2 * s, fill_color, 3.1));
         // Top-left corner under the HP bar: the unit sprites leave it free.
         let at = world(x, y + 2 * s, 4 * s, 4 * s, 5.0);
-        commands.spawn(small_text(u.glyph(), pal('w'), 4.0 * s as f32, at));
+        commands.spawn(small_text(u.glyph(), pal(if turned { 'r' } else { 'w' }), 4.0 * s as f32, at));
     }
 
     // The side panel.

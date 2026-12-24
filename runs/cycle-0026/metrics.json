@@ -1,0 +1,100 @@
+{
+  "cycle": 26,
+  "sessions": [
+    {
+      "action_kinds": {
+        "attack": 4,
+        "end_turn": 31,
+        "extract": 2,
+        "go": 10,
+        "mine": 1,
+        "move": 10,
+        "mutate": 9,
+        "play": 4,
+        "salvage": 1
+      },
+      "actions": 72,
+      "agent_ok": true,
+      "agent_seconds": 96,
+      "agent_turns": 41,
+      "limit_reached": false,
+      "max_round": 16,
+      "player": 1,
+      "rejected": 2,
+      "seed": 155428398
+    },
+    {
+      "action_kinds": {
+        "attack": 16,
+        "end_turn": 8,
+        "extract": 1,
+        "go": 4,
+        "mine": 1,
+        "move": 6,
+        "mutate": 5,
+        "play": 21,
+        "salvage": 3
+      },
+      "actions": 65,
+      "agent_ok": true,
+      "agent_seconds": 119,
+      "agent_turns": 43,
+      "limit_reached": false,
+      "max_round": 13,
+      "player": 2,
+      "rejected": 1,
+      "seed": 809864153
+    },
+    {
+      "action_kinds": {
+        "attack": 13,
+        "end_turn": 6,
+        "extract": 2,
+        "flank": 2,
+        "go": 5,
+        "mine": 1,
+        "move": 21,
+        "mutate": 6,
+        "play": 13
+      },
+      "actions": 69,
+      "agent_ok": true,
+      "agent_seconds": 114,
+      "agent_turns": 42,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 3,
+      "rejected": 3,
+      "seed": 464299901
+    },
+    {
+      "action_kinds": {
+        "attack": 15,
+        "end_turn": 2,
+        "go": 5,
+        "mine": 1,
+        "move": 4,
+        "mutate": 3,
+        "play": 17,
+        "salvage": 1
+      },
+      "actions": 48,
+      "agent_ok": true,
+      "agent_seconds": 81,
+      "agent_turns": 34,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 4,
+      "rejected": 2,
+      "seed": 118735649
+    }
+  ],
+  "totals": {
+    "actions": 254,
+    "agents_ok": 4,
+    "limit_reached": 0,
+    "max_round": 16,
+    "rejected_actions": 8,
+    "sessions": 4
+  }
+}

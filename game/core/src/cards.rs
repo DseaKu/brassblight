@@ -12,9 +12,9 @@
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
 //! the discard pile. At the end of its turn the unit discards all unplayed cards when an awake
-//! enemy is in sight (a dormant enemy does not count); with no awake enemy in sight it keeps
-//! them, and the next draw only tops the hand up to `HAND_SIZE` (walking and scouting turns do
-//! not burn the deck). It also keeps them when an enemy came into sight or woke during its turn
+//! enemy in sight is within `DISCARD_RANGE` of it (a dormant enemy does not count); otherwise it
+//! keeps them, and the next draw only tops the hand up to `HAND_SIZE` (walking and scouting turns do
+//! not burn the deck). It also keeps them when an enemy came near or woke during its turn
 //! and fewer AP than an attack costs are left.
 
 use crate::rng::Rng;
@@ -38,13 +38,16 @@ pub const PATCH_HP: u32 = 4;
 pub const AIM_MIN_AP: u32 = 2;
 /// A unit draws up to this many cards at the start of its turn.
 pub const HAND_SIZE: usize = 2;
+/// An awake enemy in sight of the squad makes a unit discard its hand at the end of its turn only when
+/// it is at most this many hexes from this unit.
+pub const DISCARD_RANGE: i32 = 6;
 /// AP cost of every card.
 pub const CARD_AP: u32 = 1;
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
-pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an awake enemy is in \
-     sight (a dormant enemy does not count); with no awake enemy in sight it keeps them and next turn only draws up \
-     to the hand size. It also keeps them when an enemy came into sight or woke during its turn and too few AP are \
-     left for an attack. \
+pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an awake enemy in \
+     sight is 6 hexes or less from it (a dormant enemy does not count); otherwise it keeps them and next turn only \
+     draws up to the hand size. It also keeps them when an enemy came near or woke during its turn and too few AP \
+     are left for an attack. \
      A played card goes to the discard pile. \
      When the draw pile is empty, the discard pile is shuffled into a new draw pile.";
 
@@ -269,14 +272,15 @@ mod tests {
         assert!(Card::Aim.rules_text().contains("+20 to hit"));
         assert!(Card::Brace.rules_text().contains("-20 to hit"));
         assert!(Card::Jab.rules_text().contains("1 damage"));
+        assert!(DECK_CYCLE_TEXT.contains(&format!("in sight is {DISCARD_RANGE} hexes or less from it")));
         assert!(!DECK_CYCLE_TEXT.contains('\n'));
         assert!(!DECK_CYCLE_TEXT.contains("  "), "{DECK_CYCLE_TEXT}");
         assert!(DECK_CYCLE_TEXT.ends_with("the discard pile is shuffled into a new draw pile."));
         assert_eq!(
             DECK_CYCLE_TEXT,
-            "At the end of its turn a unit discards all unplayed cards if an awake enemy is in sight (a dormant \
-             enemy does not count); with no awake enemy in sight it keeps them and next turn only draws up to the \
-             hand size. It also keeps them when an enemy came into sight or woke during its turn and too few AP \
+            "At the end of its turn a unit discards all unplayed cards if an awake enemy in sight is 6 hexes or \
+             less from it (a dormant enemy does not count); otherwise it keeps them and next turn only draws up to the \
+             hand size. It also keeps them when an enemy came near or woke during its turn and too few AP \
              are left for an attack. A played card goes to the discard pile. When the draw pile is empty, the \
              discard pile is shuffled into a new draw pile."
         );

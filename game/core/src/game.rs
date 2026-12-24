@@ -3,7 +3,8 @@
 //! adjacent rock into scrub (squad only, +1 squad mineral), flank (squad only: dash exactly 2 hexes
 //! onto a free hex next to an enemy that another squad unit already stands next to), attack within
 //! the attacker's range with a hit chance (cover, flanking, height, distance, aim, brace), cards
-//! (see `cards`), personal mutation with bonuses to choose (see `mutation`), end turn, death,
+//! (see `cards`), personal mutation with bonuses to choose (see `mutation`), complete mutation (a
+//! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), and the outcome (victory, retreat or
 //! defeat). Enemy turns run automatically (see `ai`).
@@ -11,8 +12,8 @@
 use crate::ai;
 use crate::apex::{self, APEX_CARAPACE, APEX_GLYPH, APEX_ID, APEX_NAME, Apex, ApexSign, ApexState};
 use crate::cards::{
-    self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, HARPOON_DAMAGE, HARPOON_RANGE,
-    JAB_DAMAGE, PATCH_HP, card_keys,
+    self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
+    HARPOON_RANGE, JAB_DAMAGE, PATCH_HP, card_keys,
 };
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
@@ -143,7 +144,7 @@ pub enum Faction {
 }
 
 /// How the game ended. The game ends when no squad unit is left on the map (each one is extracted
-/// or destroyed).
+/// or destroyed, or it turned into an enemy).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -151,7 +152,7 @@ pub enum Outcome {
     Victory,
     /// At least one squad unit extracted, but the apex is alive. Not a win.
     Retreat,
-    /// All squad units are dead.
+    /// All squad units are dead or turned.
     Defeat,
 }
 
@@ -171,6 +172,12 @@ impl fmt::Display for Outcome {
 /// within `Game::ALERT_RANGE` of it, or when it is damaged.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Dormant;
+
+/// Marks a turned pilot: a former squad unit whose mutation was `TURN_LIMIT` or more at the start of
+/// its turn (`Game::turn_pilot`). It is an awake enemy without cards. It keeps its `Mutation` component
+/// only for the bonuses.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Turned;
 
 #[derive(Component, Clone, Debug)]
 pub struct Unit {
@@ -348,7 +355,8 @@ impl fmt::Display for Action {
 /// What `speed` means, for the rules text, the UNITS header and the MCP instructions. Every unit
 /// has 3 AP (`Stats::max_ap`; one more with Steam Heart) and a move costs 1 AP.
 pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) \
-                              and an enemy moves up to 3 hexes per turn";
+                              and an enemy moves up to 3 hexes per turn (a turned pilot with Steam \
+                              Heart: up to 4)";
 
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
@@ -382,15 +390,16 @@ pub struct FarSign {
     pub band: &'static str,
 }
 
-/// One BLIGHT WARNING line: a squad unit that the blight kills soon, or before the unit can reach
-/// the landing zone.
+/// One BLIGHT WARNING line: a squad unit that turns into an enemy soon, or before the unit can
+/// reach the landing zone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlightWarning {
     /// Id of the squad unit.
     pub unit: u32,
-    pub hp: u32,
-    /// The unit dies at the start of its turn in this round (blight burn only, no other damage).
-    pub death_round: u32,
+    /// The mutation of the unit now.
+    pub mutation: u32,
+    /// The unit turns at the start of its turn in this round (with the kills it has now).
+    pub turn_round: u32,
     /// The round in which the unit can reach the nearest landing hex. `null` when `go` knows no
     /// route to one.
     pub arrival_round: Option<u32>,
@@ -413,6 +422,8 @@ pub struct BatchWatch {
     squad_levels: Vec<(u32, u32)>,
     /// Kills so far.
     kills: u32,
+    /// True when the apex hunts. The squad always knows this (`Game::apex_state`).
+    apex_hunting: bool,
 }
 
 /// The strength of an attack, jab or harpoon before the target takes something off.
@@ -436,11 +447,12 @@ impl Blow {
 /// What happens to the unplayed hand of a squad unit at the end of its turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HandFate {
-    /// No awake enemy is in sight (a dormant enemy does not count): the hand is kept.
+    /// No awake enemy in sight is within `DISCARD_RANGE` of the unit (a dormant enemy does not
+    /// count): the hand is kept.
     KeepNoEnemy,
-    /// An awake enemy is in sight, but none was at the start of the turn (it came into sight or
-    /// woke during the turn, for example after an attack on a dormant enemy), and fewer than
-    /// `Action::ATTACK_AP` AP are left: the hand is kept.
+    /// An awake enemy in sight is within `DISCARD_RANGE`, but none was at the start of the turn (it
+    /// came near or into sight, or woke during the turn, for example after an attack on a dormant
+    /// enemy), and fewer than `Action::ATTACK_AP` AP are left: the hand is kept.
     KeepNewSight,
     /// The unplayed hand goes to the discard pile.
     Discard,
@@ -448,33 +460,30 @@ enum HandFate {
 
 impl HandFate {
     /// Why the hand is kept, for the end-of-turn event. Empty for `Discard`.
-    fn reason(self) -> &'static str {
+    fn reason(self) -> String {
         match self {
-            HandFate::KeepNoEnemy => "no awake enemy in sight",
-            HandFate::KeepNewSight => "an enemy came into sight during the turn",
-            HandFate::Discard => "",
+            HandFate::KeepNoEnemy => format!("no awake enemy in sight within {DISCARD_RANGE} hexes"),
+            HandFate::KeepNewSight => {
+                format!("no awake enemy in sight was within {DISCARD_RANGE} hexes at the start of the turn")
+            }
+            HandFate::Discard => String::new(),
         }
     }
 }
 
 /// Squad-wide blight (the mutation clock): it rises by 1 at the start of each round after this one.
 pub const MUTATION_PER_ROUND_AFTER: u32 = 3;
-/// The highest blight level, and the limit of the personal mutation: a squad unit whose mutation
-/// (blight plus own kills, `Game::mutation`) is this or more loses `BLIGHT_BURN` HP at the start of
-/// each of its turns.
+/// From this mutation on (blight plus own kills, `Game::mutation`) a squad unit is `unstable`: its
+/// Regrowth stops.
 pub const MUTATION_LIMIT: u32 = 12;
-/// `12/12` for a mutation `value`; above the limit `14 (limit 12)`, so it never looks like a fraction.
-fn mutation_of_limit(value: u32) -> String {
-    if value > MUTATION_LIMIT { format!("{value} (limit {MUTATION_LIMIT})") } else { format!("{value}/{MUTATION_LIMIT}") }
-}
-
-/// HP a squad unit loses at the start of its turn while its mutation is at `MUTATION_LIMIT`.
-pub const BLIGHT_BURN: u32 = 1;
+/// The highest blight level, and the limit of the personal mutation: a squad unit whose mutation is
+/// this or more at the start of its own turn turns into an enemy (`Game::turn_pilot`).
+pub const TURN_LIMIT: u32 = 15;
 
 /// The blight level in round `round`: 0 up to round `MUTATION_PER_ROUND_AFTER`, then 1 more each
-/// round, at most `MUTATION_LIMIT`.
+/// round, at most `TURN_LIMIT`.
 pub fn blight_for_round(round: u32) -> u32 {
-    round.saturating_sub(MUTATION_PER_ROUND_AFTER).min(MUTATION_LIMIT)
+    round.saturating_sub(MUTATION_PER_ROUND_AFTER).min(TURN_LIMIT)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -519,9 +528,11 @@ struct UnitView {
     active: bool,
     /// `null` for enemies (they have no deck).
     cards: Option<CardsView>,
-    /// Squad units: `aimed`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`.
+    /// Squad units: `aimed`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`; a turned
+    /// pilot has `hunting` and `turned`.
     statuses: Vec<&'static str>,
-    /// The personal mutation (`Game::mutation`). `null` for enemies, like the next three fields.
+    /// The personal mutation (`Game::mutation`). `null` for enemies, like the next three fields (but a
+    /// turned pilot shows its bonuses in `mutations`).
     mutation: Option<u32>,
     /// 0 to 3.
     mutation_level: Option<u32>,
@@ -638,7 +649,7 @@ struct Snapshot {
     signs: Vec<Sign>,
     /// The far sign; `null` when there is none (see `Game::far_sign`).
     far_sign: Option<FarSign>,
-    /// Squad units that the blight kills soon or before they reach the landing zone, by id.
+    /// Squad units that turn into enemies soon or before they reach the landing zone, by id.
     blight_warnings: Vec<BlightWarning>,
     /// All wrecks, salvaged or not, sorted by hex. The squad knows them from the start.
     wrecks: Vec<Wreck>,
@@ -688,10 +699,10 @@ pub struct Game {
     /// Squad-wide blight level (the mutation clock), `blight_for_round(round)`. Raised in
     /// `start_round`; no randomness.
     blight: u32,
-    /// True when an awake (not dormant) enemy was in sight when the active unit's turn started
-    /// (`begin_turn`). At the end of the turn a unit with fewer than `Action::ATTACK_AP` AP left
-    /// keeps its unplayed hand when this is false (an awake enemy came into sight, or an enemy in
-    /// sight woke, during the turn).
+    /// True when an awake (not dormant) enemy in sight was within `DISCARD_RANGE` of the active unit
+    /// when its turn started (`begin_turn`). At the end of the turn a unit with fewer than
+    /// `Action::ATTACK_AP` AP left keeps its unplayed hand when this is false (an awake enemy came
+    /// near or into sight, or an enemy in sight woke, during the turn).
     awake_enemy_at_turn_start: bool,
     /// True when the active unit stood outside the landing zone when its turn started
     /// (`begin_turn`). Then a turn that reaches the landing zone does not end at 0 AP (`act`).
@@ -903,6 +914,11 @@ impl Game {
         self.is_unaware(e) && self.is_apex(e)
     }
 
+    /// True for a turned pilot.
+    fn is_turned(&self, e: Entity) -> bool {
+        self.world.get::<Turned>(e).is_some()
+    }
+
     /// The living apex.
     fn apex(&self) -> Option<Entity> {
         self.entity_by_id(APEX_ID)
@@ -976,13 +992,15 @@ impl Game {
         }
     }
 
-    /// Wakes a dormant or roaming enemy: it hunts for the rest of the game. Logged only when it is in sight.
+    /// Wakes a dormant or roaming enemy: it hunts for the rest of the game. See `wake_seen` for the log.
     fn wake(&mut self, e: Entity, why: &str) {
         self.wake_seen(e, why, false);
     }
 
-    /// `wake`, also logged when `seen_before` (the squad saw the enemy before this action). An
-    /// enemy out of sight now gets `; it is now out of sight` at the end of the event.
+    /// Wakes an enemy. Logged when it is in sight, and when `seen_before` (the squad saw the enemy
+    /// before this action). An enemy out of sight now gets `; it is now out of sight` at the end of the
+    /// event. The start of the apex hunt is always logged: without a position when the squad does not
+    /// see it.
     fn wake_seen(&mut self, e: Entity, why: &str, seen_before: bool) {
         if self.world.entity_mut(e).take::<Dormant>().is_none() {
             return;
@@ -992,6 +1010,8 @@ impl Game {
             let gone = if in_sight { "" } else { "; it is now out of sight" };
             let text = format!("{} at {} {why} and starts hunting{gone}.", self.label(e), self.pos(e));
             self.log(text);
+        } else if self.is_apex(e) {
+            self.log(format!("The {APEX_NAME} starts hunting."));
         }
     }
 
@@ -1019,15 +1039,15 @@ impl Game {
 
     /// `(level, limit)` of the squad-wide blight.
     pub fn blight(&self) -> (u32, u32) {
-        (self.blight, MUTATION_LIMIT)
+        (self.blight, TURN_LIMIT)
     }
 
-    /// Rounds until the blight reaches `MUTATION_LIMIT`; 0 at the limit. While the blight rises
-    /// (level 1 and more) this is `MUTATION_LIMIT - level`. Before it starts to rise (level 0,
+    /// Rounds until the blight reaches `TURN_LIMIT`; 0 at the limit. While the blight rises
+    /// (level 1 and more) this is `TURN_LIMIT - level`. Before it starts to rise (level 0,
     /// rounds 1 to `MUTATION_PER_ROUND_AFTER`) the rounds before the first rise are added, so the
     /// number is always the real count of rounds under the normal clock.
     pub fn blight_rounds_left(&self) -> u32 {
-        self.rounds_until_blight(MUTATION_LIMIT)
+        self.rounds_until_blight(TURN_LIMIT)
     }
 
     /// Rounds until the blight level is `level` or more (see `blight_rounds_left`).
@@ -1042,19 +1062,19 @@ impl Game {
     }
 
     /// The personal mutation of a squad unit: the blight level plus `KILL_MUTATION` for each enemy
-    /// the unit destroyed itself. `None` for enemies.
+    /// the unit destroyed itself. `None` for enemies (turned pilots too).
     pub fn mutation(&self, e: Entity) -> Option<u32> {
-        self.world.get::<Mutation>(e).map(|m| self.blight + KILL_MUTATION * m.kills)
+        self.world.get::<Mutation>(e).filter(|_| !self.is_turned(e)).map(|m| self.blight + KILL_MUTATION * m.kills)
     }
 
-    /// Rounds until the mutation of squad unit `e` is at `MUTATION_LIMIT` with the kills it has now;
+    /// Rounds until the mutation of squad unit `e` is at `TURN_LIMIT` with the kills it has now;
     /// 0 at the limit. Each kill brings the limit `KILL_MUTATION` rounds nearer.
     fn rounds_until_limit(&self, e: Entity) -> u32 {
         let kills = self.world.get::<Mutation>(e).map_or(0, |m| m.kills);
-        self.rounds_until_blight(MUTATION_LIMIT.saturating_sub(KILL_MUTATION * kills))
+        self.rounds_until_blight(TURN_LIMIT.saturating_sub(KILL_MUTATION * kills))
     }
 
-    /// True when `e` is a squad unit with this bonus.
+    /// True when `e` is a squad unit or a turned pilot with this bonus.
     fn has_bonus(&self, e: Entity, bonus: Bonus) -> bool {
         self.world.get::<Mutation>(e).is_some_and(|m| m.has(bonus))
     }
@@ -1064,24 +1084,22 @@ impl Game {
         self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
     }
 
-    /// `mutation 5/12 (level 1, next at 6)`, for the UNITS line of a squad unit. Above the limit:
-    /// `mutation 14 (limit 12, level 3: loses 1 HP per turn)`. At or above the limit a unit with
-    /// Regrowth also gets `; Regrowth is off`. Empty for enemies.
+    /// `mutation 5/15 (level 1, next at 6)`, for the UNITS line of a squad unit. From `MUTATION_LIMIT`
+    /// on: `mutation 13 (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16 (unstable,
+    /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
+    /// `; Regrowth is off`. Empty for enemies.
     fn mutation_text(&self, e: Entity) -> String {
         let Some(value) = self.mutation(e) else {
             return String::new();
         };
         let level = mutation::level_for(value);
-        let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
-        if value > MUTATION_LIMIT {
-            return format!("mutation {value} (limit {MUTATION_LIMIT}, level {level}: loses {BLIGHT_BURN} HP per turn{off})");
+        if value < MUTATION_LIMIT {
+            let next = mutation::next_level_at(value).map_or("highest level".to_string(), |at| format!("next at {at}"));
+            return format!("mutation {value}/{TURN_LIMIT} (level {level}, {next})");
         }
-        let next = match mutation::next_level_at(value) {
-            Some(at) => format!("next at {at}"),
-            None if value == MUTATION_LIMIT => format!("at the limit: loses {BLIGHT_BURN} HP per turn{off}"),
-            None => "highest level".to_string(),
-        };
-        format!("mutation {value}/{MUTATION_LIMIT} (level {level}, {next})")
+        let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
+        let when = if value < TURN_LIMIT { TURN_LIMIT.to_string() } else { "the start of its next turn".to_string() };
+        format!("mutation {value} (unstable, turns at {when}, level {level}{off})")
     }
 
     /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
@@ -1108,7 +1126,12 @@ impl Game {
         };
         m.kills += 1;
         let (name, value) = (self.unit(e).name.clone(), self.mutation(e).unwrap_or(0));
-        self.log(format!("{name} gets {KILL_MUTATION:+} mutation for the kill: mutation {}.", mutation_of_limit(value)));
+        let value = if value < TURN_LIMIT {
+            format!("{value}/{TURN_LIMIT}")
+        } else {
+            format!("{value} (limit {TURN_LIMIT}: {name} turns into an enemy at the start of its next turn)")
+        };
+        self.log(format!("{name} gets {KILL_MUTATION:+} mutation for the kill: mutation {value}."));
         self.update_mutation_level(e);
     }
 
@@ -1174,8 +1197,8 @@ impl Game {
     }
 
     /// The damage of a hit of `amount` by `attacker` on `target`. Scale Plates take `PLATES_BLOCK` off
-    /// each enemy hit, but it still does at least `MIN_ENEMY_HIT`. The carapace of the apex takes
-    /// damage off each squad hit (`apex::hit_damage` with the mutation level of the attacker).
+    /// each enemy hit (on a turned pilot: each squad hit), but it still does at least `MIN_ENEMY_HIT`.
+    /// The carapace of the apex takes damage off each squad hit (`apex::hit_damage` with the mutation level of the attacker).
     fn damage_on(&self, attacker: Entity, target: Entity, amount: u32) -> u32 {
         if self.is_apex(target) {
             let level = self.mutation(attacker).map_or(0, mutation::level_for);
@@ -1205,15 +1228,19 @@ impl Game {
         (self.damage_on(attacker, target, blow.damage), self.carapace_note(attacker, target, blow.damage))
     }
 
-    /// `BLIGHT 8/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2
-    /// per own kill)`, or `BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)` at the limit.
+    /// `BLIGHT 8/15 (rises each round; a unit turns into an enemy when its mutation is 15: blight + 2
+    /// per own kill)`, or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
+    /// of its turn)` at the limit.
     fn blight_text(&self) -> String {
-        if self.blight >= MUTATION_LIMIT {
-            format!("BLIGHT {}/{MUTATION_LIMIT} (limit reached: each unit loses {BLIGHT_BURN} HP per turn)", self.blight)
+        if self.blight >= TURN_LIMIT {
+            format!(
+                "BLIGHT {}/{TURN_LIMIT} (limit reached: each squad unit turns into an enemy at the start of its turn)",
+                self.blight
+            )
         } else {
             format!(
-                "BLIGHT {}/{MUTATION_LIMIT} (rises each round; a unit loses {BLIGHT_BURN} HP per turn when its mutation is \
-                 {MUTATION_LIMIT}: blight + {KILL_MUTATION} per own kill)",
+                "BLIGHT {}/{TURN_LIMIT} (rises each round; a unit turns into an enemy when its mutation is {TURN_LIMIT}: \
+                 blight + {KILL_MUTATION} per own kill)",
                 self.blight
             )
         }
@@ -1242,13 +1269,12 @@ impl Game {
         Some((later + u32::from(now > 0), self.round + later))
     }
 
-    /// A warning for each squad unit on the map, by id, that the blight kills in this round or the
-    /// next one, or before the round in which it can reach the landing zone (no known route counts
-    /// as never). The unit dies at the start of its turn, so an arrival in the death round is too
-    /// late too. The first burn is in the round in which the mutation of the unit reaches
-    /// `MUTATION_LIMIT` (`rounds_until_limit`), or at the unit's next turn when that is later: this
-    /// round when its turn is still to come, else the next round. Each burn costs `BLIGHT_BURN` HP.
-    /// Regrowth heals at each turn start before the first burn. Empty when the game is over.
+    /// A warning for each squad unit on the map, by id, that turns into an enemy in this round or
+    /// the next one, or before the round in which it can reach the landing zone (no known route counts
+    /// as never). The unit turns at the start of its turn, so an arrival in the turn round is too
+    /// late too. The turn round is the round in which the mutation of the unit reaches `TURN_LIMIT`
+    /// (`rounds_until_limit`), or the round of the unit's next turn when that is later: this round when
+    /// its turn is still to come, else the next round. Empty when the game is over.
     pub fn blight_warnings(&self) -> Vec<BlightWarning> {
         if self.outcome.is_some() {
             return Vec::new();
@@ -1257,24 +1283,16 @@ impl Game {
         squad
             .into_iter()
             .filter_map(|e| {
-                // The active unit's turn has started, so its burn of this round is done: its death
-                // round is a later round, and an arrival in this round is always in time.
+                // The active unit's turn has started, so it turns in a later round, and an arrival in
+                // this round is always in time.
                 let acted = self.order.iter().position(|x| *x == e).is_some_and(|i| i <= self.active);
-                let next_turn = self.round + u32::from(acted);
-                let first_burn = (self.round + self.rounds_until_limit(e)).max(next_turn);
-                let hp = self.vitals(e).hp;
-                let hp_at_burn = if self.has_bonus(e, Bonus::Regrow) {
-                    (hp + mutation::REGROW_HP * (first_burn - next_turn)).min(self.stats(e).max_hp)
-                } else {
-                    hp
-                };
-                let death_round = first_burn + hp_at_burn.div_ceil(BLIGHT_BURN).saturating_sub(1);
+                let turn_round = (self.round + self.rounds_until_limit(e)).max(self.round + u32::from(acted));
                 let walk = self.landing_walk(e, acted);
-                let too_late = walk.is_none_or(|(_, arrival)| arrival >= death_round);
-                (too_late || death_round <= self.round + 1).then(|| BlightWarning {
+                let too_late = walk.is_none_or(|(_, arrival)| arrival >= turn_round);
+                (too_late || turn_round <= self.round + 1).then(|| BlightWarning {
                     unit: self.unit(e).id,
-                    hp,
-                    death_round,
+                    mutation: self.mutation(e).unwrap_or(0),
+                    turn_round,
                     arrival_round: walk.map(|(_, arrival)| arrival),
                     turns: walk.map_or(0, |(turns, _)| turns),
                 })
@@ -1282,8 +1300,8 @@ impl Game {
             .collect()
     }
 
-    /// `BLIGHT WARNING: Cog [3] 2 HP dies in round 18; needs 3 turns to reach the landing zone
-    /// (round 19)`, one line (with a newline) for each of `blight_warnings`.
+    /// `BLIGHT WARNING: Cog [3] (mutation 13) turns into an enemy in round 18; needs 3 turns to reach
+    /// the landing zone (round 19)`, one line (with a newline) for each of `blight_warnings`.
     fn blight_warnings_text(&self) -> String {
         self.blight_warnings()
             .into_iter()
@@ -1297,7 +1315,10 @@ impl Game {
                         format!("needs {n} turn{s} to reach the landing zone (round {r})")
                     }
                 };
-                format!("BLIGHT WARNING: {who} {} HP dies in round {}; {walk}\n", w.hp, w.death_round)
+                format!(
+                    "BLIGHT WARNING: {who} (mutation {}) turns into an enemy in round {}; {walk}\n",
+                    w.mutation, w.turn_round
+                )
             })
             .collect()
     }
@@ -1364,16 +1385,10 @@ impl Game {
     fn start_round(&mut self) {
         self.round += 1;
         // The blight clock: +1 at the start of each round after MUTATION_PER_ROUND_AFTER, up to
-        // MUTATION_LIMIT (so `blight_for_round(round)`). No randomness.
-        if self.round > MUTATION_PER_ROUND_AFTER && self.blight < MUTATION_LIMIT {
+        // TURN_LIMIT (so `blight_for_round(round)`). No randomness.
+        if self.round > MUTATION_PER_ROUND_AFTER && self.blight < TURN_LIMIT {
             self.blight += 1;
             self.log(format!("The blight grows: {}.", self.blight_text()));
-            if self.blight >= MUTATION_LIMIT {
-                self.log(format!(
-                    "The squad is overrun by the blight: each squad unit loses {BLIGHT_BURN} HP at the start of each \
-                     of its turns. Extract to escape it."
-                ));
-            }
             // The blight is part of the mutation of each squad unit.
             for e in self.units.clone() {
                 self.update_mutation_level(e);
@@ -1387,16 +1402,22 @@ impl Game {
         self.begin_turn();
     }
 
-    /// Starts the active unit's turn: full AP, a log line, the blight burn (a squad unit whose
-    /// mutation is at `MUTATION_LIMIT`) or else the healing of Regrowth, then the card draw. A
-    /// dormant or roaming enemy gets nothing (no AP, no log): it does no action on its turn. A hunting
-    /// enemy out of sight gets its AP, but no log line. Remembers whether the unit starts outside the
-    /// landing zone (`turn_started_off_landing`) and whether an awake enemy is in sight now
-    /// (`awake_enemy_at_turn_start`). A squad unit that the blight destroys loses its turn, and the
-    /// next unit's turn starts (unless the game is over).
+    /// Starts the active unit's turn. A squad unit whose mutation is `TURN_LIMIT` or more first turns
+    /// into an enemy (`turn_pilot`), and the turn goes on as an enemy turn (unless the game is over).
+    /// Then: full AP, a log line, the healing of Regrowth (not from `MUTATION_LIMIT` on) and the card
+    /// draw. A dormant or roaming enemy gets nothing (no AP, no log): it does no action on its turn. A
+    /// hunting enemy out of sight gets its AP, but no log line. Remembers whether the unit starts
+    /// outside the landing zone (`turn_started_off_landing`) and whether an awake enemy in sight is near
+    /// it now (`awake_enemy_at_turn_start`).
     fn begin_turn(&mut self) {
         let e = self.active_unit();
-        self.awake_enemy_at_turn_start = self.awake_enemy_in_sight();
+        if self.mutation(e).is_some_and(|m| m >= TURN_LIMIT) {
+            self.turn_pilot(e);
+            if self.outcome.is_some() {
+                return;
+            }
+        }
+        self.awake_enemy_at_turn_start = self.awake_enemy_near(e);
         self.turn_started_off_landing = !self.is_landing(self.pos(e));
         if self.is_unaware(e) {
             return;
@@ -1408,20 +1429,8 @@ impl Game {
             let round = self.round;
             self.log(format!("Round {round}: {name}'s turn ({max_ap} AP)."));
         }
-        if self.mutation(e).is_some_and(|m| m >= MUTATION_LIMIT) {
-            let hp = self.damage(e, BLIGHT_BURN);
-            self.log(format!("The blight burns {name}: -{BLIGHT_BURN} HP."));
-            if hp == 0 {
-                self.destroy(e, None);
-                if self.outcome.is_none() {
-                    // `active` now points at the unit after the destroyed one.
-                    self.continue_turns();
-                } else {
-                    self.active = self.active.min(self.order.len().saturating_sub(1));
-                }
-                return;
-            }
-        } else if self.has_bonus(e, Bonus::Regrow) {
+        // Enemies (turned pilots too) have no mutation value, so they never regrow.
+        if self.has_bonus(e, Bonus::Regrow) && self.mutation(e).is_some_and(|m| m < MUTATION_LIMIT) {
             let (hp, max_hp) = (self.vitals(e).hp, self.stats(e).max_hp);
             let healed = (hp + mutation::REGROW_HP).min(max_hp);
             if healed > hp {
@@ -1430,6 +1439,21 @@ impl Game {
             }
         }
         self.start_turn_cards(e);
+    }
+
+    /// The complete mutation of squad unit `e`: it becomes an awake enemy on its hex. It keeps its id,
+    /// HP, stats and bonuses, and loses its cards and an open offer. Always logged with the hex. The
+    /// squad loses its sight and the unit itself (fog update and outcome check). No randomness.
+    fn turn_pilot(&mut self, e: Entity) {
+        let (old, at) = (self.unit(e).name.clone(), self.pos(e));
+        let mut unit = self.world.get_mut::<Unit>(e).expect("unit");
+        unit.faction = Faction::Enemy;
+        unit.name = format!("Turned {old}");
+        self.world.get_mut::<Mutation>(e).expect("a squad unit").offer.clear();
+        self.world.entity_mut(e).remove::<Deck>().insert(Turned);
+        self.log(format!("{old} mutates completely at {at} and turns into an enemy: {}.", self.label(e)));
+        self.refresh();
+        self.check_outcome();
     }
 
     /// The next unit in the order becomes active (a new round after the last one).
@@ -1478,7 +1502,7 @@ impl Game {
     /// What happens to the active unit's unplayed hand if its turn ends with `ap_left` AP (see
     /// `HandFate`).
     fn hand_fate(&self, ap_left: u32) -> HandFate {
-        if !self.awake_enemy_in_sight() {
+        if !self.awake_enemy_near(self.active_unit()) {
             HandFate::KeepNoEnemy
         } else if !self.awake_enemy_at_turn_start && ap_left < Action::ATTACK_AP {
             HandFate::KeepNewSight
@@ -1488,11 +1512,10 @@ impl Game {
     }
 
     /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
-    /// discards all unplayed cards when an awake enemy is in sight (logged as its own event after
-    /// the end-turn event), and the next unit's turn begins. It keeps them instead when no awake
-    /// enemy is in sight (dormant enemies do not count), or when no awake enemy was in sight at the
-    /// start of its turn and it has fewer than
-    /// `Action::ATTACK_AP` AP left (an enemy came into sight during the turn). Brace stays until
+    /// discards all unplayed cards when an awake enemy in sight is within `DISCARD_RANGE` of it (logged
+    /// as its own event after the end-turn event), and the next unit's turn begins. It keeps them
+    /// instead when there is no such enemy (dormant enemies do not count), or when there was none at
+    /// the start of its turn and it has fewer than `Action::ATTACK_AP` AP left. Brace stays until
     /// the unit's next turn starts. Returns the end-turn text; the discard is only an event.
     fn end_turn(&mut self) -> String {
         let e = self.active_unit();
@@ -1516,9 +1539,9 @@ impl Game {
         if self.in_sight(e) {
             self.log(msg.clone());
         }
-        // With an enemy in sight, unplayed cards go to the discard pile, so the next turn starts
-        // with a fresh hand. With none in sight (walking), or when an enemy only came into sight
-        // during the turn and too few AP are left for an attack, the hand is kept.
+        // With an awake enemy near, unplayed cards go to the discard pile, so the next turn starts
+        // with a fresh hand. With none near (walking), or when an enemy only came near during the
+        // turn and too few AP are left for an attack, the hand is kept.
         let discarded = match self.world.get_mut::<Deck>(e) {
             Some(mut deck) if fate == HandFate::Discard && !deck.hand.is_empty() => deck.discard_hand(),
             _ => Vec::new(),
@@ -1539,12 +1562,23 @@ impl Game {
         self.units.iter().any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
     }
 
-    /// True when at least one living enemy that hunts stands on a visible hex. Only these enemies make
-    /// a squad unit discard its unplayed hand: a dormant or roaming enemy does not attack.
-    fn awake_enemy_in_sight(&self) -> bool {
+    /// The living enemies that hunt and stand on a visible hex.
+    fn awake_enemies_in_sight(&self) -> impl Iterator<Item = Entity> + '_ {
         self.units
             .iter()
-            .any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e) && !self.is_unaware(*e))
+            .copied()
+            .filter(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e) && !self.is_unaware(*e))
+    }
+
+    fn awake_enemy_in_sight(&self) -> bool {
+        self.awake_enemies_in_sight().next().is_some()
+    }
+
+    /// True when an awake enemy in sight of the squad is within `DISCARD_RANGE` of unit `e`. Only these
+    /// enemies make a squad unit discard its unplayed hand: a dormant or roaming enemy does not attack.
+    fn awake_enemy_near(&self, e: Entity) -> bool {
+        let here = self.pos(e);
+        self.awake_enemies_in_sight().any(|x| self.pos(x).distance(here) <= DISCARD_RANGE)
     }
 
     /// Lowers AP of `e` by `cost`. Returns the AP left.
@@ -1564,8 +1598,7 @@ impl Game {
     /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill (for the
     /// squad, and for the mutation of the squad unit `killer` that did the last hit), updates the
     /// fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
-    /// acted yet this round loses its turn. Only the blight destroys the active unit (at the start
-    /// of its turn); then `active` points at the next unit and the caller starts its turn.
+    /// acted yet this round loses its turn. The active unit never dies in its own turn.
     fn destroy(&mut self, e: Entity, killer: Option<Entity>) {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
@@ -1655,7 +1688,7 @@ impl Game {
                  home: {}.",
                 self.minerals
             ),
-            Some(Outcome::Defeat) => format!("all squad units are destroyed. Minerals lost: {}.", self.minerals),
+            Some(Outcome::Defeat) => format!("all squad units are destroyed or turned. Minerals lost: {}.", self.minerals),
             None => String::new(),
         }
     }
@@ -2715,7 +2748,7 @@ impl Game {
     }
 
     /// Warnings for the LEGAL ACTIONS text of the active squad unit, one line each (no newline).
-    /// Empty when the game is over, for enemies, and when no enemy is in sight.
+    /// Empty when the game is over, for enemies, and when no awake enemy is in sight.
     ///
     /// - `HAND NOTE: at end of turn these cards would be discarded: aim, jab (jab needs an adjacent
     ///   enemy)`: when its turn would end now with the hand discarded (see `HandFate`). Lists the
@@ -2762,8 +2795,8 @@ impl Game {
                 String::new()
             } else {
                 format!(
-                    " (with fewer than {} AP left, the cards are kept when no awake enemy was in sight at the start of \
-                     the turn)",
+                    " (with fewer than {} AP left, the cards are kept when no awake enemy in sight was within \
+                     {DISCARD_RANGE} hexes at the start of the turn)",
                     Action::ATTACK_AP
                 )
             };
@@ -2789,7 +2822,7 @@ impl Game {
             for (cost, keys) in by_cost {
                 line += &format!(" Cards that cost {cost} AP: {}.", keys.join(", "));
             }
-            if fate == HandFate::KeepNewSight && !deck.hand.is_empty() {
+            if fate != HandFate::Discard && !deck.hand.is_empty() {
                 line += &format!(" Ending the turn now keeps the hand ({}).", fate.reason());
             }
             notes.push(line);
@@ -2813,9 +2846,10 @@ impl Game {
     /// free landing hex that no unit before it got (fewest `go` steps over known hexes, else hex
     /// distance; tie: lowest hex). A unit already on the landing zone gets `extract`. A unit that
     /// reaches its hex this turn (also with its last AP) gets `go q r; extract`, so the next `go` runs
-    /// for the next unit; otherwise its `go` uses all AP and its turn ends by itself. The first hex is
-    /// the one of the active unit. `None` while the apex is alive, when the game is over or for an
-    /// enemy turn.
+    /// for the next unit; otherwise its `go` uses all AP and its turn ends by itself. A batch stops
+    /// before an `extract` after such a turn, so the call then ends there, without the next units.
+    /// The first hex is the one of the active unit. `None` while the apex is alive, when the game is
+    /// over or for an enemy turn.
     pub fn return_hint(&self) -> Option<String> {
         if self.outcome.is_some() || self.apex_alive {
             return None;
@@ -2828,6 +2862,7 @@ impl Game {
         let mut parts: Vec<String> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut first: Option<Hex> = None;
+        let mut turn_ended_by_go = false;
         for e in self.squad_in_turn_order() {
             let here = self.pos(e);
             let ap = if e == active { self.vitals(e).ap } else { self.stats(e).max_ap };
@@ -2851,6 +2886,10 @@ impl Game {
                     None => continue,
                 }
             };
+            if turn_ended_by_go && steps == Some(0) {
+                break;
+            }
+            turn_ended_by_go = steps.is_none_or(|s| s > ap);
             taken.push(target);
             first.get_or_insert(target);
             names.push(self.unit(e).name.clone());
@@ -2925,15 +2964,16 @@ impl Game {
                 .map(|e| (self.unit(*e).id, self.world.get::<Mutation>(*e).map_or(0, |m| m.level)))
                 .collect(),
             kills: self.kills,
+            apex_hunting: self.apex_state() == ApexState::Hunting,
         }
     }
 
     /// Why a batch of actions stops after the actions since `before` (`batch_watch`): the game is
-    /// over, an enemy in sight woke, an awake enemy or the apex (roaming or not) came into sight, a
-    /// squad unit lost HP or died,
-    /// an enemy died, or a squad unit reached a new mutation level. `None` when the batch goes on (a
-    /// missed attack alone does not stop it).
-    /// Names only enemies in sight, so a stop never tells about a hidden enemy.
+    /// over, an enemy in sight woke, the apex started to hunt (in sight or not), an awake enemy or the
+    /// apex (roaming or not) came into sight, a squad unit lost HP, died or turned, an enemy died,
+    /// or a squad unit reached a new mutation level. `None` when the batch goes on (a missed attack
+    /// alone does not stop it).
+    /// Never tells about a hidden enemy, except that the apex hunts (this is always logged).
     pub fn batch_stop_reason(&self, before: &BatchWatch) -> Option<String> {
         let now = self.batch_watch();
         let mut why: Vec<String> = Vec::new();
@@ -2942,8 +2982,11 @@ impl Game {
         }
         let name = |id: u32| self.entity_by_id(id).map(|e| self.label(e)).unwrap_or_default();
         let new_awake: Vec<u32> = now.awake_in_sight.iter().copied().filter(|id| !before.awake_in_sight.contains(id)).collect();
-        let came: Vec<u32> =
-            new_awake.into_iter().filter(|id| *id != APEX_ID && !before.dormant_in_sight.contains(id)).collect();
+        let was_squad = |id: u32| before.squad_hp.iter().any(|(x, _, _)| *x == id);
+        let came: Vec<u32> = new_awake
+            .into_iter()
+            .filter(|id| *id != APEX_ID && !before.dormant_in_sight.contains(id) && !was_squad(*id))
+            .collect();
         let apex_seen = |w: &BatchWatch| w.awake_in_sight.contains(&APEX_ID) || w.dormant_in_sight.contains(&APEX_ID);
         // A dormant enemy the squad saw that is awake now, in sight or not (a step can take it
         // out of sight).
@@ -2953,6 +2996,9 @@ impl Game {
             .copied()
             .filter(|id| self.entity_by_id(*id).is_some_and(|e| !self.is_unaware(e)))
             .collect();
+        if now.apex_hunting && !before.apex_hunting && !woke.contains(&APEX_ID) {
+            why.push(format!("the {APEX_NAME} starts hunting"));
+        }
         if !woke.is_empty() {
             why.push(format!("enemy woke: {}", woke.into_iter().map(name).collect::<Vec<_>>().join(", ")));
         }
@@ -2966,7 +3012,10 @@ impl Game {
         for (id, unit, hp) in &before.squad_hp {
             match now.squad_hp.iter().find(|(x, _, _)| x == id) {
                 Some((_, _, now_hp)) if now_hp < hp => why.push(format!("{unit} lost HP ({hp} -> {now_hp})")),
-                None if !extracted_now.contains(id) => why.push(format!("{unit} died")),
+                None if extracted_now.contains(id) => {}
+                // Still on the map: a turned pilot is no longer a squad unit.
+                None if self.entity_by_id(*id).is_some() => why.push(format!("{unit} turned into an enemy")),
+                None => why.push(format!("{unit} died")),
                 _ => {}
             }
         }
@@ -3183,6 +3232,8 @@ impl Game {
             Action::MOVE_AP,
             Action::ATTACK_AP
         );
+        // A turned pilot with Steam Heart (4 AP): the plan shows only its first attack.
+        let extra_ap = |e: Entity| self.stats(e).max_ap >= 2 * Action::ATTACK_AP;
         if threats.is_empty() {
             out += "  No enemy in sight.\n";
         }
@@ -3206,8 +3257,9 @@ impl Game {
             }
             let Some(target) = t.target else {
                 out += &format!(
-                    "{head}: no squad unit in range {}; it walks toward the nearest squad unit.\n",
-                    self.stats(t.enemy).range
+                    "{head}: no squad unit in range {}; it walks toward the nearest squad unit{}.\n",
+                    self.stats(t.enemy).range,
+                    if extra_ap(t.enemy) { " and can attack after 2 steps (4 AP)" } else { "" }
                 );
                 continue;
             };
@@ -3234,6 +3286,9 @@ impl Game {
                 .filter(|(u, _)| *u != target)
                 .map(|(u, h)| format!("{} {}", self.label(*u), h.describe()))
                 .collect();
+            if extra_ap(t.enemy) && t.move_to.is_none() {
+                line += "; it can attack 2 times (4 AP)";
+            }
             if !others.is_empty() {
                 line += &format!("; also in range: {}", others.join(", "));
             }
@@ -3276,14 +3331,15 @@ impl Game {
         }
     }
 
-    /// Map glyph of a unit: the id for squad units, `a`, `b`, `c`, ... for Blightlings (ids 4, 5, 6,
-    /// ...), `APEX_GLYPH` for the apex.
+    /// Map glyph of a unit: the id for squad units, `X`, `Y`, `Z` for turned pilots (ids 1, 2, 3), `a`,
+    /// `b`, `c`, ... for Blightlings (ids 4, 5, 6, ...), `APEX_GLYPH` for the apex.
     fn glyph(&self, e: Entity) -> char {
         if self.is_apex(e) {
             return APEX_GLYPH;
         }
         let u = self.unit(e);
         let glyph = match u.faction {
+            Faction::Enemy if self.is_turned(e) => turned_glyph(u.id),
             Faction::Squad => char::from_digit(u.id, 10),
             Faction::Enemy => char::from_u32('a' as u32 + u.id.saturating_sub(Self::FIRST_ENEMY_ID))
                 .filter(char::is_ascii_lowercase),
@@ -3380,16 +3436,21 @@ impl Game {
         )
     }
 
-    /// `BLIGHT: ...` and `MUTATION: ...`: the mutation clock and the personal mutation, built from
-    /// the constants.
+    /// `BLIGHT: ...`, `TURNING: ...` and `MUTATION: ...`: the mutation clock, the complete mutation and
+    /// the personal mutation, built from the constants.
     fn blight_rules() -> String {
         format!(
-            "BLIGHT: a squad-wide level (BLIGHT x/{MUTATION_LIMIT} in the first line) that rises by 1 at the start of \
-             each round from round {} (round {} = 1) up to {MUTATION_LIMIT}; no randomness. It is the shared part of \
-             the mutation of each squad unit. A unit whose mutation is {MUTATION_LIMIT} or more loses {BLIGHT_BURN} HP \
-             at the start of each of its turns and is destroyed at 0 HP: at blight {MUTATION_LIMIT} this is every squad \
-             unit, and a unit with kills gets there earlier. Extracted units are safe. A BLIGHT WARNING line names a \
-             unit that the blight kills this round, next round, or before the unit can reach the landing zone.\n\
+            "BLIGHT: a squad-wide level (BLIGHT x/{TURN_LIMIT} in the first line) that rises by 1 at the start of \
+             each round from round {} (round {} = 1) up to {TURN_LIMIT}; no randomness. It is the shared part of \
+             the mutation of each squad unit. A BLIGHT WARNING line names a unit that turns into an enemy this round, \
+             next round, or before the unit can reach the landing zone. Extracted units are safe.\n\
+             TURNING: from mutation {MUTATION_LIMIT} on a unit is unstable: Regrowth stops. A squad unit whose mutation \
+             is {TURN_LIMIT} or more at the start of its own turn turns into an enemy, and the squad loses it (at blight \
+             {TURN_LIMIT} this is every squad unit; a unit with kills turns earlier). A kill during a turn does not turn \
+             the unit at once: it can still act and extract in that turn. A turned pilot (for example 'Turned Ada [1]', \
+             map 'X', 'Y' or 'Z' for id 1, 2 or 3) stays on its hex and acts at once. It keeps its HP, damage, range, \
+             speed, AP and bonuses (but Regrowth is off), has no cards, gives no sight to the squad, and hunts like \
+             other awake enemies. The squad can attack it, and its kill counts as a normal kill.\n\
              MUTATION: the mutation of a squad unit (see UNITS) = the blight level, and {KILL_MUTATION} more for each \
              enemy that the unit destroyed itself (the last hit counts, also a jab). At mutation {} the unit reaches \
              a mutation level. Each level gives one bonus: the unit gets an offer of {} different bonuses, and \
@@ -3461,7 +3522,11 @@ impl Game {
                     mutation: self.mutation(*e),
                     mutation_level: self.mutation(*e).map(mutation::level_for),
                     mutations: self.world.get::<Mutation>(*e).map(|m| m.bonuses.clone()),
-                    mutation_offer: self.world.get::<Mutation>(*e).map(|m| m.offer.clone()),
+                    mutation_offer: self
+                        .world
+                        .get::<Mutation>(*e)
+                        .filter(|_| !self.is_turned(*e))
+                        .map(|m| m.offer.clone()),
                 }
             })
             .collect();
@@ -3472,7 +3537,7 @@ impl Game {
             active_unit: active.map(|e| self.unit(e).id),
             turn_order: self.order.iter().map(|e| self.in_sight(*e).then(|| self.unit(*e).id)).collect(),
             minerals: self.minerals,
-            blight: BlightView { level: self.blight, limit: MUTATION_LIMIT, rounds_left: self.blight_rounds_left() },
+            blight: BlightView { level: self.blight, limit: TURN_LIMIT, rounds_left: self.blight_rounds_left() },
             kills: self.kills,
             apex: ApexView {
                 state: self.apex_state(),
@@ -3520,12 +3585,14 @@ impl Game {
         serde_json::to_value(snap).expect("snapshot")
     }
 
-    /// Squad units: `aimed`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting`.
+    /// Squad units: `aimed`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting` (a
+    /// turned pilot: `hunting`, `turned`).
     fn statuses(&self, e: Entity) -> Vec<&'static str> {
         match self.deck(e) {
             Some(d) => d.statuses(),
             None if self.is_dormant(e) => vec!["dormant"],
             None if self.is_roaming(e) => vec!["roaming"],
+            None if self.is_turned(e) => vec!["hunting", "turned"],
             None => vec!["hunting"],
         }
     }
@@ -3558,9 +3625,9 @@ impl Game {
     }
 
     /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING, APEX,
-    /// BLIGHT, MUTATION and Goal lines), for the result of each action: the first line, the ENEMIES line,
-    /// the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, the map
-    /// and the LANDING ZONE line, then `Rules: call observe.`.
+    /// BLIGHT, TURNING, MUTATION and Goal lines), for the result of each action: the first line, the
+    /// ENEMIES line, the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, APEX
+    /// SIGN, the map and the LANDING ZONE line, then `Rules: call observe.`.
     /// Every line that changes during play is the same as in `render_text`.
     pub fn render_text_compact(&self) -> String {
         self.head_text() + &self.play_text() + "Rules: call observe.\n"
@@ -3596,7 +3663,7 @@ impl Game {
     }
 
     /// The fixed rules lines of `render_text`: RULES, HIT CHANCE, CARDS, VISION, DORMANT,
-    /// SENSING, APEX, BLIGHT, MUTATION and Goal. They depend only on the constants.
+    /// SENSING, APEX, BLIGHT, TURNING, MUTATION and Goal. They depend only on the constants.
     fn rules_text(&self) -> String {
         let mut out = String::new();
         out += &format!(
@@ -3611,9 +3678,9 @@ impl Game {
              range (see 'range' in UNITS; range 1 = adjacent only) and in sight; terrain and units do not block attacks; \
              jab is adjacent only, hit chance applies (see HIT CHANCE); card = {} AP, play with 'play <card> [target]'; a unit draws \
              up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all unplayed cards \
-             if an awake enemy is in sight (a dormant enemy does not count), otherwise it keeps them; it also keeps \
-             them when no awake enemy was in sight at the start of its turn and it has fewer than {} AP left (an \
-             enemy came into sight or woke during the turn); \
+             if an awake enemy in sight is {DISCARD_RANGE} hexes or less from it (a dormant enemy does not count), \
+             otherwise it keeps them; it also keeps them when no awake enemy in sight was within {DISCARD_RANGE} hexes at \
+             the start of its turn and it has fewer than {} AP left (an enemy came near or woke during the turn); \
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
              salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
@@ -3650,7 +3717,7 @@ impl Game {
             "Goal: destroy the {APEX_NAME}, then extract every living squad unit at the landing zone (L) with \
              'extract'. The run ends when no squad unit is left on the map: VICTORY when the {APEX_NAME} is dead and at \
              least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the {APEX_NAME} is \
-             alive, DEFEAT when all squad units are destroyed. Blightling kills are optional: they give mutation.\n"
+             alive, DEFEAT when all squad units are destroyed or turned. Blightling kills are optional: they give mutation.\n"
         );
         out
     }
@@ -3715,7 +3782,7 @@ impl Game {
         if hidden > 0 && self.outcome.is_none() {
             out += &format!("  ? {hidden} more enemies out of sight ('unknown enemy' in the turn order)\n");
         }
-        // Units that the blight kills soon; no line when there are none.
+        // Units that turn into enemies soon; no line when there are none.
         out += &self.blight_warnings_text();
         out += &format!(
             "SQUAD MINERALS: {} (collected by mining; kept if the squad extracts: they go to the ship (not used in this \
@@ -3738,9 +3805,9 @@ impl Game {
         out += &format!(
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
-             b = id 5, ... f = id 9)   {APEX_GLYPH} the {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract \
-             here)   {WRECK_GLYPH} wreck, not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the \
-             UNITS list shows the terrain under each unit\n"
+             b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
+             {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
+             not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the UNITS list shows the terrain under each unit\n"
         );
         out += &format!(
             "Fog: remembered hexes (seen before, not in sight now; units there are not shown): {} plain   {} scrub   \
@@ -3824,6 +3891,17 @@ impl Game {
             line += " | unknown enemy = a hidden enemy; it acts at this place";
         }
         line + "\n"
+    }
+}
+
+/// The map glyph of the turned pilot with this id: `X`, `Y` or `Z` for id 1, 2 or 3, in the text mode
+/// and in the render mode.
+pub fn turned_glyph(id: u32) -> Option<char> {
+    match id {
+        1 => Some('X'),
+        2 => Some('Y'),
+        3 => Some('Z'),
+        _ => None,
     }
 }
 
@@ -4000,7 +4078,7 @@ impl Game {
         self.active = self.order.iter().position(|x| *x == e).expect("a unit in the turn order");
         let max_ap = self.stats(e).max_ap;
         self.world.get_mut::<Vitals>(e).expect("vitals").ap = max_ap;
-        self.awake_enemy_at_turn_start = self.awake_enemy_in_sight();
+        self.awake_enemy_at_turn_start = self.awake_enemy_near(e);
         self.turn_started_off_landing = !self.is_landing(self.pos(e));
     }
 
@@ -4009,7 +4087,13 @@ impl Game {
         self.blight = level;
     }
 
-    /// Sets whether an enemy was in sight at the start of the active unit's turn.
+    /// Sets the kills of squad unit `id` (no log line, no new level).
+    pub(crate) fn test_set_kills(&mut self, id: u32, kills: u32) {
+        let e = self.test_entity(id);
+        self.world.get_mut::<Mutation>(e).expect("a squad unit").kills = kills;
+    }
+
+    /// Sets whether an awake enemy was near at the start of the active unit's turn.
     pub(crate) fn test_set_awake_enemy_at_turn_start(&mut self, seen: bool) {
         self.awake_enemy_at_turn_start = seen;
     }
@@ -4062,6 +4146,9 @@ impl Game {
             if self.is_unaware(*e) {
                 copy.insert(Dormant);
             }
+            if self.is_turned(*e) {
+                copy.insert(Turned);
+            }
             if let Some(apex) = self.world.get::<Apex>(*e) {
                 copy.insert(*apex);
             }
@@ -4108,6 +4195,9 @@ mod tests {
 
     /// Slice 9: wrecks, `salvage`, harpoon, patch, the limits of aim.
     mod wreck_tests;
+
+    /// Slice 10: complete mutation, turned pilots, the discard range, the start of the apex hunt.
+    mod turned_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -4780,8 +4870,8 @@ mod tests {
         assert!(
             rules.contains(
                 "card = 1 AP, play with 'play <card> [target]'; a unit draws up to 2 cards at the start of its turn; \
-                 at the end of it the unit discards all unplayed cards if an awake enemy is in sight (a dormant \
-                 enemy does not count), otherwise it keeps them;"
+                 at the end of it the unit discards all unplayed cards if an awake enemy in sight is 6 hexes or less \
+                 from it (a dormant enemy does not count), otherwise it keeps them;"
             ),
             "{rules}"
         );
@@ -4790,7 +4880,8 @@ mod tests {
                 "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
                  exception: on a landing-zone hex it goes on at 0 AP when the unit started this turn outside the \
                  landing zone or the Brassback is dead (then use extract or end_turn); speed only sets the turn order; \
-                 every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn."
+                 every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn (a \
+                 turned pilot with Steam Heart: up to 4)."
             ),
             "{rules}"
         );
@@ -4800,7 +4891,7 @@ mod tests {
             "Goal: destroy the Brassback, then extract every living squad unit at the landing zone (L) with 'extract'. \
              The run ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 \
              squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the Brassback is alive, \
-             DEFEAT when all squad units are destroyed. Blightling kills are optional: they give mutation.\n"
+             DEFEAT when all squad units are destroyed or turned. Blightling kills are optional: they give mutation.\n"
         ));
         let apex = text.lines().find(|l| l.starts_with("APEX: ")).expect("an APEX line");
         for part in ["the Brassback [10] (map 'A')", "within 4 hexes of it or when it is damaged", "does 1, 2, 3 damage at mutation level 0, 1, 2"] {
@@ -5930,7 +6021,7 @@ mod tests {
             lines[0],
             format!(
                 "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0 | APEX roaming | BLIGHT \
-                 0/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2 per own kill)",
+                 0/15 (rises each round; a unit turns into an enemy when its mutation is 15: blight + 2 per own kill)",
                 d.draw.len()
             )
         );
@@ -6306,9 +6397,9 @@ mod tests {
         assert!(cards_line.contains("discard pile is shuffled into a new draw pile"), "{cards_line}");
         assert!(
             cards_line.ends_with(
-                "At the end of its turn a unit discards all unplayed cards if an awake enemy is in sight (a dormant \
-                 enemy does not count); with no awake enemy in sight it keeps them and next turn only draws up to the \
-                 hand size. It also keeps them when an enemy came into sight or woke during its turn and too few AP \
+                "At the end of its turn a unit discards all unplayed cards if an awake enemy in sight is 6 hexes or \
+                 less from it (a dormant enemy does not count); otherwise it keeps them and next turn only draws up to \
+                 the hand size. It also keeps them when an enemy came near or woke during its turn and too few AP \
                  are left for an attack. A played card goes to the discard pile. When the draw pile is empty, the \
                  discard pile is shuffled into a new draw pile."
             ),
@@ -7065,17 +7156,18 @@ mod tests {
         g.test_set_hand(1, &[Card::Brace]);
         assert_eq!(
             end_turn(&g),
-            "End the turn of the active unit (1 AP unused, lost; no awake enemy in sight, unplayed cards kept: brace)."
+            "End the turn of the active unit (1 AP unused, lost; no awake enemy in sight within 6 hexes, unplayed cards \
+             kept: brace)."
         );
 
-        // An enemy came into sight during the turn and 1 AP is left: the hand is kept.
+        // An enemy came near during the turn and 1 AP is left: the hand is kept.
         enemy_in_sight_far(&mut g);
         g.test_set_ap(1, 1);
         g.test_set_hand(1, &[Card::Brace]);
         assert_eq!(
             end_turn(&g),
-            "End the turn of the active unit (1 AP unused, lost; an enemy came into sight during the turn, unplayed \
-             cards kept: brace)."
+            "End the turn of the active unit (1 AP unused, lost; no awake enemy in sight was within 6 hexes at the \
+             start of the turn, unplayed cards kept: brace)."
         );
 
         // An enemy in sight since the turn start: AP left and cards in hand.
@@ -7101,14 +7193,15 @@ mod tests {
         assert!(
             rules.contains(&format!(
                 "a unit draws up to {HAND_SIZE} cards at the start of its turn; at the end of it the unit discards all \
-                 unplayed cards if an awake enemy is in sight (a dormant enemy does not count), otherwise it keeps them;"
+                 unplayed cards if an awake enemy in sight is {DISCARD_RANGE} hexes or less from it (a dormant enemy \
+                 does not count), otherwise it keeps them;"
             )),
             "{rules}"
         );
         let cards_line = text.lines().find(|l| l.starts_with("CARDS: ")).expect("a CARDS line");
         assert!(cards_line.contains(DECK_CYCLE_TEXT), "{cards_line}");
         assert!(
-            cards_line.contains("At the end of its turn a unit discards all unplayed cards if an awake enemy is in sight"),
+            cards_line.contains("At the end of its turn a unit discards all unplayed cards if an awake enemy in sight is 6"),
             "{cards_line}"
         );
         assert!(!cards_line.contains("stay in the hand"), "{cards_line}");
@@ -7756,7 +7849,7 @@ mod tests {
         assert_eq!(texts[0], msg);
         assert_eq!(texts[1], format!("{name} ends the turn (all AP used)."));
         // No enemy is in sight: the hand is kept, and no discard is logged.
-        assert_eq!(texts[2], format!("{name} keeps the unplayed hand (no awake enemy in sight): {hand}."));
+        assert_eq!(texts[2], format!("{name} keeps the unplayed hand (no awake enemy in sight within 6 hexes): {hand}."));
         assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
         assert_eq!(texts[3], format!("Round {round}: {next_name}'s turn (3 AP)."));
         assert_ne!(g.active_unit(), x);
@@ -8252,7 +8345,13 @@ mod tests {
         let first = g.events().len();
         g.test_act("end_turn");
         let texts = &g.test_event_texts()[first..];
-        assert_eq!(texts[..2], ["Ada ends the turn (2 AP unused, lost).", "Ada keeps the unplayed hand (no awake enemy in sight): jab."]);
+        assert_eq!(
+            texts[..2],
+            [
+                "Ada ends the turn (2 AP unused, lost).",
+                "Ada keeps the unplayed hand (no awake enemy in sight within 6 hexes): jab."
+            ]
+        );
         assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
         assert_eq!(g.test_deck(1).hand, [Jab]);
         // Next turn: the kept card stays, one card tops the hand up to HAND_SIZE.
@@ -8400,11 +8499,11 @@ mod tests {
     #[test]
     fn blight_rises_each_round_after_round_three() {
         let levels: Vec<u32> = (1..=20).map(blight_for_round).collect();
-        assert_eq!(levels, [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12, 12, 12, 12, 12]);
-        assert_eq!((MUTATION_PER_ROUND_AFTER, MUTATION_LIMIT), (3, 12));
+        assert_eq!(levels, [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15]);
+        assert_eq!((MUTATION_PER_ROUND_AFTER, MUTATION_LIMIT, TURN_LIMIT), (3, 12, 15));
 
         let mut g = open_game();
-        assert_eq!(g.blight(), (0, 12));
+        assert_eq!(g.blight(), (0, 15));
         while g.round() <= 17 {
             let (level, limit) = g.blight();
             assert_eq!(level, blight_for_round(g.round()), "round {}", g.round());
@@ -8413,110 +8512,49 @@ mod tests {
             let first = text.lines().next().unwrap();
             assert!(first.contains("| piles: draw "), "{first}");
             assert!(first.contains(" | KILLS 0 | "), "{first}");
-            // The real number of rounds until the limit (round 15).
-            let left = 15u32.saturating_sub(g.round());
+            // The real number of rounds until the limit (round 18).
+            let left = 18u32.saturating_sub(g.round());
             assert_eq!(g.blight_rounds_left(), left, "round {}", g.round());
             if level > 0 {
-                assert_eq!(left, 12 - level);
+                assert_eq!(left, 15 - level);
             }
-            if level < limit {
-                let header = format!(
-                    "BLIGHT {level}/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2 per \
-                     own kill)"
-                );
-                assert!(first.ends_with(&header), "{first}");
-                // Only a unit at its own limit burns, not each unit.
-                assert!(!first.contains("each unit"), "{first}");
-            } else {
-                assert!(first.ends_with("BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)"), "{first}");
-            }
+            let header = format!(
+                "BLIGHT {level}/15 (rises each round; a unit turns into an enemy when its mutation is 15: blight + 2 per \
+                 own kill)"
+            );
+            assert!(first.ends_with(&header), "{first}");
             let json = g.snapshot();
-            assert_eq!(json["blight"], serde_json::json!({ "level": level, "limit": 12, "rounds_left": left }));
+            assert_eq!(json["blight"], serde_json::json!({ "level": level, "limit": 15, "rounds_left": left }));
             g.test_act("end_turn");
         }
-        assert_eq!(g.blight(), (12, 12));
+        assert_eq!(g.blight(), (15, 15));
         assert_eq!(g.snapshot()["blight"]["rounds_left"], 0);
         let texts = g.test_event_texts();
         assert!(
             texts.contains(
-                &"The blight grows: BLIGHT 1/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: \
+                &"The blight grows: BLIGHT 1/15 (rises each round; a unit turns into an enemy when its mutation is 15: \
                   blight + 2 per own kill)."
             ),
             "{texts:?}"
         );
-        assert!(texts.contains(&"The blight grows: BLIGHT 12/12 (limit reached: each unit loses 1 HP per turn)."));
-        assert_eq!(texts.iter().filter(|t| t.starts_with("The blight grows: ")).count(), 12);
-        assert!(texts.iter().any(|t| t.starts_with("The squad is overrun by the blight")));
+        let limit_text = "BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start of its turn)";
+        assert!(texts.contains(&format!("The blight grows: {limit_text}.").as_str()));
+        assert_eq!(texts.iter().filter(|t| t.starts_with("The blight grows: ")).count(), 15);
         // The rule is in the text, and no new fixed text names a single Blightling.
+        let mut g = open_game();
+        g.test_set_blight(TURN_LIMIT);
+        assert!(g.render_text().lines().next().unwrap().ends_with(limit_text));
         let text = g.render_text();
         assert!(text.contains("\nBLIGHT: a squad-wide level"), "{text}");
         assert!(text.contains("that rises by 1 at the start of each round from round 4"), "{text}");
         for t in texts.iter().filter(|t| t.contains("blight")) {
             assert!(!t.contains("Blightling"), "{t}");
         }
-        // An outside level (tests only): rounds_left is 12 - level.
-        for level in 1..=12 {
+        // An outside level (tests only): rounds_left is 15 - level.
+        for level in 1..=15 {
             g.test_set_blight(level);
-            assert_eq!(g.snapshot()["blight"]["rounds_left"], 12 - level);
+            assert_eq!(g.snapshot()["blight"]["rounds_left"], 15 - level);
         }
-    }
-
-    #[test]
-    fn blight_at_the_limit_burns_each_squad_unit_at_its_turn_start() {
-        let hp = |g: &Game, id: u32| g.vitals(g.test_entity(id)).hp;
-        // Below the limit: no HP lost.
-        let mut g = open_game();
-        g.test_set_blight(MUTATION_LIMIT - 1);
-        g.test_act("end_turn");
-        assert_eq!(active_name(&g), "Cog");
-        assert_eq!((hp(&g, 1), hp(&g, 2), hp(&g, 3)), (10, 10, 10));
-        assert!(!g.test_event_texts().iter().any(|t| t.starts_with("The blight burns")));
-
-        // At the limit: each squad unit loses 1 HP when its turn starts (Ada's turn already began).
-        let mut g = open_game();
-        g.test_set_blight(MUTATION_LIMIT);
-        g.test_act("end_turn");
-        assert_eq!((hp(&g, 1), hp(&g, 2), hp(&g, 3)), (10, 10, 9));
-        assert!(g.test_event_texts().contains(&"The blight burns Cog: -1 HP."));
-        g.test_act("end_turn");
-        g.test_act("end_turn");
-        assert_eq!((active_name(&g), g.round()), ("Ada", 2));
-        assert_eq!((hp(&g, 1), hp(&g, 2), hp(&g, 3)), (9, 9, 9));
-        // Enemies are not burned.
-        assert_eq!(g.vitals(g.test_entity(4)).hp, Game::ENEMY_MAX_HP);
-
-        // A unit with 1 HP dies and loses its turn; the next unit acts.
-        let mut g = open_game();
-        g.test_set_blight(MUTATION_LIMIT);
-        g.test_set_hp(3, 1);
-        g.test_act("end_turn");
-        assert!(g.entity_by_id(3).is_none());
-        assert_eq!(active_name(&g), "Brask");
-        assert_eq!(hp(&g, 2), 9);
-        let texts = g.test_event_texts();
-        let burn = texts.iter().position(|t| *t == "The blight burns Cog: -1 HP.").expect("a burn");
-        assert_eq!(texts[burn + 1], "Cog is destroyed.");
-        assert_eq!(g.outcome(), None);
-        assert_eq!(g.kills(), 0);
-
-        // All three at 1 HP: they all die, and the normal defeat check ends the game.
-        let mut g = open_game();
-        g.test_set_blight(MUTATION_LIMIT);
-        for id in 1..=3 {
-            g.test_set_hp(id, 1);
-        }
-        g.test_act("end_turn");
-        assert_eq!(g.outcome(), Some(Outcome::Defeat));
-        let texts = g.test_event_texts();
-        for name in ["Cog", "Brask", "Ada"] {
-            assert!(texts.contains(&format!("The blight burns {name}: -1 HP.").as_str()), "{texts:?}");
-            assert!(texts.contains(&format!("{name} is destroyed.").as_str()), "{texts:?}");
-        }
-        assert_eq!(*texts.last().unwrap(), "DEFEAT: all squad units are destroyed. Minerals lost: 0.");
-        // The views still work after the game is over.
-        assert!(g.render_text().starts_with("GAME OVER: DEFEAT"));
-        assert_eq!(g.snapshot()["outcome"], "defeat");
-        assert!(g.legal_actions().is_empty());
     }
 
     #[test]
@@ -8529,15 +8567,15 @@ mod tests {
             g
         };
         let (a, b) = (run(), run());
-        assert_eq!(a.blight(), (12, 12));
+        assert_eq!(a.blight(), (14, 15));
         assert_eq!(a.blight(), b.blight());
         assert_eq!(a.snapshot(), b.snapshot());
         assert_eq!(a.events(), b.events());
         let hps = |g: &Game| (1..=3).filter_map(|id| g.entity_by_id(id)).map(|e| g.vitals(e).hp).collect::<Vec<_>>();
         assert_eq!(hps(&a), hps(&b));
-        // At the limit from round 15: Ada (first in round 17) burned 3 times, Brask and Cog twice.
+        // The blight itself takes no HP, also not at mutation 12 to 14.
         assert_eq!((a.round(), active_name(&a)), (17, "Ada"));
-        assert_eq!(hps(&a), [7, 8, 8]);
+        assert_eq!(hps(&a), [10, 10, 10]);
     }
 
     #[test]
@@ -8611,8 +8649,8 @@ mod tests {
         assert_eq!(
             notes,
             [
-                "NOTE: 1 AP left; an attack costs 2. No card in hand works with 1 AP. Ending the turn now keeps the hand (an \
-                 enemy came into sight during the turn)."
+                "NOTE: 1 AP left; an attack costs 2. No card in hand works with 1 AP. Ending the turn now keeps the hand (no \
+                 awake enemy in sight was within 6 hexes at the start of the turn)."
             ]
         );
         let first = g.events().len();
@@ -8620,7 +8658,10 @@ mod tests {
         let texts = &g.test_event_texts()[first..];
         assert_eq!(
             texts[..2],
-            ["Ada ends the turn (1 AP unused, lost).", "Ada keeps the unplayed hand (an enemy came into sight during the turn): aim."]
+            [
+                "Ada ends the turn (1 AP unused, lost).",
+                "Ada keeps the unplayed hand (no awake enemy in sight was within 6 hexes at the start of the turn): aim."
+            ]
         );
         assert!(!texts.iter().any(|t| t.starts_with("Ada discards")), "{texts:?}");
         // Next turn: the kept card stays and the hand is topped up, never above HAND_SIZE.
@@ -8652,7 +8693,7 @@ mod tests {
         g.test_set_ap(1, 1);
         g.test_act("end_turn");
         assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: aim, jab."));
-        assert!(!g.test_event_texts().iter().any(|t| t.contains("an enemy came into sight during the turn")));
+        assert!(!g.test_event_texts().iter().any(|t| t.contains("at the start of the turn): aim, jab")));
     }
 
     /// The round in which a unit that walks 3 hexes per round straight from (0, 0) in direction
@@ -8726,7 +8767,10 @@ mod tests {
         let texts = &g.test_event_texts()[first..];
         assert_eq!(
             texts[..2],
-            ["Ada ends the turn (1 AP unused, lost).", "Ada keeps the unplayed hand (no awake enemy in sight): aim, jab."]
+            [
+                "Ada ends the turn (1 AP unused, lost).",
+                "Ada keeps the unplayed hand (no awake enemy in sight within 6 hexes): aim, jab."
+            ]
         );
         assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
         assert!(g.is_dormant(g.test_entity(9)));
@@ -8771,11 +8815,12 @@ mod tests {
         assert_eq!((active_name(&g), g.vitals(g.test_entity(1)).ap), ("Ada", 1));
         let notes = g.action_notes();
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].ends_with("Ending the turn now keeps the hand (an enemy came into sight during the turn)."), "{notes:?}");
+        let why = "no awake enemy in sight was within 6 hexes at the start of the turn";
+        assert!(notes[0].ends_with(&format!("Ending the turn now keeps the hand ({why}).")), "{notes:?}");
         let first = g.events().len();
         g.test_act("end_turn");
         let texts = &g.test_event_texts()[first..];
-        assert_eq!(texts[1], "Ada keeps the unplayed hand (an enemy came into sight during the turn): aim, brace.");
+        assert_eq!(texts[1], format!("Ada keeps the unplayed hand ({why}): aim, brace."));
         // Ada's next turn: an awake enemy is in sight at its start, the hand is not above HAND_SIZE.
         while g.outcome().is_none() && active_name(&g) != "Ada" {
             g.test_act("end_turn");
@@ -8875,6 +8920,7 @@ mod tests {
             "APEX:",
             "WRECK SALVAGE:",
             "BLIGHT:",
+            "TURNING:",
             "MUTATION:",
             "Goal:",
         ];
@@ -9272,10 +9318,10 @@ mod tests {
         kill_apex(&mut g);
         // Ada needs 4 steps to (-1, 0), more than her AP; Cog and Brask stand on the landing zone.
         let hint = g.return_hint().expect("a RETURN line after the apex kill");
+        // The go ends her turn, and a batch stops before an extract of the next unit: the call ends here.
         assert_eq!(
             hint,
-            "RETURN: nearest landing hex (-1, 0); send one call: go -1 0; extract; extract (one go for each unit, in \
-             turn order: Ada, Cog, Brask)"
+            "RETURN: nearest landing hex (-1, 0); send one call: go -1 0 (one go for each unit, in turn order: Ada)"
         );
         assert!(g.is_landing(Hex::new(-1, 0)));
         // 3 steps with 3 AP: she can extract with 0 AP, so extract follows the go.
@@ -9295,12 +9341,13 @@ mod tests {
         assert_eq!(near.outcome(), Some(Outcome::Victory));
         g.test_place(1, Hex::new(-5, 0));
         send(&mut g);
-        // Ada's go ended her turn: Cog and Brask extracted. Next round Ada walks the last step.
-        assert_eq!(active_name(&g), "Ada");
+        // Ada's go ended her turn. The next hint is for Cog, Brask and then the last step of Ada.
+        assert_eq!(active_name(&g), "Cog");
         let hint = g.return_hint().unwrap();
         assert_eq!(
             hint,
-            "RETURN: nearest landing hex (-1, 0); send one call: go -1 0; extract (one go for each unit, in turn order: Ada)"
+            "RETURN: nearest landing hex (0, 1); send one call: extract; extract; go -1 0; extract (one go for each unit, \
+             in turn order: Cog, Brask, Ada)"
         );
         send(&mut g);
         assert_eq!(g.outcome(), Some(Outcome::Victory));
@@ -9445,95 +9492,103 @@ mod tests {
         assert!(sensing.contains(rule) && !sensing.contains("first kill"), "{sensing}");
     }
 
-    /// `open_game` at the blight limit in round 16: Ada is active, Cog and Brask are still to act.
+    /// `open_game` in round 16 with the normal blight (13): Ada is active, Cog and Brask are still to
+    /// act. With no kills each unit turns in round 18.
     fn blight_game() -> Game {
         let mut g = open_game();
         g.round = 16;
-        g.test_set_blight(MUTATION_LIMIT);
+        g.test_set_blight(blight_for_round(16));
         g
     }
 
     #[test]
-    fn blight_warning_names_the_death_round() {
-        // Full HP on the landing zone: no warning.
+    fn blight_warning_names_the_turn_round() {
+        // On the landing zone, two rounds before the turn: no warning.
         let mut g = blight_game();
+        assert_eq!(g.blight(), (13, 15));
         assert!(g.blight_warnings().is_empty());
         assert_eq!(g.snapshot()["blight_warnings"], serde_json::json!([]));
         assert!(lines_with(&g, "BLIGHT WARNING").is_empty());
 
-        // Cog (still to act) has 1 HP and is 7 steps from (-1, 1): it dies at its turn this round.
+        // Cog (still to act) has 1 kill (mutation 15) and is 7 steps from (-1, 1): it turns this round.
         g.test_place(3, Hex::new(-8, 1));
-        g.test_set_hp(3, 1);
+        g.test_set_kills(3, 1);
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
-            ["BLIGHT WARNING: Cog [3] 1 HP dies in round 16; needs 3 turns to reach the landing zone (round 18)"]
+            [
+                "BLIGHT WARNING: Cog [3] (mutation 15) turns into an enemy in round 16; needs 3 turns to reach the \
+              landing zone (round 18)"
+            ]
         );
-        // Ada (active, the burn of this round is done) with the same HP dies one round later.
+        // Ada (active, its turn has started) with the same mutation turns one round later.
         g.test_place(1, Hex::new(-8, 0));
-        g.test_set_hp(1, 1);
+        g.test_set_kills(1, 1);
         g.test_set_ap(1, 1);
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
             [
-                "BLIGHT WARNING: Ada [1] 1 HP dies in round 17; needs 3 turns to reach the landing zone (round 18)",
-                "BLIGHT WARNING: Cog [3] 1 HP dies in round 16; needs 3 turns to reach the landing zone (round 18)"
+                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 17; needs 3 turns to reach the \
+                 landing zone (round 18)",
+                "BLIGHT WARNING: Cog [3] (mutation 15) turns into an enemy in round 16; needs 3 turns to reach the \
+                 landing zone (round 18)"
             ]
         );
         // The JSON list matches the lines.
         assert_eq!(
             g.snapshot()["blight_warnings"],
             serde_json::json!([
-                { "unit": 1, "hp": 1, "death_round": 17, "arrival_round": 18 },
-                { "unit": 3, "hp": 1, "death_round": 16, "arrival_round": 18 }
+                { "unit": 1, "mutation": 15, "turn_round": 17, "arrival_round": 18 },
+                { "unit": 3, "mutation": 15, "turn_round": 16, "arrival_round": 18 }
             ])
         );
-        // The real game agrees: Cog dies in round 16, Ada in round 17.
+        // The real game agrees: Cog turns in round 16, Ada in round 17.
         g.test_act("end_turn");
-        assert!(g.entity_by_id(3).is_none() && g.entity_by_id(1).is_some());
+        assert!(g.is_turned(g.test_entity(3)) && !g.is_turned(g.test_entity(1)));
         assert_eq!((active_name(&g), g.round()), ("Brask", 16));
         g.test_act("end_turn");
-        assert!(g.entity_by_id(1).is_none());
+        assert!(g.is_turned(g.test_entity(1)));
         assert_eq!(g.round(), 17);
     }
 
     #[test]
-    fn blight_warning_only_when_the_unit_is_late_or_dies_soon() {
-        // 5 HP and 2 turns from the landing zone: no warning.
+    fn blight_warning_only_when_the_unit_is_late_or_turns_soon() {
+        // 2 turns from the landing zone, it turns in round 18: no warning, whatever the HP.
         let mut g = blight_game();
         g.test_place(1, Hex::new(-6, 0));
-        g.test_set_hp(1, 5);
+        g.test_set_hp(1, 1);
         assert_eq!(g.landing_walk(g.test_entity(1), true), Some((2, 17)));
         assert!(g.blight_warnings().is_empty());
-        // It arrives in time, but it dies next round: a warning.
+        // It arrives in time, but it turns next round: a warning.
         g.test_place(1, Hex::new(-3, 0));
-        g.test_set_hp(1, 1);
+        g.test_set_kills(1, 1);
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
-            ["BLIGHT WARNING: Ada [1] 1 HP dies in round 17; needs 1 turn to reach the landing zone (round 16)"]
+            [
+                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 17; needs 1 turn to reach the landing \
+              zone (round 16)"
+            ]
         );
         g.test_place(1, ORIGIN);
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
-            ["BLIGHT WARNING: Ada [1] 1 HP dies in round 17; stands on the landing zone"]
+            ["BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 17; stands on the landing zone"]
         );
 
-        // Blight 8: no warning for a healthy unit far away (it walked there, so the way is known).
+        // Blight 11: no warning for a unit far away that arrives one round before it turns (it walked
+        // there, so the way is known).
         let mut g = open_game();
-        g.round = 11;
-        g.test_set_blight(8);
-        g.test_place(1, Hex::new(-6, 0));
-        g.test_place(1, Hex::new(-12, 0));
-        assert_eq!(g.landing_walk(g.test_entity(1), true), Some((4, 14)));
-        assert!(g.blight_warnings().is_empty());
-        // With 1 HP it dies at the first burn (round 15), but it can arrive in round 14.
-        g.test_set_hp(1, 1);
-        assert!(g.blight_warnings().is_empty());
-        // Three rounds later it is too late.
         g.round = 14;
         g.test_set_blight(11);
+        g.test_place(1, Hex::new(-6, 0));
+        g.test_place(1, Hex::new(-12, 0));
+        assert_eq!(g.landing_walk(g.test_entity(1), true), Some((4, 17)));
+        assert!(g.blight_warnings().is_empty());
+        // One round later it is too late.
+        g.round = 15;
+        g.test_set_blight(12);
         let w = g.blight_warnings();
         assert_eq!(w.len(), 1);
-        assert_eq!((w[0].death_round, w[0].arrival_round), (15, Some(17)));
+        assert_eq!((w[0].turn_round, w[0].arrival_round), (18, Some(18)));
 
         // No known go route (ridges around the unit): the warning says so, and the JSON has null.
         let mut g = blight_game();
@@ -9544,14 +9599,14 @@ mod tests {
         }
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
-            ["BLIGHT WARNING: Ada [1] 10 HP dies in round 26; no known go route to the landing zone"]
+            ["BLIGHT WARNING: Ada [1] (mutation 13) turns into an enemy in round 18; no known go route to the landing zone"]
         );
         assert!(g.snapshot()["blight_warnings"][0]["arrival_round"].is_null());
         // The normal clock: every round before the limit gives the same limit round.
-        for round in 1..=MUTATION_LIMIT + MUTATION_PER_ROUND_AFTER {
+        for round in 1..=TURN_LIMIT + MUTATION_PER_ROUND_AFTER {
             g.round = round;
             g.test_set_blight(blight_for_round(round));
-            assert_eq!(round + g.blight_rounds_left(), MUTATION_LIMIT + MUTATION_PER_ROUND_AFTER);
+            assert_eq!(round + g.blight_rounds_left(), TURN_LIMIT + MUTATION_PER_ROUND_AFTER);
         }
     }
 
@@ -9611,8 +9666,8 @@ mod tests {
 
     #[test]
     fn hand_note_says_when_fewer_ap_keep_the_cards() {
-        let keep = " (with fewer than 2 AP left, the cards are kept when no awake enemy was in sight at the start of \
-                    the turn)";
+        let keep = " (with fewer than 2 AP left, the cards are kept when no awake enemy in sight was within 6 hexes \
+                    at the start of the turn)";
         let mut g = Game::new(1);
         enemy_in_sight_far(&mut g);
         g.test_set_hand(1, &[Card::Brace, Card::Aim]);
@@ -9653,7 +9708,7 @@ mod tests {
         for id in 1..=3 {
             g.test_damage(id, 99);
         }
-        assert_eq!(*g.test_event_texts().last().unwrap(), "DEFEAT: all squad units are destroyed. Minerals lost: 2.");
+        assert_eq!(*g.test_event_texts().last().unwrap(), "DEFEAT: all squad units are destroyed or turned. Minerals lost: 2.");
     }
 
     /// `sign_policy`, but with no normal sign the active unit walks in the direction of the far
@@ -9731,9 +9786,9 @@ mod tests {
     /// Counts the BLIGHT WARNING lines in the state after each action up to round 18.
     #[test]
     fn slice6_blight_warning_measurement() {
-        for hp in [10, 5, 4] {
+        for kills in [0, 1, 2] {
             let mut g = open_game();
-            g.test_set_hp(1, hp);
+            g.test_set_kills(1, kills);
             let mut lines = Vec::new();
             while g.round() <= 18 && g.outcome().is_none() {
                 let here = g.pos(g.active_unit());
@@ -9745,8 +9800,11 @@ mod tests {
                 g.test_act(&action);
                 lines.extend(lines_with(&g, "BLIGHT WARNING"));
             }
-            println!("slice 6: Ada with {hp} HP, 9 hexes out, to round {}: {} lines {lines:?}", g.round(), lines.len());
-            assert_eq!(lines.is_empty(), hp == 10, "{lines:?}");
+            println!("slice 6: Ada with {kills} kills, 9 hexes out, to round {}: {} lines {lines:?}", g.round(), lines.len());
+            // She needs 3 turns and turns in round 18 - 2 * kills, so the warning starts 2 rounds before.
+            let first = format!("BLIGHT WARNING: Ada [1] (mutation 13) turns into an enemy in round {}; ", 18 - 2 * kills);
+            assert!(lines[0].starts_with(&first), "{lines:?}");
+            assert_eq!(g.round(), 18 - 2 * kills);
         }
     }
 }

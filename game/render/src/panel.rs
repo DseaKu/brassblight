@@ -2,9 +2,10 @@
 
 use crate::input::input_hint;
 use crate::session::Session;
-use crate::view::{View, legal_actions};
+use crate::view::{UnitView, View, legal_actions};
 use brassblight_core::Hex;
 use brassblight_core::apex::APEX_NAME;
+use brassblight_core::game::MUTATION_LIMIT;
 
 /// How many of the last events the panel shows.
 pub const EVENTS_SHOWN: usize = 10;
@@ -66,6 +67,20 @@ fn goal_text(view: &View) -> String {
     format!("goal: destroy the {APEX_NAME}{}", sign.unwrap_or_default())
 }
 
+/// `  mut 5/15` for a squad unit, `  mut 13/15 unstable` from `MUTATION_LIMIT` on. At `limit` or more it
+/// turns into an enemy at the start of its next turn: `  mut 16/15 turns next`. Empty for enemies.
+fn mutation_text(unit: &UnitView, limit: u32) -> String {
+    let Some(value) = unit.mutation else {
+        return String::new();
+    };
+    let state = match value {
+        v if v >= limit => " turns next",
+        v if v >= MUTATION_LIMIT => " unstable",
+        _ => "",
+    };
+    format!("  mut {value}/{limit}{state}")
+}
+
 /// All panel lines for the current state of `session`.
 pub fn panel_lines(session: &Session) -> Vec<Line> {
     let game = &session.game;
@@ -81,7 +96,7 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
                 format!("{extracted} squad unit(s) extracted, but the {APEX_NAME} is alive. Not a win."),
                 Style::Bad,
             ),
-            _ => ("All squad units are destroyed.".to_string(), Style::Bad),
+            _ => ("All squad units are destroyed or turned.".to_string(), Style::Bad),
         };
         out.push(line(format!("GAME OVER: {} - {why} Press R to restart.", outcome.to_uppercase()), style));
     }
@@ -124,8 +139,9 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
     out.push(line("UNITS", Style::Heading));
     for u in &view.units {
         let status = if u.statuses.is_empty() { String::new() } else { format!("  {}", u.statuses.join(", ")) };
+        let mutation = mutation_text(u, view.blight.limit);
         let text = format!(
-            "{} {:<13} HP {:>2}/{:<2} AP {}/{}  {} {}{status}",
+            "{} {:<13} HP {:>2}/{:<2} AP {}/{}  {} {}{mutation}{status}",
             u.glyph(),
             u.label(),
             u.hp,
@@ -290,19 +306,36 @@ mod tests {
         let t = panel_lines(&s);
         let t = texts(&t);
         let minerals = t.iter().position(|l| l.starts_with("Squad minerals: ")).unwrap();
-        assert_eq!(t[minerals + 1], "Blight 0/12");
-        assert_eq!(View::from_game(&s.game).blight.limit, 12);
-        assert_eq!(View::from_game(&s.game).blight.rounds_left, 14);
+        assert_eq!(t[minerals + 1], "Blight 0/15");
+        assert_eq!(View::from_game(&s.game).blight.limit, 15);
+        assert_eq!(View::from_game(&s.game).blight.rounds_left, 17);
         // An older JSON state without `rounds_left` still reads.
         let mut json = s.game.snapshot();
         json["blight"].as_object_mut().unwrap().remove("rounds_left");
         let view: View = serde_json::from_value(json).unwrap();
-        assert_eq!((view.blight.level, view.blight.limit, view.blight.rounds_left), (0, 12, 0));
+        assert_eq!((view.blight.level, view.blight.limit, view.blight.rounds_left), (0, 15, 0));
         // An older JSON state without `blight` still reads (no Blight line then).
         let mut json = s.game.snapshot();
         json.as_object_mut().unwrap().remove("blight");
         let view: View = serde_json::from_value(json).unwrap();
         assert_eq!((view.blight.level, view.blight.limit), (0, 0));
+    }
+
+    #[test]
+    fn panel_shows_the_mutation_of_squad_units() {
+        let s = Session::new(4);
+        let lines = panel_lines(&s);
+        let ada = texts(&lines).into_iter().find(|l| l.starts_with("1 Ada [1]")).expect("the line of Ada").to_string();
+        assert!(ada.contains("  mut 0/15"), "{ada}");
+        let mut unit = View::from_game(&s.game).units[0].clone();
+        let mut text = |mutation: Option<u32>| {
+            unit.mutation = mutation;
+            mutation_text(&unit, 15)
+        };
+        assert_eq!(text(Some(11)), "  mut 11/15");
+        assert_eq!(text(Some(12)), "  mut 12/15 unstable");
+        assert_eq!(text(Some(16)), "  mut 16/15 turns next");
+        assert_eq!(text(None), "");
     }
 
     #[test]
