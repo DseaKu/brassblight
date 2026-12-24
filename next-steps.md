@@ -1,91 +1,108 @@
-# Next step: Slice 11: close MVP 2 with field repair, a later blight and clear warnings
+# Next step: Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go`
 
 ## Why
-- **All MVP 2 features exist, but the growth path is too weak (pillar 2).** Slice 10 misses its balance target.
-  - `grow` wins 8 of 20 games on seeds 1..20. The target is 10 to 16.
-  - On seeds 21..100, `grow` wins 20 of 80 games and loses 55.
-- **The squad cannot recover.** Only Patch from one wreck and the Regrowth bonus give HP.
-  - p2 loses Cog and Brask. p4 loses Cog and Brask. p3 loses Ada.
-  - p4 reports that it had no way to heal.
-- **The mutation clock is short.** The builder reports that a unit with 3 kills turns in round 12. The median `grow` game ends in round 13.
-- **A kill can turn a unit without a warning.**
-  - p4 log: Ada kills, gets to mutation 15 and turns. The squad loses the game.
-- **A bonus can be useless.**
-  - p1 log: Brask takes `regrow` near mutation 12. Regrowth then stops.
-- **The harpoon text is wrong for players.** "Only from a wreck" describes the source of the card.
-  - p1 and p4 do not know where they can play it.
-  - p4 thinks that the unit must stand on the wreck. The code has no such rule.
-  - p1 log: Brask holds 2 `harpoon` cards until round 15.
-- **The label `highest level` is not clear** (p1, p3).
-- After this step, MVP 2 is closed. The next step starts MVP 3.
+- **MVP 2 has all its features.** These are the large map, fog, resources, threats, the apex, mutation and extraction. MVP 3 is the earliest incomplete MVP.
+- **The MVP 2 balance stays weak.** All players retreat or lose in cycle 0027.
+  - The `grow` script wins 10 of 20 games on seeds 1..20.
+  - It wins only 18 of 80 games on seeds 21..100.
+  - Do not tune this now. The ship upgrades change the balance.
+- **Bug: `go` does not stop when the Brassback starts to hunt.** The logs and the code agree.
+  - p3 log, round 2: "The Brassback starts hunting." appears. Ada then walks one more step toward it. Ada dies in round 3.
+  - p1 log, round 15: the same event appears. Ada walks on from (0, -5) to (0, -6).
+  - `Game::go` checks only for enemies in sight, seen wakes and AP. A batch already stops for this event.
+- **An open turn at 0 AP is not clear.** p1 and p3 report it.
+  - The logs show it: p1 round 2 (Cog) and p3 round 2 (Cog), both at (-1, 1).
+  - The landing zone rule causes it, but the result does not say this.
+- **Materials have no use.** The minerals go to a ship that does not exist (design 3.1).
 
 ## Tasks
-1. **Add the basic action `repair`** (design 3.3; `game/core/src/game.rs`):
-   - Add `REPAIR_AP = 2` and `REPAIR_HP = 3`.
-   - A squad unit restores up to `REPAIR_HP` HP to itself, not above max HP.
-   - `repair` is legal only if all these conditions are true:
-     - The unit has HP below max HP.
-     - The unit has `REPAIR_AP` AP or more.
-     - No awake enemy in sight is `DISCARD_RANGE` hexes or less from the unit.
-   - A turned pilot and other enemies never repair.
-   - The action preview shows the HP gain.
-   - A rejected `repair` gives the reason.
-   - Log each repair with the unit name and the new HP.
-   - Add `repair` to JSON, the rules text, the legend, the MCP instructions and the tool descriptions.
-2. **Update the batch** (`act_batch` in `game/headless/src/main.rs`):
-   - After a turn that ends without `end_turn`, stop before `repair`. Use the same rule as for `salvage`.
-3. **Add the render key** (`game/render`):
-   - Add a free key for `repair`. Show the key hint as for `salvage`.
-   - Update `game/render/README.md`.
-4. **Warn before a kill** (previews of `attack`, `jab` and `harpoon`):
-   - Show the warning only if the hit damage is equal to or more than the target HP.
-   - Calculate the mutation of the attacker after the kill.
-   - If this value is 12 to 14, show it with `unstable`. If the unit has Regrowth, show that Regrowth stops.
-   - If the unit turns at its next turn, say this clearly.
-   - Include the blight rise at the next round start in this check.
-   - Example: `[a kill gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]`.
-5. **Correct the texts:**
-   - `harpoon` and `patch` (`cards.rs`): "You get this card only from a wreck. You can play it on any hex."
-   - `mutate regrow`: show that it works only below mutation 12, and show the current mutation. At 12 or more, say that it has no effect.
-   - Replace `highest level` with `all 3 bonus levels reached`.
-   - `BLIGHT WARNING`: say that the unit turns at the start of its turn, before it can act.
-6. **Balance the clock and the repair** (`apex_tests.rs`):
-   - Both scripts use `repair` if it is legal and the unit misses `REPAIR_HP` HP or more.
-   - Use `repair` only if the script has no better attack or card. Do not use it at a blight warning.
-   - Target for seeds 1..20: `grow` wins 10 to 16 games. `rush` wins 6 games or fewer, and fewer than `grow`.
-   - You can change these values:
-     - `MUTATION_PER_ROUND_AFTER`: 3 to 6.
-     - `REPAIR_HP`: 2 to 5.
-     - `APEX_HP`: 24 to 36.
-     - `APEX_DAMAGE`: 5 or 6.
-   - `TURN_LIMIT` stays 15. `MUTATION_LIMIT` stays 12.
-   - If you get to the target, set the test range back to 10 to 16. Change the slice label.
+1. **Stop `go` at the start of the hunt** (`Game::go`, `game/core/src/game.rs`):
+   - Stop after the step that starts the hunt. Do this also if the Brassback is out of sight.
+   - Add the reason `the Brassback starts hunting`. Do not show the position of a hidden Brassback.
+2. **Explain the open turn:**
+   - A squad unit can have 0 AP and an open turn on a landing-zone hex.
+   - In this case, add a note to the `act` result and to `actions`.
+   - The note says: the turn stays open for `extract`. Use `extract` or `end_turn`.
+3. **Add the campaign** (new module `game/core/src/campaign.rs`):
+   - A campaign has two phases: ship and expedition.
+   - A new campaign starts on the ship with 4 minerals, 2 bio material and 0 apex parts.
+   - The ship action `launch` starts an expedition.
+   - Expedition 1 uses the session seed. Each later seed comes from the session seed and the expedition number (`core::Rng`).
+   - The end of an expedition returns the campaign to the ship.
+4. **Add the materials** (design 3.2):
+   - `mine` gives 1 mineral, as now.
+   - `salvage` also gives 2 minerals.
+   - A destroyed Blightling gives 1 bio material. A turned pilot gives none.
+   - The destroyed Brassback gives 2 apex parts.
+   - VICTORY and RETREAT add the expedition materials to the ship stock.
+   - DEFEAT loses the expedition materials. The ship stock stays.
+5. **Add analysis, research and upgrades** (design 3.1). Each analysis and each research works once per campaign.
+
+   | Analysis | Cost | Unlocks research |
+   |---|---|---|
+   | `analyse minerals` | 1 mineral | `plating` |
+   | `analyse bio` | 1 bio | `lens`, `piston` |
+   | `analyse apex` | 1 apex part | `piercer` |
+
+   | Research | Cost | Upgrade effect on one mech |
+   |---|---|---|
+   | `research plating` | 2 minerals | +3 max HP |
+   | `research lens` | 1 bio | +5 to hit on attack, jab and harpoon |
+   | `research piston` | 2 minerals, 2 bio | +1 damage on the basic attack |
+   | `research piercer` | 1 apex part, 2 minerals | the attacks of this mech ignore 1 carapace point |
+
+   - `fit <key> <unit id>` costs 1 mineral. It needs the research.
+   - Each mech has 2 equipment slots. A mech cannot fit the same upgrade two times.
+   - Upgrades add to mutation bonuses. A turned pilot keeps the upgrades.
+   - UNITS shows the upgrades. The hit chance text shows `lens +5`.
+   - `Game::new(seed)` stays an expedition without upgrades. Add a constructor that accepts the upgrades of the squad.
+6. **Add the roster:**
+   - An extracted pilot keeps the mech and its upgrades.
+   - A dead or turned pilot is lost. The mech and its upgrades are lost too.
+   - On the ship, a free recruit with a basic mech fills each empty place. This is temporary until the black market exists.
+   - A recruit has a new original name. The recruit uses the deck and the stats of the empty place.
+   - Mutation, mutation bonuses, cards and HP loss do not go to the next expedition.
+7. **Connect the headless mode** (`game/headless/src/main.rs`):
+   - `observe` on the ship shows these items as text and JSON: stock, analysis, research, roster, upgrades and last expedition result.
+   - `actions` on the ship lists the legal ship actions with costs. It also shows locked items and the reason.
+   - `act` accepts `analyse`, `research`, `fit` and `launch`. A rejected action gives the reason.
+   - A batch stops after `launch`. A batch also stops after the action that ends an expedition.
+   - The log has one `game_over` entry for each expedition. Add the expedition number and all three materials.
+   - Keep the fields of the `act` log entries. Use round 0 on the ship.
+   - Update the MCP instructions and the tool descriptions.
+   - Say clearly: the session starts on the ship, and `launch` starts the expedition.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - Core tests that the builder must add:
-  - `repair` restores `REPAIR_HP` HP, costs `REPAIR_AP` AP and does not go above max HP.
-  - `repair` is not legal at full HP or with 1 AP.
-  - `repair` is not legal with an awake enemy in sight at 6 hexes. It is legal at 7 hexes.
-  - A dormant enemy near the unit does not stop `repair`.
-  - The kill warning shows only for a hit that can kill.
-  - The kill warning includes the blight rise at the next round.
-  - The `regrow` text at mutation 11 and at mutation 12 is correct.
-  - The same seed and actions give the same result with `repair`.
-- Headless test: `repair` in a batch does not run after an automatic turn change.
-- Render test: the key runs `repair` only if it is legal.
-- Write these numbers in the commit message, for each script:
-  - Victories, retreats, defeats, squad deaths, turned pilots, repairs and the median end round.
-  - Give the numbers for seeds 1..20 and seeds 21..100. Select values with seeds 1..20 only.
-- If you cannot get to the target, report the best values and the reason.
+  - `go` stops at the start of a hidden hunt. The text does not contain the Brassback position.
+  - `go` continues normally if the Brassback already hunts and stays out of sight.
+  - Each material source gives the correct amount.
+  - VICTORY and RETREAT keep the materials. DEFEAT loses only the expedition materials.
+  - `analyse`, `research` and `fit` reject a missing cost, a missing requirement and a repeat.
+  - `fit` rejects a third upgrade.
+  - Each of the four upgrades has its effect in an expedition.
+  - An extracted pilot keeps the upgrades. A dead pilot and a turned pilot are replaced without upgrades.
+  - Mutation is 0 at the start of the next expedition.
+  - The same seed and actions give the same result for two expeditions.
+  - Expedition 1 without upgrades is equal to `Game::new(seed)`.
+- Headless tests that the builder must add:
+  - A new session starts on the ship.
+  - The batch `analyse minerals; research plating; fit plating 1; launch` gives Ada +3 max HP.
+  - A retreat returns to the ship, and a second `launch` works.
+  - The log has two `game_over` entries after two expeditions.
+  - The 0 AP note shows on a landing-zone hex.
+- `slice11_measurements_rush_and_grow` passes without a change to its range.
 
 ## Out of scope
-- MVP 3 work: ship, research, materials between runs, market, saved games.
-- A `discard` action for cards, new cards, perks, one-use items or a use for minerals.
-- Changes to the discard rule, card values, hit chance values or mutation bonus values.
-- Changes to Blightling stats, apex movement, sight, `SIGNS` or `APEX SIGN`.
-- The report that the Brassback waits before it moves (p3). The log shows that it moves on its next turn.
-- The report that the hand preview is wrong (p4). The preview applies to `end_turn` with the current AP.
+- Black market, mission selection, planet types, new apex monsters and ship upgrades. These are later MVP 3 slices.
+- Saved games on disk. One process holds one campaign.
+- Escape device, one-use items, perks and new cards.
+- A ship screen in `game/render`. The render mode stays one expedition without upgrades.
+- Changes to enemy stats, hit chance base values, discard rule, blight clock, `repair` or mutation values.
 - New sprites, sound and menus.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
+- These player reports, which need no change:
+  - Enemies climb ridges. This is an existing rule in `ai.rs`. Only the 1-hex attack move does not climb.
+  - No carapace note at mutation level 2 or higher. The carapace takes 0 damage then.

@@ -1,6 +1,8 @@
 //! Mouse and keyboard mapping as plain functions. The renderer only turns input into the same
 //! `Action`s that the text mode uses; `Game::act` checks and applies them.
 
+use brassblight_core::cards::DISCARD_RANGE;
+use brassblight_core::game::REPAIR_AP;
 use brassblight_core::{Action, Card, Hex};
 
 /// A key the render mode reacts to.
@@ -14,6 +16,8 @@ pub enum Key {
     Extract,
     /// `S`: salvage the wreck under the active unit.
     Salvage,
+    /// `F` (field repair): the active unit restores HP to itself.
+    Repair,
     /// `R`: restart with the same seed.
     Restart,
     /// `Esc`: drop a card that waits for a target.
@@ -77,7 +81,8 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
 /// What a key press does, given the active unit's hand and the legal actions. Card keys use the
 /// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
-/// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal.
+/// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `F`
+/// repairs only when `repair` is legal.
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
@@ -87,6 +92,11 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
         Key::Salvage => {
             KeyCommand::Nothing("Salvage works only on a wreck (W) that is not salvaged, with 1 AP or more.".to_string())
         }
+        Key::Repair if legal.contains(&Action::Repair) => KeyCommand::Act(Action::Repair),
+        Key::Repair => KeyCommand::Nothing(format!(
+            "Repair works only with {REPAIR_AP} AP or more, below max HP, and with no awake enemy in sight within \
+             {DISCARD_RANGE} hexes."
+        )),
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,
         Key::Slot(n) => {
@@ -131,6 +141,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
             clicked(*hex, Some(*card)).then(|| format!("key {n}, click {hex}"))
         }
         Action::Salvage => Some("key S".to_string()),
+        Action::Repair => Some("key F".to_string()),
         Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
         // Legal, but the renderer has no click or key for it yet: an actions file can do it.
@@ -246,6 +257,23 @@ mod tests {
         assert_eq!(hint(&Action::Salvage).as_deref(), Some("key S"));
         assert_eq!(hint(&harpoon).as_deref(), Some("key 1, click (2, -1)"));
         assert_eq!(hint(&patch_self).as_deref(), Some("key 2, click (0, 0)"));
+    }
+
+    #[test]
+    fn key_f_repairs_only_when_legal() {
+        let legal = vec![Action::Move { to: h(0, -1) }, Action::Repair, Action::EndTurn];
+        assert_eq!(key_command(Key::Repair, &[], &legal), KeyCommand::Act(Action::Repair));
+        assert_eq!(input_hint(&Action::Repair, &legal, &UNITS, &[]).as_deref(), Some("key F"));
+        assert_eq!(
+            key_command(Key::Repair, &[], &[Action::EndTurn]),
+            KeyCommand::Nothing(
+                "Repair works only with 2 AP or more, below max HP, and with no awake enemy in sight within 6 hexes.".into()
+            )
+        );
+        // On a real game: Ada starts with full HP, so F does nothing.
+        let legal = legal_actions(&Game::new(1));
+        assert!(!legal.contains(&Action::Repair));
+        assert!(matches!(key_command(Key::Repair, &[], &legal), KeyCommand::Nothing(_)));
     }
 
     #[test]

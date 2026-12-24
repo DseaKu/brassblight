@@ -6,8 +6,8 @@
 //! (see `cards`), personal mutation with bonuses to choose (see `mutation`), complete mutation (a
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
-//! that the squad can salvage for strong cards (see `wreck`), and the outcome (victory, retreat or
-//! defeat). Enemy turns run automatically (see `ai`).
+//! that the squad can salvage for strong cards (see `wreck`), the field repair of a unit
+//! (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_CARAPACE, APEX_GLYPH, APEX_ID, APEX_NAME, Apex, ApexSign, ApexState};
@@ -224,6 +224,9 @@ pub enum Action {
     Play { card: Card, target: Option<u32> },
     /// Squad only, on a wreck that is not salvaged: discard the hand and take the cards of the wreck.
     Salvage,
+    /// Squad only: the unit restores up to `REPAIR_HP` HP to itself. Not at full HP, and not with an
+    /// awake enemy in sight within `DISCARD_RANGE` of it.
+    Repair,
     /// Squad only: choose this bonus from the unit's open mutation offer (0 AP).
     Mutate { bonus: Bonus },
     /// Squad only, on a landing-zone hex: the unit leaves the map for good (0 AP).
@@ -254,6 +257,7 @@ impl Action {
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
             Action::Salvage => Self::SALVAGE_AP,
+            Action::Repair => REPAIR_AP,
             Action::Mutate { .. } => Self::MUTATE_AP,
             Action::Extract => Self::EXTRACT_AP,
             Action::EndTurn => 0,
@@ -264,7 +268,7 @@ impl Action {
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
-    /// `play patch <unit id>`, `salvage`, `mutate <key>`, `extract` or `end_turn`.
+    /// `play patch <unit id>`, `salvage`, `repair`, `mutate <key>`, `extract` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
@@ -286,6 +290,10 @@ impl Action {
             ["extract", ..] => Err(format!("'{s}': extract takes no arguments. Use 'extract' on a landing-zone hex (L).")),
             ["salvage"] => Ok(Action::Salvage),
             ["salvage", ..] => Err(format!("'{s}': salvage takes no arguments. Use 'salvage' on a wreck ({WRECK_GLYPH}).")),
+            ["repair"] => Ok(Action::Repair),
+            ["repair", ..] => {
+                Err(format!("'{s}': repair takes no arguments. Use 'repair': the active unit repairs only itself."))
+            }
             ["mutate", key] => Bonus::from_key(key).map(|bonus| Action::Mutate { bonus }).ok_or_else(|| {
                 format!("unknown bonus '{key}'. Valid keys: {}. Use 'mutate <key>', e.g. 'mutate hide'.", Bonus::all_keys())
             }),
@@ -324,10 +332,10 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, mutate, \
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, repair, mutate, \
                  extract, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
-                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'mutate hide', 'extract' \
-                 or 'end_turn', or 'go 3 -2' to walk toward a known hex or a wreck."
+                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'repair', 'mutate hide', \
+                 'extract' or 'end_turn', or 'go 3 -2' to walk toward a known hex or a wreck."
             )),
         }
     }
@@ -344,6 +352,7 @@ impl fmt::Display for Action {
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
             Action::Salvage => write!(f, "salvage"),
+            Action::Repair => write!(f, "repair"),
             Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
             Action::EndTurn => write!(f, "end_turn"),
@@ -471,8 +480,13 @@ impl HandFate {
     }
 }
 
+/// AP cost of the basic action `repair`.
+pub const REPAIR_AP: u32 = 2;
+/// HP that a `repair` gives to the unit itself, up to its max HP.
+pub const REPAIR_HP: u32 = 4;
+
 /// Squad-wide blight (the mutation clock): it rises by 1 at the start of each round after this one.
-pub const MUTATION_PER_ROUND_AFTER: u32 = 3;
+pub const MUTATION_PER_ROUND_AFTER: u32 = 5;
 /// From this mutation on (blight plus own kills, `Game::mutation`) a squad unit is `unstable`: its
 /// Regrowth stops.
 pub const MUTATION_LIMIT: u32 = 12;
@@ -616,6 +630,18 @@ struct BlightView {
     rounds_left: u32,
 }
 
+/// `repair` in the JSON state: the rule values, and whether the active unit can do it now.
+#[derive(Serialize)]
+struct RepairView {
+    ap_cost: u32,
+    /// The most HP that one repair gives.
+    hp: u32,
+    /// An awake enemy in sight at this distance or less stops a repair.
+    enemy_range: i32,
+    /// True when `repair` is a legal action of the active unit now.
+    legal: bool,
+}
+
 #[derive(Serialize)]
 struct Snapshot {
     seed: u64,
@@ -630,6 +656,8 @@ struct Snapshot {
     minerals: u32,
     /// The squad-wide blight (mutation clock).
     blight: BlightView,
+    /// The basic action `repair`.
+    repair: RepairView,
     /// Enemies destroyed so far (Blightlings and the apex).
     kills: u32,
     /// The apex: its death and an extraction are the goal.
@@ -1074,6 +1102,63 @@ impl Game {
         self.rounds_until_blight(TURN_LIMIT.saturating_sub(KILL_MUTATION * kills))
     }
 
+    /// How much the blight rises at the start of the next round (0 or 1), as `start_round` does it.
+    fn blight_rise_next_round(&self) -> u32 {
+        u32::from(self.round >= MUTATION_PER_ROUND_AFTER && self.blight < TURN_LIMIT)
+    }
+
+    /// The warning at the end of a strike preview when the hit kills `target` and the kill makes the
+    /// mutation of squad unit `me` dangerous. With 12 to 14 after the kill: ` [a kill gives Ada
+    /// mutation 12: unstable, Regrowth stops]` (the last part only with Regrowth). When the unit then
+    /// turns at its next turn (also because of the blight rise at the next round start): ` [a kill gives
+    /// Ada mutation 15: Ada turns at the start of its next turn, before it can act]`. Else empty.
+    fn kill_warning(&self, me: Entity, target: Entity, damage: u32) -> String {
+        let Some(now) = self.mutation(me).filter(|_| damage >= self.vitals(target).hp) else {
+            return String::new();
+        };
+        let after = now + KILL_MUTATION;
+        if after < MUTATION_LIMIT {
+            return String::new();
+        }
+        let name = &self.unit(me).name;
+        let mut parts: Vec<String> = Vec::new();
+        if after < TURN_LIMIT {
+            parts.push("unstable".to_string());
+            if self.has_bonus(me, Bonus::Regrow) {
+                let state = if now < MUTATION_LIMIT { "stops" } else { "stays off" };
+                parts.push(format!("{} {state}", Bonus::Regrow.name()));
+            }
+        }
+        // The next turn of the active unit is always in the next round.
+        let next = after + self.blight_rise_next_round();
+        if next >= TURN_LIMIT {
+            if after < TURN_LIMIT {
+                parts.push(format!("the blight makes it {next} at the start of the next round"));
+            }
+            parts.push(format!("{name} turns at the start of its next turn, before it can act"));
+        }
+        format!(" [a kill gives {name} mutation {after}: {}]", parts.join(", "))
+    }
+
+    /// The effect of `bonus` for the active unit `e` in the action list. Regrowth shows the mutation
+    /// of the unit now, and says when it has no effect (from `MUTATION_LIMIT` on; the mutation never falls).
+    fn bonus_effect_now(&self, e: Entity, bonus: Bonus) -> String {
+        let (Bonus::Regrow, Some(now)) = (bonus, self.mutation(e)) else {
+            return bonus.effect();
+        };
+        let name = &self.unit(e).name;
+        if now >= MUTATION_LIMIT {
+            return format!("no effect: it works only below mutation {MUTATION_LIMIT}, and {name} has mutation {now} now");
+        }
+        let next = now + self.blight_rise_next_round();
+        let soon = if next >= MUTATION_LIMIT {
+            format!("; the blight makes it {next} before the next turn of {name}, so it will not heal")
+        } else {
+            String::new()
+        };
+        format!("{} ({name} has mutation {now} now{soon})", bonus.effect())
+    }
+
     /// True when `e` is a squad unit or a turned pilot with this bonus.
     fn has_bonus(&self, e: Entity, bonus: Bonus) -> bool {
         self.world.get::<Mutation>(e).is_some_and(|m| m.has(bonus))
@@ -1094,7 +1179,10 @@ impl Game {
         };
         let level = mutation::level_for(value);
         if value < MUTATION_LIMIT {
-            let next = mutation::next_level_at(value).map_or("highest level".to_string(), |at| format!("next at {at}"));
+            let next = mutation::next_level_at(value).map_or_else(
+                || format!("all {} bonus levels reached", MUTATION_LEVELS.len()),
+                |at| format!("next at {at}"),
+            );
             return format!("mutation {value}/{TURN_LIMIT} (level {level}, {next})");
         }
         let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
@@ -1300,8 +1388,9 @@ impl Game {
             .collect()
     }
 
-    /// `BLIGHT WARNING: Cog [3] (mutation 13) turns into an enemy in round 18; needs 3 turns to reach
-    /// the landing zone (round 19)`, one line (with a newline) for each of `blight_warnings`.
+    /// `BLIGHT WARNING: Cog [3] (mutation 13) turns into an enemy in round 18, at the start of its
+    /// turn, before it can act; needs 3 turns to reach the landing zone (round 19)`, one line (with a
+    /// newline) for each of `blight_warnings`.
     fn blight_warnings_text(&self) -> String {
         self.blight_warnings()
             .into_iter()
@@ -1316,7 +1405,8 @@ impl Game {
                     }
                 };
                 format!(
-                    "BLIGHT WARNING: {who} (mutation {}) turns into an enemy in round {}; {walk}\n",
+                    "BLIGHT WARNING: {who} (mutation {}) turns into an enemy in round {}, at the start of its \
+                     turn, before it can act; {walk}\n",
                     w.mutation, w.turn_round
                 )
             })
@@ -1950,6 +2040,7 @@ impl Game {
                     None => reasons.push(format!("{name} at {here} is not on a wreck (see the WRECKS line)")),
                 }
             }
+            Action::Repair => reasons = self.repair_problems(e),
             Action::Mutate { bonus } => {
                 if self.unit(e).faction != Faction::Squad {
                     return format!("{name} cannot mutate");
@@ -2049,6 +2140,58 @@ impl Game {
     /// The HP that a patch gives unit `t` now.
     fn patch_gain(&self, t: Entity) -> u32 {
         PATCH_HP.min(self.stats(t).max_hp.saturating_sub(self.vitals(t).hp))
+    }
+
+    /// Why unit `e` cannot `repair` now, one text for each failed check. Empty when it can. An awake
+    /// enemy out of sight does not count, and no text tells about it.
+    fn repair_problems(&self, e: Entity) -> Vec<String> {
+        let name = &self.unit(e).name;
+        if self.unit(e).faction != Faction::Squad {
+            return vec![format!("{name} cannot repair")];
+        }
+        let mut problems = Vec::new();
+        let (v, max_hp) = (self.vitals(e), self.stats(e).max_hp);
+        if v.ap < REPAIR_AP {
+            problems.push(format!("{name} has {} AP, a repair needs {REPAIR_AP}", v.ap));
+        }
+        if v.hp >= max_hp {
+            problems.push(format!("{name} has full HP ({}/{max_hp})", v.hp));
+        }
+        let here = self.pos(e);
+        let near = self.awake_enemies_in_sight().map(|x| (self.pos(x).distance(here), self.unit(x).id, x)).min();
+        if let Some((d, _, x)) = near.filter(|(d, _, _)| *d <= DISCARD_RANGE) {
+            problems.push(format!(
+                "the awake enemy {} is too near (distance {d}): a repair needs every awake enemy in sight to be more \
+                 than {DISCARD_RANGE} hexes away",
+                self.label(x)
+            ));
+        }
+        problems
+    }
+
+    fn can_repair(&self, e: Entity) -> bool {
+        self.repair_problems(e).is_empty()
+    }
+
+    /// The HP that a repair gives unit `e` now.
+    fn repair_gain(&self, e: Entity) -> u32 {
+        REPAIR_HP.min(self.stats(e).max_hp.saturating_sub(self.vitals(e).hp))
+    }
+
+    /// The active squad unit restores HP to itself. No randomness.
+    fn repair(&mut self) -> String {
+        let e = self.active_unit();
+        let gain = self.repair_gain(e);
+        self.world.get_mut::<Vitals>(e).expect("vitals").hp += gain;
+        let ap = self.spend_ap(e, REPAIR_AP);
+        let msg = format!(
+            "{0} repairs itself: {gain:+} HP. {0} HP {1}/{2}. AP left: {ap}.",
+            self.unit(e).name,
+            self.vitals(e).hp,
+            self.stats(e).max_hp
+        );
+        self.log(msg.clone());
+        msg
     }
 
     /// The wrecks, salvaged or not, sorted by hex.
@@ -2579,6 +2722,10 @@ impl Game {
         if ap >= Action::SALVAGE_AP && self.unit(e).faction == Faction::Squad && self.is_open_wreck(here) {
             out.push(Action::Salvage);
         }
+        // Only squad units repair, so enemies and turned pilots never get it.
+        if self.can_repair(e) {
+            out.push(Action::Repair);
+        }
         // Only squad units extract, and only from the landing zone.
         if self.unit(e).faction == Faction::Squad && self.is_landing(here) {
             out.push(Action::Extract);
@@ -2587,18 +2734,20 @@ impl Game {
         out
     }
 
-    /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20).`
+    /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20).`,
+    /// with the `kill_warning` at the end when the hit can kill.
     fn strike_description(&self, verb: &str, me: Entity, t: Entity, blow: Blow) -> (String, HitChance) {
         let hit = self.hit_chance(me, t);
         let (dmg, carapace) = self.blow_damage(me, t, blow);
         let text = format!(
-            "{verb} {} at {}, distance {}, HP {}/{}, {dmg} damage{carapace}, {}.",
+            "{verb} {} at {}, distance {}, HP {}/{}, {dmg} damage{carapace}, {}.{}",
             self.label(t),
             self.pos(t),
             self.pos(me).distance(self.pos(t)),
             self.vitals(t).hp,
             self.stats(t).max_hp,
-            hit.describe()
+            hit.describe(),
+            self.kill_warning(me, t, dmg)
         );
         (text, hit)
     }
@@ -2687,6 +2836,13 @@ impl Game {
                             card_keys(&[content; SALVAGE_CARDS])
                         )
                     }
+                    Action::Repair => format!(
+                        "Repair {}: {:+} HP (HP {}/{} now).",
+                        self.label(me),
+                        self.repair_gain(me),
+                        self.vitals(me).hp,
+                        self.stats(me).max_hp
+                    ),
                     Action::Play { card, .. } => {
                         let mut text = card.rules_text();
                         // A card for a later attack (aim) warns when the AP after it cannot pay
@@ -2705,7 +2861,9 @@ impl Game {
                         }
                         text
                     }
-                    Action::Mutate { bonus } => format!("Choose the bonus {}: {}.", bonus.name(), bonus.effect()),
+                    Action::Mutate { bonus } => {
+                        format!("Choose the bonus {}: {}.", bonus.name(), self.bonus_effect_now(me, *bonus))
+                    }
                     Action::Extract => {
                         let name = &self.unit(me).name;
                         let (state, result) =
@@ -3143,6 +3301,7 @@ impl Game {
                 }
             }
             Action::Salvage => self.salvage(),
+            Action::Repair => self.repair(),
             Action::Mutate { bonus } => self.mutate(bonus),
             Action::Extract => self.extract(),
             Action::EndTurn => self.end_turn(),
@@ -3538,6 +3697,12 @@ impl Game {
             turn_order: self.order.iter().map(|e| self.in_sight(*e).then(|| self.unit(*e).id)).collect(),
             minerals: self.minerals,
             blight: BlightView { level: self.blight, limit: TURN_LIMIT, rounds_left: self.blight_rounds_left() },
+            repair: RepairView {
+                ap_cost: REPAIR_AP,
+                hp: REPAIR_HP,
+                enemy_range: DISCARD_RANGE,
+                legal: active.is_some_and(|e| self.can_repair(e)),
+            },
             kills: self.kills,
             apex: ApexView {
                 state: self.apex_state(),
@@ -3684,6 +3849,9 @@ impl Game {
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
              salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
+             repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself, not above \
+             its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
+             unit (a dormant enemy does not count); \
              mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
@@ -3807,7 +3975,8 @@ impl Game {
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
              b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
              {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
-             not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the UNITS list shows the terrain under each unit\n"
+             not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the UNITS list shows the terrain under each unit; \
+             repair ({REPAIR_AP} AP, {REPAIR_HP:+} HP for the active unit itself) needs no special hex\n"
         );
         out += &format!(
             "Fog: remembered hexes (seen before, not in sight now; units there are not shown): {} plain   {} scrub   \
@@ -4198,6 +4367,9 @@ mod tests {
 
     /// Slice 10: complete mutation, turned pilots, the discard range, the start of the apex hunt.
     mod turned_tests;
+
+    /// Slice 11: `repair`, the kill warning, the texts of Regrowth and the bonus levels.
+    mod repair_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -5514,6 +5686,7 @@ mod tests {
             "play harpoon 10",
             "play patch 2",
             "salvage",
+            "repair",
             "extract",
         ];
         for s in texts {
@@ -5528,7 +5701,10 @@ mod tests {
         assert!(Action::parse("attack a").is_err());
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
-            assert!(err.contains("move, climb, mine, flank, go, attack, play, salvage, mutate, extract, end_turn"), "{err}");
+            assert!(
+                err.contains("move, climb, mine, flank, go, attack, play, salvage, repair, mutate, extract, end_turn"),
+                "{err}"
+            );
             assert!(err.contains("'climb 1 -1'"), "{err}");
             assert!(err.contains("'mine 1 -1'"), "{err}");
         }
@@ -6265,8 +6441,9 @@ mod tests {
             Action::Attack { .. } => 4,
             Action::Play { .. } => 5,
             Action::Salvage => 6,
-            Action::Extract => 7,
-            Action::EndTurn => 8,
+            Action::Repair => 7,
+            Action::Extract => 8,
+            Action::EndTurn => 9,
             Action::Mutate { .. } => unreachable!("no unit has an offer in round 1"),
             Action::Go { .. } => unreachable!("go is never listed"),
         };
@@ -7272,7 +7449,7 @@ mod tests {
 
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
-        let verbs = "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, mutate, extract, end_turn.";
+        let verbs = "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, repair, mutate, extract, end_turn.";
         assert!(err.contains(verbs), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
@@ -8497,14 +8674,14 @@ mod tests {
     }
 
     #[test]
-    fn blight_rises_each_round_after_round_three() {
+    fn blight_rises_each_round_after_round_five() {
         let levels: Vec<u32> = (1..=20).map(blight_for_round).collect();
-        assert_eq!(levels, [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15]);
-        assert_eq!((MUTATION_PER_ROUND_AFTER, MUTATION_LIMIT, TURN_LIMIT), (3, 12, 15));
+        assert_eq!(levels, [0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!((MUTATION_PER_ROUND_AFTER, MUTATION_LIMIT, TURN_LIMIT), (5, 12, 15));
 
         let mut g = open_game();
         assert_eq!(g.blight(), (0, 15));
-        while g.round() <= 17 {
+        while g.round() <= 19 {
             let (level, limit) = g.blight();
             assert_eq!(level, blight_for_round(g.round()), "round {}", g.round());
             assert!(level <= limit);
@@ -8512,8 +8689,8 @@ mod tests {
             let first = text.lines().next().unwrap();
             assert!(first.contains("| piles: draw "), "{first}");
             assert!(first.contains(" | KILLS 0 | "), "{first}");
-            // The real number of rounds until the limit (round 18).
-            let left = 18u32.saturating_sub(g.round());
+            // The real number of rounds until the limit (round 20).
+            let left = 20u32.saturating_sub(g.round());
             assert_eq!(g.blight_rounds_left(), left, "round {}", g.round());
             if level > 0 {
                 assert_eq!(left, 15 - level);
@@ -8546,7 +8723,7 @@ mod tests {
         assert!(g.render_text().lines().next().unwrap().ends_with(limit_text));
         let text = g.render_text();
         assert!(text.contains("\nBLIGHT: a squad-wide level"), "{text}");
-        assert!(text.contains("that rises by 1 at the start of each round from round 4"), "{text}");
+        assert!(text.contains("that rises by 1 at the start of each round from round 6 (round 6 = 1)"), "{text}");
         for t in texts.iter().filter(|t| t.contains("blight")) {
             assert!(!t.contains("Blightling"), "{t}");
         }
@@ -8561,7 +8738,7 @@ mod tests {
     fn replay_gives_the_same_blight_and_hp() {
         let run = || {
             let mut g = Game::new(5);
-            while g.round() < 17 && g.outcome().is_none() {
+            while g.round() < 19 && g.outcome().is_none() {
                 g.test_act("end_turn");
             }
             g
@@ -8574,7 +8751,7 @@ mod tests {
         let hps = |g: &Game| (1..=3).filter_map(|id| g.entity_by_id(id)).map(|e| g.vitals(e).hp).collect::<Vec<_>>();
         assert_eq!(hps(&a), hps(&b));
         // The blight itself takes no HP, also not at mutation 12 to 14.
-        assert_eq!((a.round(), active_name(&a)), (17, "Ada"));
+        assert_eq!((a.round(), active_name(&a)), (19, "Ada"));
         assert_eq!(hps(&a), [10, 10, 10]);
     }
 
@@ -8743,8 +8920,8 @@ mod tests {
         println!("sign_policy woke the first enemy within 6 rounds in {woken} of 20 seeds: {woke:?}");
         println!("blight at round 8: {}; first round at the limit: {:?}", blight_for_round(8), (1..).find(|r| blight_for_round(*r) == MUTATION_LIMIT));
         assert!(with_sign.len() < 20, "{with_sign:?}");
-        assert_eq!(blight_for_round(8), 5);
-        assert_eq!((1..).find(|r| blight_for_round(*r) == MUTATION_LIMIT), Some(15));
+        assert_eq!(blight_for_round(8), 3);
+        assert_eq!((1..).find(|r| blight_for_round(*r) == MUTATION_LIMIT), Some(17));
     }
 
     // ----- Expedition slice 4: dormant enemies keep hands, closer spawns, wake marks, compact text -----
@@ -9492,12 +9669,12 @@ mod tests {
         assert!(sensing.contains(rule) && !sensing.contains("first kill"), "{sensing}");
     }
 
-    /// `open_game` in round 16 with the normal blight (13): Ada is active, Cog and Brask are still to
-    /// act. With no kills each unit turns in round 18.
+    /// `open_game` in round 18 with the normal blight (13): Ada is active, Cog and Brask are still to
+    /// act. With no kills each unit turns in round 20.
     fn blight_game() -> Game {
         let mut g = open_game();
-        g.round = 16;
-        g.test_set_blight(blight_for_round(16));
+        g.round = 18;
+        g.test_set_blight(blight_for_round(18));
         g
     }
 
@@ -9516,8 +9693,8 @@ mod tests {
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
             [
-                "BLIGHT WARNING: Cog [3] (mutation 15) turns into an enemy in round 16; needs 3 turns to reach the \
-              landing zone (round 18)"
+                "BLIGHT WARNING: Cog [3] (mutation 15) turns into an enemy in round 18, at the start of its turn, before \
+                 it can act; needs 3 turns to reach the landing zone (round 20)"
             ]
         );
         // Ada (active, its turn has started) with the same mutation turns one round later.
@@ -9527,36 +9704,36 @@ mod tests {
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
             [
-                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 17; needs 3 turns to reach the \
-                 landing zone (round 18)",
-                "BLIGHT WARNING: Cog [3] (mutation 15) turns into an enemy in round 16; needs 3 turns to reach the \
-                 landing zone (round 18)"
+                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 19, at the start of its turn, before \
+                 it can act; needs 3 turns to reach the landing zone (round 20)",
+                "BLIGHT WARNING: Cog [3] (mutation 15) turns into an enemy in round 18, at the start of its turn, before \
+                 it can act; needs 3 turns to reach the landing zone (round 20)"
             ]
         );
         // The JSON list matches the lines.
         assert_eq!(
             g.snapshot()["blight_warnings"],
             serde_json::json!([
-                { "unit": 1, "mutation": 15, "turn_round": 17, "arrival_round": 18 },
-                { "unit": 3, "mutation": 15, "turn_round": 16, "arrival_round": 18 }
+                { "unit": 1, "mutation": 15, "turn_round": 19, "arrival_round": 20 },
+                { "unit": 3, "mutation": 15, "turn_round": 18, "arrival_round": 20 }
             ])
         );
-        // The real game agrees: Cog turns in round 16, Ada in round 17.
+        // The real game agrees: Cog turns in round 18, Ada in round 19.
         g.test_act("end_turn");
         assert!(g.is_turned(g.test_entity(3)) && !g.is_turned(g.test_entity(1)));
-        assert_eq!((active_name(&g), g.round()), ("Brask", 16));
+        assert_eq!((active_name(&g), g.round()), ("Brask", 18));
         g.test_act("end_turn");
         assert!(g.is_turned(g.test_entity(1)));
-        assert_eq!(g.round(), 17);
+        assert_eq!(g.round(), 19);
     }
 
     #[test]
     fn blight_warning_only_when_the_unit_is_late_or_turns_soon() {
-        // 2 turns from the landing zone, it turns in round 18: no warning, whatever the HP.
+        // 2 turns from the landing zone, it turns in round 20: no warning, whatever the HP.
         let mut g = blight_game();
         g.test_place(1, Hex::new(-6, 0));
         g.test_set_hp(1, 1);
-        assert_eq!(g.landing_walk(g.test_entity(1), true), Some((2, 17)));
+        assert_eq!(g.landing_walk(g.test_entity(1), true), Some((2, 19)));
         assert!(g.blight_warnings().is_empty());
         // It arrives in time, but it turns next round: a warning.
         g.test_place(1, Hex::new(-3, 0));
@@ -9564,31 +9741,34 @@ mod tests {
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
             [
-                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 17; needs 1 turn to reach the landing \
-              zone (round 16)"
+                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 19, at the start of its turn, before \
+                 it can act; needs 1 turn to reach the landing zone (round 18)"
             ]
         );
         g.test_place(1, ORIGIN);
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
-            ["BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 17; stands on the landing zone"]
+            [
+                "BLIGHT WARNING: Ada [1] (mutation 15) turns into an enemy in round 19, at the start of its turn, before \
+                 it can act; stands on the landing zone"
+            ]
         );
 
         // Blight 11: no warning for a unit far away that arrives one round before it turns (it walked
         // there, so the way is known).
         let mut g = open_game();
-        g.round = 14;
+        g.round = 16;
         g.test_set_blight(11);
         g.test_place(1, Hex::new(-6, 0));
         g.test_place(1, Hex::new(-12, 0));
-        assert_eq!(g.landing_walk(g.test_entity(1), true), Some((4, 17)));
+        assert_eq!(g.landing_walk(g.test_entity(1), true), Some((4, 19)));
         assert!(g.blight_warnings().is_empty());
         // One round later it is too late.
-        g.round = 15;
+        g.round = 17;
         g.test_set_blight(12);
         let w = g.blight_warnings();
         assert_eq!(w.len(), 1);
-        assert_eq!((w[0].turn_round, w[0].arrival_round), (18, Some(18)));
+        assert_eq!((w[0].turn_round, w[0].arrival_round), (20, Some(20)));
 
         // No known go route (ridges around the unit): the warning says so, and the JSON has null.
         let mut g = blight_game();
@@ -9599,7 +9779,10 @@ mod tests {
         }
         assert_eq!(
             lines_with(&g, "BLIGHT WARNING"),
-            ["BLIGHT WARNING: Ada [1] (mutation 13) turns into an enemy in round 18; no known go route to the landing zone"]
+            [
+                "BLIGHT WARNING: Ada [1] (mutation 13) turns into an enemy in round 20, at the start of its turn, before \
+                 it can act; no known go route to the landing zone"
+            ]
         );
         assert!(g.snapshot()["blight_warnings"][0]["arrival_round"].is_null());
         // The normal clock: every round before the limit gives the same limit round.
@@ -9783,14 +9966,14 @@ mod tests {
     }
 
     /// Slice 6 number 3: Ada walks away from the landing zone and waits; Cog and Brask extract.
-    /// Counts the BLIGHT WARNING lines in the state after each action up to round 18.
+    /// Counts the BLIGHT WARNING lines in the state after each action up to round 20.
     #[test]
     fn slice6_blight_warning_measurement() {
         for kills in [0, 1, 2] {
             let mut g = open_game();
             g.test_set_kills(1, kills);
             let mut lines = Vec::new();
-            while g.round() <= 18 && g.outcome().is_none() {
+            while g.round() <= 20 && g.outcome().is_none() {
                 let here = g.pos(g.active_unit());
                 let action = match active_name(&g) {
                     "Ada" if here.distance(ORIGIN) < 9 => format!("go {} 0", here.q - 3),
@@ -9801,10 +9984,10 @@ mod tests {
                 lines.extend(lines_with(&g, "BLIGHT WARNING"));
             }
             println!("slice 6: Ada with {kills} kills, 9 hexes out, to round {}: {} lines {lines:?}", g.round(), lines.len());
-            // She needs 3 turns and turns in round 18 - 2 * kills, so the warning starts 2 rounds before.
-            let first = format!("BLIGHT WARNING: Ada [1] (mutation 13) turns into an enemy in round {}; ", 18 - 2 * kills);
+            // She needs 3 turns and turns in round 20 - 2 * kills, so the warning starts 2 rounds before.
+            let first = format!("BLIGHT WARNING: Ada [1] (mutation 13) turns into an enemy in round {}, ", 20 - 2 * kills);
             assert!(lines[0].starts_with(&first), "{lines:?}");
-            assert_eq!(g.round(), 18 - 2 * kills);
+            assert_eq!(g.round(), 20 - 2 * kills);
         }
     }
 }

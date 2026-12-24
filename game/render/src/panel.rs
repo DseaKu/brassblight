@@ -308,7 +308,7 @@ mod tests {
         let minerals = t.iter().position(|l| l.starts_with("Squad minerals: ")).unwrap();
         assert_eq!(t[minerals + 1], "Blight 0/15");
         assert_eq!(View::from_game(&s.game).blight.limit, 15);
-        assert_eq!(View::from_game(&s.game).blight.rounds_left, 17);
+        assert_eq!(View::from_game(&s.game).blight.rounds_left, 19);
         // An older JSON state without `rounds_left` still reads.
         let mut json = s.game.snapshot();
         json["blight"].as_object_mut().unwrap().remove("rounds_left");

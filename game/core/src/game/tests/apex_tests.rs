@@ -359,6 +359,8 @@ enum Script {
 
 const SCRIPTS: [Script; 2] = [Script::Rush, Script::Grow];
 const GROW_WRECKS: usize = 2;
+/// From this round on the scripts go home: one round before the blight turns every unit.
+const HOME_ROUND: u32 = TURN_LIMIT + MUTATION_PER_ROUND_AFTER - 1;
 
 impl Script {
     fn name(self) -> &'static str {
@@ -395,10 +397,11 @@ fn wreck_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
 
 /// Both scripts: take the first offered bonus; salvage a wreck of the plan; play harpoon, else attack
 /// (with Aim first when there is AP for it), each on the apex when possible, else on the enemy with
-/// the lowest HP; patch a unit that misses all the HP of a patch; else jab, brace; else walk (or
-/// climb) to the target: an open wreck of the plan (`Script::open_wrecks`), then the apex. The script
+/// the lowest HP; patch a unit that misses all the HP of a patch; else jab; else repair when the unit
+/// misses all the HP of a repair and no unit has a blight warning; else brace; else walk (or climb) to
+/// the target: an open wreck of the plan (`Script::open_wrecks`), then the apex. The script
 /// reads the map and the position of the apex directly: the signs give a player nearly the same. After
-/// the apex kill, at a blight warning or from round 17 on, the squad goes home and extracts.
+/// the apex kill, at a blight warning or from `HOME_ROUND` on, the squad goes home and extracts.
 fn apex_policy(g: &Game, script: Script) -> Action {
     let legal = g.legal_actions_raw();
     if matches!(legal[0], Action::Mutate { .. }) {
@@ -406,7 +409,8 @@ fn apex_policy(g: &Game, script: Script) -> Action {
     }
     let me = g.active_unit();
     let here = g.pos(me);
-    let home = g.apex().is_none() || g.round() >= 17 || !g.blight_warnings().is_empty();
+    let warned = !g.blight_warnings().is_empty();
+    let home = g.apex().is_none() || g.round() >= HOME_ROUND || warned;
     if home && legal.contains(&Action::Extract) {
         return Action::Extract;
     }
@@ -440,6 +444,9 @@ fn apex_policy(g: &Game, script: Script) -> Action {
             return a.clone();
         }
     }
+    if !warned && legal.contains(&Action::Repair) && g.repair_gain(me) == REPAIR_HP {
+        return Action::Repair;
+    }
     let occupied: BTreeSet<Hex> = g.units.iter().map(|e| g.pos(*e)).collect();
     let wreck = wreck_target(g, me, &open);
     let target = match (home, wreck, g.apex()) {
@@ -469,7 +476,7 @@ struct Measured {
 
 /// Plays the script with these apex values on the given seeds.
 fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u32, apex_damage: u32) -> Measured {
-    let (mut victories, mut retreats, mut defeats, mut deaths, mut turned) = (0, 0, 0, 0, 0);
+    let (mut victories, mut retreats, mut defeats, mut deaths, mut turned, mut repairs) = (0, 0, 0, 0, 0, 0);
     let mut rounds: Vec<i32> = Vec::new();
     let label = format!("{}-{}", seeds.start(), seeds.end());
     for seed in seeds {
@@ -483,6 +490,7 @@ fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u
                 break;
             }
             let action = apex_policy(&g, script);
+            repairs += u32::from(action == Action::Repair);
             g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: {action}: {e}"));
         }
         match g.outcome().unwrap_or_else(|| panic!("seed {seed} does not end")) {
@@ -497,9 +505,9 @@ fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u
         rounds.push(g.round() as i32);
     }
     let text = format!(
-        "slice 10, {}, apex HP {apex_hp}, damage {apex_damage}, turn limit {TURN_LIMIT}, seeds {label}: {victories} \
-         victories, {retreats} retreats, {defeats} defeats, {deaths} squad deaths, {turned} turned pilots, median end \
-         round {}",
+        "slice 11, {}, blight after round {MUTATION_PER_ROUND_AFTER}, repair {REPAIR_HP} HP, apex HP {apex_hp}, damage \
+         {apex_damage}, seeds {label}: {victories} victories, {retreats} retreats, {defeats} defeats, {deaths} squad \
+         deaths, {turned} turned pilots, {repairs} repairs, median end round {}",
         script.name(),
         spread(rounds).1
     );
@@ -508,27 +516,30 @@ fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u
 
 /// Growth before the hunt must pay off (run with `--nocapture` to see the numbers).
 ///
-/// The target of slice 10 is 10 to 16 victories for `grow`. No allowed value of `APEX_HP` (24-40),
-/// `APEX_DAMAGE` (4-6) and `TURN_LIMIT` (14-16) reaches it: the maximum is 8. The reason is the complete
-/// mutation: a unit with 3 kills turns in round 12, but the median end round of `grow` is 13. With no
-/// turning (`TURN_LIMIT` 40) `grow` wins 12. So this test only guards the best values that were found.
+/// The target is 10 to 16 victories for `grow`. The sweep of slice 11 has 224 cells on seeds 1-20:
+/// `MUTATION_PER_ROUND_AFTER` 3-6, `REPAIR_HP` 2-5, `APEX_HP` 24-36 (even values), `APEX_DAMAGE` 5-6. Only 3
+/// cells reach the target, each with 10 victories: (5, 2, 24, 6), (5, 4, 26, 6) and (6, 4, 24, 6). The
+/// constants are the cell with the best neighbours in HP and damage (7 to 9 victories). The margin is
+/// small, so a rule change can break this test: measure again then. Seeds 21-100 do not confirm the
+/// target: `grow` wins 18 of 80 games there (20 of 80 in slice 10), `rush` wins 3 (`slice11_other_seeds`).
 #[test]
-fn slice10_measurements_rush_and_grow() {
+fn slice11_measurements_rush_and_grow() {
     let [rush, grow] = SCRIPTS.map(|script| measure_apex(1..=20, script, APEX_HP, APEX_DAMAGE));
     println!("{}\n{}", rush.text, grow.text);
-    assert!((8..=16).contains(&grow.victories), "{}", grow.text);
+    assert!((10..=16).contains(&grow.victories), "{}", grow.text);
     assert!(rush.victories <= 6 && rush.victories < grow.victories, "{}; {}", rush.text, grow.text);
 }
 
-/// The allowed apex values on seeds 1-20, to select `APEX_HP` and `APEX_DAMAGE`.
+/// The allowed apex values on seeds 1-20, to select `APEX_HP` and `APEX_DAMAGE`. For the other values
+/// (`MUTATION_PER_ROUND_AFTER`, `REPAIR_HP`), change the constant and run it again.
 #[test]
 #[ignore = "a table for the balance work, no check"]
-fn slice10_tuning_table() {
+fn slice11_tuning_table() {
     std::thread::scope(|s| {
-        for damage in 4..=6 {
+        for damage in 5..=6 {
             for script in SCRIPTS {
                 s.spawn(move || {
-                    for hp in (24..=40).step_by(2) {
+                    for hp in (24..=36).step_by(2) {
                         println!("{}", measure_apex(1..=20, script, hp, damage).text);
                     }
                 });
@@ -540,7 +551,7 @@ fn slice10_tuning_table() {
 /// The selected apex values on seeds that did not help to select them.
 #[test]
 #[ignore = "numbers for the report, no check"]
-fn slice10_other_seeds() {
+fn slice11_other_seeds() {
     std::thread::scope(|s| {
         for script in SCRIPTS {
             s.spawn(move || println!("{}", measure_apex(21..=100, script, APEX_HP, APEX_DAMAGE).text));

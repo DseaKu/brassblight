@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 04:01 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 08:07 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0027, session usage 87% >= threshold 85%; waiting until 2026-12-24 07:52 (since 04:01)
+🟢 **RUNNING**: cycle 0027, commit (since 08:07, 0 min)
 
-**Next step:** Slice 11: close MVP 2 with field repair, a later blight and clear warnings
+**Next step:** Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go`
 
-**This run:** started 2026-12-24 04:01, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
-**Today:** usage $30.76.  
-**Subscription:** session 87% (resets 2026-12-24 07:50, threshold 85%), week 40% (resets 2026-12-29 04:00, threshold 90%). Measured 04:01.
+**This run:** started 2026-12-24 04:01, 1 cycles finished, usage $6.77 of $40, time 4 h 06 min of 8 h.  
+**Today:** usage $37.53.  
+**Subscription:** session 18% (resets 2026-12-24 12:50, threshold 85%), week 42% (resets 2026-12-29 04:00, threshold 90%). Measured 08:07.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0027 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0027 | 2026-12-24 07:52 | 16 min | ok | $5.52 (1x) | $0.68 | $0.57 | **$6.77** | Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go` |
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
 | 0025 | 2026-12-24 03:18 | 19 min | ok | $6.76 (1x) | $1.21 | $0.70 | **$8.67** | Slice 10: complete mutation, a local discard rule, and two safety fixes |
 | 0024 | 2026-12-24 02:52 | 26 min | ok | $8.67 (1x) | $1.26 | $0.79 | **$10.72** | Slice 9: salvage wrecks, two strong cards, and three usability fixes |
@@ -31,7 +31,7 @@ _Updated 2026-12-24 04:01 (local time on the dev PC). Written by the harness; do
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 3 | $30.76 | 1 h 21 min | 3 h 50 min |
+| 2026-12-24 | 4 | $37.53 | 1 h 40 min | 3 h 50 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,14 +43,14 @@ _Updated 2026-12-24 04:01 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 5 | $34.70 | 34% | 16 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 21% | 16 min |
+| builder | claude-opus-5-6 / medium | 6 | $40.23 | 37% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 20% | 16 min |
 | builder | opus / medium | 3 | $13.83 | 13% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 5 | $3.67 | 4% | 2 min |
-| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 14% | 3 min |
+| logic-lead | claude-sonnet-5-6 / high | 6 | $4.24 | 4% | 2 min |
+| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 13% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 32 | $9.20 | 9% | 2 min |
-| player | not recorded (before the ledger) | 67 | $3.80 | 4% | 1 min |
+| player | haiku / low | 36 | $9.88 | 9% | 2 min |
+| player | not recorded (before the ledger) | 67 | $3.80 | 3% | 1 min |
 
 ---
 Usage values are the API-equivalent cost that Claude Code reports. With a subscription you do not pay them, but they show how fast the usage limit is used. ⚠ = the builder needed more than one attempt. Raw data: `runs/ledger.jsonl`. Limits: `[budget]` in `harness.toml`.

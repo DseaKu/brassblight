@@ -165,7 +165,7 @@ fn a_kill_to_the_turn_limit_turns_the_unit_only_at_its_next_turn() {
 #[test]
 fn a_unit_without_kills_turns_at_blight_15() {
     let mut g = open_game();
-    g.round = 17;
+    g.round = 19;
     g.test_set_blight(14);
     // Ada is alone and far away, so she does not reach the others in her turn.
     g.test_place(1, Hex::new(-12, 0));
@@ -173,7 +173,7 @@ fn a_unit_without_kills_turns_at_blight_15() {
     g.test_act("end_turn");
     assert!((1..=3).all(|id| !g.is_turned(g.test_entity(id))));
     g.test_act("end_turn");
-    assert_eq!((g.round(), g.blight()), (18, (15, 15)));
+    assert_eq!((g.round(), g.blight()), (20, (15, 15)));
     let texts = g.test_event_texts();
     for name in ["Ada", "Cog", "Brask"] {
         assert!(texts.iter().any(|t| t.starts_with(&format!("{name} mutates completely at "))), "{name}: {texts:?}");

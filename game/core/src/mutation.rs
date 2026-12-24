@@ -92,8 +92,7 @@ impl Bonus {
                 format!("+{HEART_AP} max AP from the next turn on and -{HEART_SPEED} speed from the next round on")
             }
             Bonus::Regrow => format!(
-                "+{REGROW_HP} HP at the start of each turn, up to max HP; it stops from mutation {MUTATION_LIMIT} on \
-                 (unstable)"
+                "+{REGROW_HP} HP at the start of each turn, up to max HP; it works only below mutation {MUTATION_LIMIT}"
             ),
         }
     }

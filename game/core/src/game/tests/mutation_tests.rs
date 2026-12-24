@@ -74,7 +74,7 @@ fn setup_of_seeds_1_to_5_is_unchanged() {
 
 #[test]
 fn arrival_in_the_turn_round_is_too_late() {
-    // Round 16, or round 15 with 0 kills, Ada active: the unit turns in round 18. Known hexes to the west.
+    // Round 18, or round 17 with 0 kills, Ada active: the unit turns in round 20. Known hexes to the west.
     let far = |round: u32, q: i32| {
         let mut g = blight_game();
         g.round = round;
@@ -85,7 +85,7 @@ fn arrival_in_the_turn_round_is_too_late() {
     };
     // (round, q, arrival round, warning): the same round is too late, one round earlier is in time.
     for (round, q, arrival, late) in
-        [(16, -8, 18, true), (16, -7, 17, false), (15, -11, 18, true), (15, -8, 17, false), (16, -4, 16, false)]
+        [(18, -8, 20, true), (18, -7, 19, false), (17, -11, 20, true), (17, -8, 19, false), (18, -4, 18, false)]
     {
         let g = far(round, q);
         assert_eq!(g.landing_walk(g.test_entity(1), true).map(|(_, r)| r), Some(arrival), "q {q}");
@@ -124,7 +124,7 @@ fn warning_shows_the_real_turn_round() {
         assert_eq!(turned, predicted, "{kills} kills, regrow {regrow}");
         rounds.push(predicted);
     }
-    assert_eq!(rounds, [18, 16, 14, 12, 18, 14]);
+    assert_eq!(rounds, [20, 18, 16, 14, 20, 16]);
 }
 
 // ----- Personal mutation -----
@@ -160,13 +160,16 @@ fn a_kill_adds_mutation_to_the_killer_only() {
 fn two_kills_turn_a_unit_four_rounds_earlier() {
     let mut g = open_game();
     state_mut(&mut g, 1).kills = 2;
-    // Round 13: Ada turns in round 14; the warning says so.
-    wait_until(&mut g, 13);
+    // Round 15: Ada turns in round 16; the warning says so.
+    wait_until(&mut g, 15);
     assert_eq!(
         lines_with(&g, "BLIGHT WARNING"),
-        ["BLIGHT WARNING: Ada [1] (mutation 14) turns into an enemy in round 14; stands on the landing zone"]
+        [
+            "BLIGHT WARNING: Ada [1] (mutation 14) turns into an enemy in round 16, at the start of its turn, before it \
+             can act; stands on the landing zone"
+        ]
     );
-    // Brask and Cog are far away, so Ada cannot reach them before round 18.
+    // Brask and Cog are far away, so Ada cannot reach them before round 20.
     g.test_place(2, Hex::new(-12, 0));
     g.test_place(3, Hex::new(-12, 1));
     for id in [2, 3] {
@@ -179,7 +182,7 @@ fn two_kills_turn_a_unit_four_rounds_earlier() {
         let text = format!("{name} mutates completely at ");
         g.events().iter().find(|e| e.text.starts_with(&text)).expect("a turned pilot").round
     };
-    assert_eq!((turned("Ada"), turned("Brask"), turned("Cog")), (14, 18, 18));
+    assert_eq!((turned("Ada"), turned("Brask"), turned("Cog")), (16, 20, 20));
 }
 
 // ----- Levels and offers -----
@@ -188,7 +191,7 @@ fn two_kills_turn_a_unit_four_rounds_earlier() {
 fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
     for seed in 1..=10 {
         let mut g = Game::new(seed);
-        for (round, level) in [(6, 1), (9, 2), (12, 3)] {
+        for (round, level) in [(8, 1), (11, 2), (14, 3)] {
             wait_until(&mut g, round - 1);
             assert!((1..=3).all(|id| state(&g, id).offer.is_empty()), "seed {seed}, round {}", g.round());
             wait_until(&mut g, round);
@@ -212,9 +215,9 @@ fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
 #[test]
 fn two_open_levels_show_one_offer_at_a_time() {
     let mut g = open_game();
-    wait_until(&mut g, 8);
+    wait_until(&mut g, 10);
     let first = state(&g, 1).offer.clone();
-    wait_until(&mut g, 9);
+    wait_until(&mut g, 11);
     // Level 2 is reached, and the offer of level 1 is still the same.
     assert_eq!((state(&g, 1).level, &state(&g, 1).offer), (2, &first));
     let text = format!("Ada reaches mutation level 2. Choose the bonus of level 1 first: {}.", state(&g, 1).offer_actions());
@@ -237,7 +240,7 @@ fn same_seed_and_actions_give_the_same_offers() {
     let run = |seed: u64| {
         let mut g = Game::new(seed);
         let mut offers = Vec::new();
-        while g.round() < 13 && g.outcome().is_none() {
+        while g.round() < 15 && g.outcome().is_none() {
             let action = g.legal_actions_raw().into_iter().find(|a| matches!(a, Action::Mutate { .. }));
             if action.is_some() {
                 offers.push(g.offer(g.active_unit()).to_vec());
@@ -369,11 +372,11 @@ fn state_and_rules_show_the_mutation() {
     let unit = json(&g, 3);
     assert_eq!(unit["mutations"], serde_json::json!([offer[1].key()]));
     assert_eq!(unit["mutation_offer"], serde_json::json!([]));
-    // At the highest level, then unstable, then at the turn limit and above.
+    // At level 3 (the last bonus level), then unstable, then at the turn limit and above.
     g.test_set_blight(5);
-    assert!(line(&g, 3).contains("mutation 9/15 (level 3, highest level)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).contains("mutation 9/15 (level 3, all 3 bonus levels reached)"), "{}", line(&g, 3));
     g.test_set_blight(7);
-    assert!(line(&g, 3).contains("mutation 11/15 (level 3, highest level)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).contains("mutation 11/15 (level 3, all 3 bonus levels reached)"), "{}", line(&g, 3));
     g.test_set_blight(9);
     assert!(line(&g, 3).contains("mutation 13 (unstable, turns at 15, level 3)"), "{}", line(&g, 3));
     // Regrowth is off from mutation 12 on.
@@ -508,11 +511,11 @@ fn regrow_heals_up_to_max_hp_and_stops_at_the_limit() {
     let texts = g.test_event_texts();
     assert!(texts.contains(&"Ada regrows: +1 HP. Ada HP 9/10."), "{texts:?}");
     assert_eq!(texts.iter().filter(|t| t.contains(" regrows: ")).count(), 2, "no line at max HP");
-    // An unstable unit (here by kills: mutation 14) does not heal and loses no HP.
+    // An unstable unit (here by kills: mutation 12) does not heal and loses no HP.
     g.test_set_hp(1, 5);
     state_mut(&mut g, 1).kills = 6;
     wait_until(&mut g, 5);
-    assert_eq!((mutation_of(&g, 1), hp(&g, 1)), (14, 5));
+    assert_eq!((mutation_of(&g, 1), hp(&g, 1)), (12, 5));
     assert_eq!(g.test_event_texts().iter().filter(|t| t.contains(" regrows: ")).count(), 2);
 }
 
@@ -521,12 +524,12 @@ fn regrow_heals_up_to_max_hp_and_stops_at_the_limit() {
 #[test]
 fn batch_stop_names_a_new_mutation_level() {
     let mut g = open_game();
-    wait_until(&mut g, 5);
+    wait_until(&mut g, 7);
     g.test_act("end_turn");
     g.test_act("end_turn");
     let watch = g.batch_watch();
     g.test_act("end_turn");
-    assert_eq!(g.round(), 6);
+    assert_eq!(g.round(), 8);
     assert_eq!(
         g.batch_stop_reason(&watch).unwrap(),
         "Ada [1] reached mutation level 1; Brask [2] reached mutation level 1; Cog [3] reached mutation level 1"
@@ -536,7 +539,7 @@ fn batch_stop_names_a_new_mutation_level() {
     let first = state(&g, 1).offer[0];
     g.test_act(&format!("mutate {first}"));
     assert_eq!(g.batch_stop_reason(&watch), None);
-    wait_until(&mut g, 7);
+    wait_until(&mut g, 9);
     assert_eq!(g.batch_stop_reason(&watch), None);
 }
 

@@ -43,6 +43,8 @@ pub const HAND_SIZE: usize = 2;
 pub const DISCARD_RANGE: i32 = 6;
 /// AP cost of every card.
 pub const CARD_AP: u32 = 1;
+/// Where a Harpoon and a Patch come from, and where a unit can play them.
+pub const WRECK_CARD_TEXT: &str = "You get this card only from a wreck. You can play it on any hex.";
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
 pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an awake enemy in \
      sight is 6 hexes or less from it (a dormant enemy does not count); otherwise it keeps them and next turn only \
@@ -124,12 +126,12 @@ impl Card {
                 "jab <unit id> ({cost} AP): attack an adjacent enemy for {JAB_DAMAGE} damage with the normal hit chance."
             ),
             Card::Harpoon => format!(
-                "harpoon <unit id> ({cost} AP, only from a wreck): attack an enemy in sight within {HARPOON_RANGE} \
-                 hexes for {HARPOON_DAMAGE} damage with the normal hit chance; it ignores the carapace."
+                "harpoon <unit id> ({cost} AP): attack an enemy in sight within {HARPOON_RANGE} hexes for \
+                 {HARPOON_DAMAGE} damage with the normal hit chance; it ignores the carapace. {WRECK_CARD_TEXT}"
             ),
             Card::Patch => format!(
-                "patch <unit id> ({cost} AP, only from a wreck): {PATCH_HP:+} HP, up to max HP, for this unit or an \
-                 adjacent squad unit with less than max HP."
+                "patch <unit id> ({cost} AP): {PATCH_HP:+} HP, up to max HP, for this unit or an adjacent squad unit \
+                 with less than max HP. {WRECK_CARD_TEXT}"
             ),
         }
     }
@@ -269,6 +271,11 @@ mod tests {
         assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch");
         assert!(Card::Harpoon.rules_text().contains("within 3 hexes for 4 damage"));
         assert!(Card::Patch.rules_text().contains("+4 HP, up to max HP"));
+        for card in Card::ALL {
+            let from_wreck = matches!(card, Card::Harpoon | Card::Patch);
+            let text = " You get this card only from a wreck. You can play it on any hex.";
+            assert_eq!(card.rules_text().ends_with(text), from_wreck, "{}", card.rules_text());
+        }
         assert!(Card::Aim.rules_text().contains("+20 to hit"));
         assert!(Card::Brace.rules_text().contains("-20 to hit"));
         assert!(Card::Jab.rules_text().contains("1 damage"));

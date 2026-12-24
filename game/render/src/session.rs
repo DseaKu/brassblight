@@ -193,9 +193,9 @@ mod tests {
 
     #[test]
     fn actions_file_accepts_mutate() {
-        // Everybody waits until round 6: the blight gives each unit mutation 3 and an offer.
+        // Everybody waits until round 8: the blight gives each unit mutation 3 and an offer.
         let mut s = Session::new(1);
-        while s.game.round() < 6 {
+        while s.game.round() < 8 {
             s.key(Key::EndTurn);
         }
         let offer = s.game.legal_actions()[0].action.clone();

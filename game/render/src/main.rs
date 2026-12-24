@@ -215,6 +215,7 @@ fn read_input(
         (KeyCode::KeyE, Key::EndTurn),
         (KeyCode::KeyX, Key::Extract),
         (KeyCode::KeyS, Key::Salvage),
+        (KeyCode::KeyF, Key::Repair),
         (KeyCode::KeyR, Key::Restart),
         (KeyCode::Escape, Key::Cancel),
     ];
