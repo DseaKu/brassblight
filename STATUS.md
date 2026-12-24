@@ -1,12 +1,12 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 23:39 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 23:40 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0036, commit (since 23:39, 0 min)
+🔴 **STOPPED** at 2026-12-24 23:40: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 21: add the escape device, record session results, and make three texts clear
 
-**This run:** started 2026-12-24 23:11, 1 cycles finished, usage $13.25 of $40, time 28 min of 8 h.  
+**This run:** started 2026-12-24 23:11, 1 cycles finished, usage $13.25 of $40, time 29 min of 8 h.  
 **Today:** usage $115.04.  
 **Subscription:** session 62% (resets 2026-12-25 03:50, threshold 85%), week 61% (resets 2026-12-29 04:00, threshold 90%). Measured 23:39.
 
