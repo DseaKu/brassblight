@@ -21,7 +21,7 @@ use brassblight_render::layout::{Layout, TILE, screen_to_world};
 use brassblight_render::panel::{Click, Style};
 use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
-use brassblight_render::view::{Fog, View, legal_actions};
+use brassblight_render::view::{Fog, View, WRECK_SPRITE, legal_actions};
 use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
@@ -366,11 +366,10 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         }
     }
 
-    // Wrecks that are not salvaged: the text-mode glyph (no sprite yet), also on unseen hexes.
+    // Wrecks that are not salvaged, also on unseen hexes: above the fog, below the rings of the legal
+    // actions.
     for h in view.wreck_marks() {
-        let (x, y) = layout.hex_top_left(h);
-        let size = layout.sprite_size();
-        commands.spawn(small_text("W".to_string(), pal('B'), 8.0 * s as f32, world(x, y, size, size, 1.8)));
+        commands.spawn(hex_sprite(layout, h, sprites.get(WRECK_SPRITE), white, 0.95));
     }
 
     // Markers for the legal actions of the active unit, and the active unit itself.
@@ -424,10 +423,9 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
 
     // Units, HP bars and map labels.
     for u in &view.units {
-        // A turned pilot: the sprite of the pilot with a red tint, a red ring and a red label.
+        // A turned pilot also has a red ring and a red label.
         let turned = u.is_turned();
-        let tint = if turned { Color::srgb(1.0, 0.45, 0.45) } else { white };
-        commands.spawn(hex_sprite(layout, u.pos, sprites.get(u.sprite_id()), tint, 2.0));
+        commands.spawn(hex_sprite(layout, u.pos, sprites.get(u.sprite_id()), white, 2.0));
         if turned {
             commands.spawn(hex_sprite(layout, u.pos, ring.clone(), pal('r'), 2.1));
         }

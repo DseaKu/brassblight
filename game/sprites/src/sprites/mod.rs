@@ -9,14 +9,21 @@ use crate::Sprite;
 pub mod ada;
 pub mod blightling;
 pub mod brask;
+pub mod brassback;
 pub mod cog;
 pub mod cursor;
+pub mod gearhorn;
 pub mod highlight;
 pub mod plain;
+pub mod rampart;
 pub mod ridge;
+pub mod ripper;
 pub mod rock;
 pub mod rubble;
 pub mod scrub;
+pub mod sporemaw;
+pub mod turned_pilot;
+pub mod wreck;
 
 /// Every sprite by manifest id.
 pub const ALL: &[(&str, &Sprite)] = &[
@@ -28,7 +35,14 @@ pub const ALL: &[(&str, &Sprite)] = &[
     ("ada", &ada::SPRITE),
     ("brask", &brask::SPRITE),
     ("cog", &cog::SPRITE),
+    ("rampart", &rampart::SPRITE),
+    ("ripper", &ripper::SPRITE),
+    ("turned_pilot", &turned_pilot::SPRITE),
     ("blightling", &blightling::SPRITE),
+    ("brassback", &brassback::SPRITE),
+    ("sporemaw", &sporemaw::SPRITE),
+    ("gearhorn", &gearhorn::SPRITE),
+    ("wreck", &wreck::SPRITE),
     ("cursor", &cursor::SPRITE),
     ("highlight", &highlight::SPRITE),
 ];

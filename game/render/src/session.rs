@@ -904,6 +904,9 @@ mod tests {
         assert!(s.message.starts_with("Salvage works only on a wreck (W)"), "{}", s.message);
         // Each squad unit walks to the first wreck; the first unit on it with AP left salvages.
         let at = s.game().wrecks()[0].pos;
+        // The wreck draws its sprite until the salvage.
+        assert!(View::from_game(s.game()).wreck_marks().contains(&at));
+        assert!(brassblight_sprites::sprite(crate::view::WRECK_SPRITE).is_some());
         for _ in 0..40 {
             if legal_actions(s.game()).contains(&Action::Salvage) {
                 break;

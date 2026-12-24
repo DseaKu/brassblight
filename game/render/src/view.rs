@@ -83,16 +83,26 @@ impl UnitView {
         format!("{} [{}]", self.name, self.id)
     }
 
-    /// The sprite id of this unit. No apex has a sprite yet: each one uses the Blightling sprite. A
-    /// turned pilot (`Turned Ada`) keeps the sprite of the pilot; the renderer adds an enemy mark.
-    /// The id decides, because a recruit has a new name but the mech of the same place.
+    /// The sprite id of this unit. Each apex has its own sprite, and all turned pilots share one. A
+    /// squad unit with a `rampart` or `ripper` mech has the sprite of the mech. For the other mechs the
+    /// id decides, because a recruit has a new name but the same place in the squad.
     pub fn sprite_id(&self) -> &'static str {
-        if !self.is_squad() && !self.is_turned() {
-            return "blightling";
+        if self.is_turned() {
+            return "turned_pilot";
         }
-        match self.id {
-            2 => "brask",
-            3 => "cog",
+        if !self.is_squad() {
+            return match self.name.as_str() {
+                "Brassback" => "brassback",
+                "Sporemaw" => "sporemaw",
+                "Gearhorn" => "gearhorn",
+                _ => "blightling",
+            };
+        }
+        match (self.mech.as_deref(), self.id) {
+            (Some("rampart"), _) => "rampart",
+            (Some("ripper"), _) => "ripper",
+            (_, 2) => "brask",
+            (_, 3) => "cog",
             _ => "ada",
         }
     }
@@ -212,6 +222,9 @@ pub struct ApexView {
     pub sign: Option<SignView>,
 }
 
+/// The sprite id of each hex of `View::wreck_marks`.
+pub const WRECK_SPRITE: &str = "wreck";
+
 /// A crashed mech. The squad knows its hex and content from the start, also on an unseen hex.
 #[derive(Clone, Debug, Deserialize)]
 pub struct WreckView {
@@ -312,8 +325,8 @@ impl View {
         self.tile(h).is_some_and(|t| t.landing)
     }
 
-    /// The hexes that show the glyph `W`, as in the text mode: each wreck that is not salvaged, also
-    /// on an unseen hex, without a unit in sight on it.
+    /// The hexes that show the sprite `WRECK_SPRITE` (the glyph `W` in the text mode): each wreck that is
+    /// not salvaged, also on an unseen hex, without a unit in sight on it.
     pub fn wreck_marks(&self) -> Vec<Hex> {
         self.wrecks.iter().filter(|w| !w.salvaged && self.unit_at(w.pos).is_none()).map(|w| w.pos).collect()
     }
@@ -427,32 +440,53 @@ mod tests {
     }
 
     #[test]
-    fn each_apex_has_the_glyph_of_the_text_mode_and_the_blightling_sprite() {
+    fn each_apex_has_the_glyph_of_the_text_mode_and_its_own_sprite() {
         // The squad unit Ada as a template for the enemy entry.
         let mut unit = Game::new(1).snapshot()["units"][0].clone();
         (unit["id"], unit["faction"]) = (10.into(), "enemy".into());
         let mut unit: UnitView = serde_json::from_value(unit).unwrap();
-        for planet in brassblight_core::Planet::ALL {
+        for (planet, sprite) in brassblight_core::Planet::ALL.into_iter().zip(["brassback", "sporemaw", "gearhorn"]) {
             unit.name = planet.apex().name.to_string();
             let label = format!("{} [10]", unit.name);
-            assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), label, "blightling"));
+            assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), label, sprite));
+            assert!(brassblight_sprites::sprite(sprite).is_some(), "{sprite}");
         }
         (unit.id, unit.name) = (4, "Blightling a".into());
-        assert_eq!(unit.glyph(), "a");
+        assert_eq!((unit.glyph().as_str(), unit.sprite_id()), ("a", "blightling"));
     }
 
     #[test]
-    fn a_turned_pilot_keeps_its_sprite_and_has_the_glyph_of_the_text_mode() {
+    fn a_rampart_and_a_ripper_have_their_own_sprite() {
+        // In each place of the squad; each other mech keeps the sprite of the place.
+        for (id, place) in [(1, "ada"), (2, "brask"), (3, "cog")] {
+            for model in brassblight_core::Model::ALL {
+                let mut squad = Game::basic_squad();
+                squad[id as usize - 1].model = model;
+                let game = Game::on_planet(1, brassblight_core::Planet::Rustmoor, &squad);
+                let key = model.key();
+                let expected = if ["rampart", "ripper"].contains(&key) { key } else { place };
+                let sprite = View::from_game(&game).unit(id).unwrap().sprite_id();
+                assert_eq!(sprite, expected, "{id} {key}");
+                assert!(brassblight_sprites::sprite(sprite).is_some(), "{sprite}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_turned_pilot_has_its_own_sprite_and_the_glyph_of_the_text_mode() {
         let snap = Game::new(1).snapshot();
-        for (i, (name, glyph, sprite)) in [("Ada", "X", "ada"), ("Brask", "Y", "brask"), ("Cog", "Z", "cog")].into_iter().enumerate() {
+        for (i, (name, glyph)) in [("Ada", "X"), ("Brask", "Y"), ("Cog", "Z")].into_iter().enumerate() {
             let mut unit = snap["units"].as_array().unwrap().iter().find(|u| u["name"] == name).unwrap().clone();
             assert_eq!(unit["id"], i + 1);
             (unit["name"], unit["faction"]) = (format!("Turned {name}").into(), "enemy".into());
             unit["statuses"] = serde_json::json!(["hunting", "turned"]);
             (unit["cards"], unit["mutation"]) = (serde_json::Value::Null, serde_json::Value::Null);
-            let unit: UnitView = serde_json::from_value(unit).unwrap();
+            let mut unit: UnitView = serde_json::from_value(unit).unwrap();
             assert!(unit.is_turned() && !unit.is_squad());
-            assert_eq!((unit.glyph().as_str(), unit.sprite_id()), (glyph, sprite));
+            assert_eq!((unit.glyph().as_str(), unit.sprite_id()), (glyph, "turned_pilot"));
+            // The mech makes no difference.
+            unit.mech = Some("ripper".to_string());
+            assert_eq!(unit.sprite_id(), "turned_pilot");
             assert_eq!(unit.label(), format!("Turned {name} [{}]", i + 1));
         }
         assert!(!View::from_game(&Game::new(1)).unit(1).unwrap().is_turned());

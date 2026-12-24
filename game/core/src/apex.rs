@@ -88,6 +88,31 @@ pub fn hit_damage(amount: u32, carapace: u32, level: u32) -> u32 {
     amount.saturating_sub(carapace.saturating_sub(level)).max(MIN_APEX_HIT)
 }
 
+/// The note about the carapace after the damage of a squad hit of `amount`, for example
+/// ` (carapace -1, mutation ignores 1)`. `level` is the mutation level of the attacker and `piercer` the
+/// points that its piercer upgrade ignores. The number after `carapace` is the damage that the carapace
+/// takes off. The other parts show only when they apply: the points that the mutation level ignores, the
+/// points that the piercer ignores after that, and the minimum damage. Empty without a carapace.
+pub fn carapace_note(amount: u32, carapace: u32, level: u32, piercer: u32) -> String {
+    if carapace == 0 {
+        return String::new();
+    }
+    let by_mutation = level.min(carapace);
+    let by_piercer = piercer.min(carapace - by_mutation);
+    let left = carapace - by_mutation - by_piercer;
+    let mut note = format!(" (carapace -{}", amount.saturating_sub(hit_damage(amount, carapace, level + piercer)));
+    if by_mutation > 0 {
+        note += &format!(", mutation ignores {by_mutation}");
+    }
+    if by_piercer > 0 {
+        note += &format!(", piercer ignores {by_piercer}");
+    }
+    if amount.saturating_sub(left) < MIN_APEX_HIT {
+        note += &format!(", minimum {MIN_APEX_HIT} damage");
+    }
+    note + ")"
+}
+
 /// The distance band of the apex sign at distance `d`. `None` at distance 0.
 pub fn band(d: i32) -> Option<&'static str> {
     if d > SENSE_RANGE { vision::far_band(d) } else { vision::distance_band(d) }
@@ -158,6 +183,30 @@ mod tests {
         // Without a carapace, and with a carapace of 3.
         assert_eq!([0, 1].map(|level| hit_damage(3, 0, level)), [3, 3]);
         assert_eq!([0, 1, 2, 3].map(|level| hit_damage(3, 3, level)), [1, 1, 2, 3]);
+    }
+
+    #[test]
+    fn carapace_note_names_each_part_that_applies() {
+        // (amount, carapace, mutation level, piercer points, note)
+        let cases = [
+            (3, 2, 0, 0, " (carapace -2)"),
+            (1, 2, 0, 0, " (carapace -0, minimum 1 damage)"),
+            (3, 2, 1, 0, " (carapace -1, mutation ignores 1)"),
+            (3, 2, 2, 0, " (carapace -0, mutation ignores 2)"),
+            // A level above the carapace ignores only the points that exist, and the piercer has nothing left.
+            (3, 2, 3, 1, " (carapace -0, mutation ignores 2)"),
+            (3, 2, 0, 1, " (carapace -1, piercer ignores 1)"),
+            (3, 3, 1, 1, " (carapace -1, mutation ignores 1, piercer ignores 1)"),
+            // The minimum can apply when the carapace takes damage off, and with ignored points.
+            (3, 3, 0, 0, " (carapace -2, minimum 1 damage)"),
+            (1, 2, 1, 0, " (carapace -0, mutation ignores 1, minimum 1 damage)"),
+            // A jab with no carapace point left: the minimum does not apply.
+            (1, 2, 2, 0, " (carapace -0, mutation ignores 2)"),
+            (3, 0, 2, 1, ""),
+        ];
+        for (amount, carapace, level, piercer, note) in cases {
+            assert_eq!(carapace_note(amount, carapace, level, piercer), note, "{amount} {carapace} {level} {piercer}");
+        }
     }
 
     #[test]

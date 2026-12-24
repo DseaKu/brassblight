@@ -341,12 +341,22 @@ mod tests {
 
     #[test]
     fn renderer_ids_have_sprites() {
-        let needed =
-            ["plain", "scrub", "rock", "ridge", "rubble", "ada", "brask", "cog", "blightling", "cursor", "highlight"];
+        let needed = [
+            "plain", "scrub", "rock", "ridge", "rubble", "ada", "brask", "cog", "rampart", "ripper", "turned_pilot",
+            "blightling", "brassback", "sporemaw", "gearhorn", "wreck", "cursor", "highlight",
+        ];
         for id in needed {
             assert!(sprite(id).is_some(), "{id}");
         }
         assert!(sprite("dragon").is_none());
+    }
+
+    #[test]
+    fn no_asset_needs_a_sprite() {
+        for entry in manifest().unwrap() {
+            assert_ne!(entry.status, "needs-sprite", "{}", entry.id);
+            assert!(!entry.description.contains("Until it has a sprite"), "{}", entry.id);
+        }
     }
 
     /// The 1-pixel dark outline rule from style.toml, for tiles and units.

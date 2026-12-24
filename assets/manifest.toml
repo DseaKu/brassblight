@@ -10,33 +10,33 @@ status = "draft"
 
 [[asset]]
 id = "brassback"
-description = "Brassback: the apex monster of the expedition, a large alien beast with a heavy carapace of brass plates on its back (text-mode glyph A). It must read as much stronger than a Blightling at a glance. Until it has a sprite, the renderer uses the blightling sprite."
+description = "Brassback: the apex monster of the expedition, a large alien beast with a heavy carapace of brass plates on its back (text-mode glyph A). It must read as much stronger than a Blightling at a glance."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "sporemaw"
-description = "Sporemaw: the apex monster of the planet Fume Fen, a large, soft alien beast with a wide mouth that spits spores (text-mode glyph A). It has no carapace, and it attacks from up to 2 hexes away. It must read as much stronger than a Blightling, and as different from the Brassback, at a glance. Until it has a sprite, the renderer uses the blightling sprite."
+description = "Sporemaw: the apex monster of the planet Fume Fen, a large, soft alien beast with a wide mouth that spits spores (text-mode glyph A). It has no carapace, and it attacks from up to 2 hexes away. It must read as much stronger than a Blightling, and as different from the Brassback, at a glance."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "gearhorn"
-description = "Gearhorn: the apex monster of the planet Iron Reach, a large, fast alien beast with a horn of brass gears and a very thick carapace (text-mode glyph A). It must read as the most dangerous enemy at a glance, different from the Brassback and the Sporemaw. Until it has a sprite, the renderer uses the blightling sprite."
+description = "Gearhorn: the apex monster of the planet Iron Reach, a large, fast alien beast with a horn of brass gears and a very thick carapace (text-mode glyph A). It must read as the most dangerous enemy at a glance, different from the Brassback and the Sporemaw."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "turned_pilot"
-description = "Turned pilot: a squad mech (Ada, Brask or Cog) after its complete mutation, now an enemy (text-mode glyphs X, Y, Z for unit 1, 2, 3). Alien growth breaks through the brass hull and the cockpit glass. It must read as an enemy and as a former squad mech at a glance. Until it has a sprite, the renderer uses the sprite of the pilot with a red tint and a red ring."
+description = "Turned pilot: a squad mech (Ada, Brask or Cog) after its complete mutation, now an enemy (text-mode glyphs X, Y, Z for unit 1, 2, 3). Alien growth breaks through the brass hull and the cockpit glass. It must read as an enemy and as a former squad mech at a glance."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "wreck"
-description = "Wreck: a crashed squad mech of an earlier expedition, broken brass plates and a bent leg on the ground, no living pilot (text-mode glyph W). Squad units salvage it for cards, so it must read as a point of interest and not as a living unit or as rock. It lies on top of a terrain tile. Until it has a sprite, the renderer draws the letter W."
+description = "Wreck: a crashed squad mech of an earlier expedition, broken brass plates and a bent leg on the ground, no living pilot (text-mode glyph W). Squad units salvage it for cards, so it must read as a point of interest and not as a living unit or as rock. It lies on top of a terrain tile."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "ridge"
@@ -88,15 +88,15 @@ status = "draft"
 
 [[asset]]
 id = "rampart"
-description = "Rampart: a mech model from the black market, a very heavy and slow steam-powered mech with thick brass plates (15 max HP, speed 2, adjacent attacks). It must read as heavier than the mech of Brask at a glance. Until it has a sprite, the renderer uses the sprite of the place in the squad (ada, brask or cog)."
+description = "Rampart: a mech model from the black market, a very heavy and slow steam-powered mech with thick brass plates (15 max HP, speed 2, adjacent attacks). It must read as heavier than the mech of Brask at a glance."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "ripper"
-description = "Ripper: a mech model from the black market, a lean steam-powered mech with large brass claws (4 damage, adjacent attacks). It must read as the most dangerous squad mech at a glance. Until it has a sprite, the renderer uses the sprite of the place in the squad (ada, brask or cog)."
+description = "Ripper: a mech model from the black market, a lean steam-powered mech with large brass claws (4 damage, adjacent attacks). It must read as the most dangerous squad mech at a glance."
 size = "16x16"
-status = "needs-sprite"
+status = "draft"
 
 [[asset]]
 id = "cursor"

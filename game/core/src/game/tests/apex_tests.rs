@@ -185,20 +185,77 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
             (m.level, m.offer) = (1, vec![Bonus::Claw]);
             g.test_act("mutate claw");
         }
-        let note = format!(" (carapace -{})", Game::SQUAD_DAMAGE + u32::from(claw) - damage);
+        let ignored = if level > 0 { format!(", mutation ignores {level}") } else { String::new() };
+        let note = format!(" (carapace -{}{ignored})", Game::SQUAD_DAMAGE + u32::from(claw) - damage);
+        let minimum = if level < 2 { ", minimum 1 damage" } else { "" };
+        let jab = format!("1 damage (carapace -0{ignored}{minimum})");
         let info = info_for(&g, "attack 10");
         assert!(info.description.contains(&format!(", {damage} damage{note}, ")), "{}", info.description);
         // A jab always does at least 1 damage, and the carapace never raises it.
         let info = info_for(&g, "play jab 10");
-        assert!(info.description.contains(", 1 damage (carapace -0), "), "{}", info.description);
+        assert!(info.description.contains(&format!(", {jab}, ")), "{}", info.description);
         g.test_force_rolls(&[0, 0]);
         let msg = g.test_act("attack 10");
         let hp = APEX_HP - damage;
         assert!(msg.contains(&format!("HIT for {damage} damage{note}. Brassback HP {hp}/{APEX_HP}.")), "{msg}");
         assert_eq!(apex_hp(&g), hp);
         let msg = g.test_act("play jab 10");
-        assert!(msg.contains(&format!("HIT for 1 damage (carapace -0). Brassback HP {}/{APEX_HP}.", hp - 1)), "{msg}");
+        assert!(msg.contains(&format!("HIT for {jab}. Brassback HP {}/{APEX_HP}.", hp - 1)), "{msg}");
     }
+}
+
+#[test]
+fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() {
+    // (mutation level, action, damage and note)
+    let cases = [
+        (0, "attack 10", "1 damage (carapace -2)"),
+        (0, "play jab 10", "1 damage (carapace -0, minimum 1 damage)"),
+        (1, "attack 10", "2 damage (carapace -1, mutation ignores 1)"),
+        (2, "attack 10", "3 damage (carapace -0, mutation ignores 2)"),
+    ];
+    for (level, action, text) in cases {
+        let mut g = open_game_with_apex(Hex::new(-1, 0));
+        g.test_set_hand(1, &[Card::Jab]);
+        g.test_set_blight(3 * level);
+        let info = info_for(&g, action);
+        assert!(info.description.contains(&format!(", {text}, ")), "{}", info.description);
+        g.test_force_rolls(&[0]);
+        let hit = format!("HIT for {text}. ");
+        let msg = g.test_act(action);
+        assert!(msg.contains(&hit), "{msg}");
+        assert!(g.test_event_texts().iter().any(|t| t.contains(&hit)), "{hit}");
+    }
+    // The HP of the apex has no effect on the note.
+    let mut g = open_game_with_apex(Hex::new(-1, 0));
+    g.test_set_hp(APEX_ID, 1);
+    assert!(info_for(&g, "attack 10").description.contains(", 1 damage (carapace -2), "));
+    let rules = g.render_text();
+    for part in ["The HP of the apex does not change its carapace.", "'mutation ignores M'", "'piercer ignores P'"] {
+        assert!(rules.contains(part), "{part}: {rules}");
+    }
+}
+
+// ----- The turn number -----
+
+#[test]
+fn the_turn_number_increases_when_the_same_unit_gets_the_next_turn() {
+    let mut g = open_game();
+    // An action inside a turn does not change the number; the turn of the next unit does.
+    let start = g.turn_number();
+    g.test_act("move -1 0");
+    assert_eq!(g.turn_number(), start);
+    g.test_act("end_turn");
+    assert!(g.turn_number() > start);
+    // Two units extract, so Ada is the only squad unit.
+    let mut g = open_game();
+    g.test_act("end_turn");
+    g.test_act("extract");
+    g.test_act("extract");
+    let (label, before) = (g.active_label(), g.turn_number());
+    assert_eq!(label.as_deref(), Some("Ada [1]"));
+    g.test_act("end_turn");
+    assert_eq!(g.active_label(), label);
+    assert!(g.turn_number() > before);
 }
 
 // ----- The goal -----
@@ -582,6 +639,31 @@ fn slice11_other_seeds() {
                 let result = measure_apex(21..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
                 println!("{}", result.text);
             });
+        }
+    });
+}
+
+/// The allowed Brassback values of slice 16 (HP 20-26, damage 5-6) with the start squad.
+///
+/// The target was 38 to 55 victories of 100 for `grow` on seeds 1-100, and fewer for `rush`. No value meets
+/// it: `grow` wins 27 (HP 25, damage 6) to 33 (HP 20, damage 5) games. Only HP 26 and damage 6 also pass
+/// `slice11_measurements_rush_and_grow` (10 victories on seeds 1-20; the other values give 7 to 9). So the
+/// Brassback keeps HP 26 and damage 6: `grow` wins 28 of 100, `rush` wins 6.
+#[test]
+#[ignore = "a table for the balance work, no check"]
+fn slice16_tuning_table() {
+    std::thread::scope(|s| {
+        for damage in 5..=6 {
+            for hp in 20..=26 {
+                s.spawn(move || {
+                    let run = |seeds, script| measure_apex(seeds, script, Planet::Rustmoor, Crew::Start, hp, damage).victories;
+                    let [rush, grow] = SCRIPTS.map(|script| (run(1..=20, script), run(1..=100, script)));
+                    println!(
+                        "HP {hp}, damage {damage}: seeds 1-20 rush {}, grow {}; seeds 1-100 rush {}, grow {}",
+                        rush.0, grow.0, rush.1, grow.1
+                    );
+                });
+            }
         }
     });
 }

@@ -1,98 +1,91 @@
-# Next step: Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt
+# Next step: Slice 17: finish MVP 4 for human players and lower the Brassback carapace
 
 ## Why
-- **MVP 3 is complete.** Materials, analysis, research, upgrades, black market and mission selection exist. MVP 4 (graphics) is next.
-- **MVP 4 has a clear gap.** `assets/manifest.toml` has 7 entries with `needs-sprite`. All apex monsters use the `blightling` sprite. The asset orchestra does not exist, so the builder draws these sprites.
-- **A batch bug kills a pilot** (p1, confirmed). Ada is the only squad unit on the map. p1 sends `repair; end_turn`.
-  - `repair` uses the last AP, and the turn of Ada ends.
-  - Ada gets the next turn, and `end_turn` ends this new turn (p1 log lines 63 and 64).
-  - Ada has 3 AP and is 3 hexes from the landing zone. Ada turns into an enemy.
-  - The batch guard in `game/headless/src/main.rs` compares only the unit label.
-- **The carapace note confuses 3 of 4 players.**
-  - p1 and p3 read `1 damage (carapace -0)` on a jab as a bug.
-  - p2 thinks that the carapace falls with the apex HP. The real cause is the mutation level.
-- **The first hunt is too long** (p1, p2, p3, p4).
-  - At mutation 0, each squad hit does 1 damage to the Brassback.
-  - p1 wins. p2 and p3 end in RETREAT. p4 does not finish.
-  - The `grow` script wins 10 of 20 on seeds 1–20, but only 18 of 80 on seeds 21–100.
+- **Slice 16 is built.** The builder reports a passing gate. All 7 missing sprites have the status `draft`.
+- **MVP 4 still has gaps for a human player.**
+  - `game/render/src` has no `carapace`, `far_sign` or `blight_warnings`.
+  - `game/render/README.md` says that the panel does not show the far sign and the blight warnings.
+  - A human player cannot see why an attack on the apex does only 1 damage.
+  - The builder reports that the hit chance text covers adjacent units.
+  - The builder saw 4 new sprites only on a temporary sprite sheet.
+- **The first hunt stays too hard.**
+  - No player wins in cycle 32. p1 and p2 end an expedition in RETREAT. p3 and p4 do not finish.
+  - In the p1 log, the Brassback destroys Cog and Brask in expedition 1, and Orrin in expedition 2.
+  - p2 uses harpoons and still leaves the apex at 7 of 26 HP in round 14.
+- **HP and damage do not solve this.**
+  - The builder measures HP 20 to 26 and damage 5 to 6.
+  - `grow` wins only 27 to 33 of 100 in all cells.
+  - Carapace 2 changes a 3 damage attack into 1 damage. This step tests carapace 1.
 
 ## Tasks
-1. **Fix the batch turn bug** (`game/core`, `game/headless`):
-   - Add a turn number to `Game`. It increases each time a unit starts a turn.
-   - In `act_batch`, compare the turn number and not only the unit label.
-   - Keep the current list of guarded actions: `end_turn`, `play`, `mutate`, `salvage`, `repair`, `extract`.
-   - Keep the current exceptions: explicit `end_turn`, and `extract; extract`.
-   - If the same unit gets the new turn, show: `the turn of Ada ended; a new turn of Ada started`.
-   - Update the MCP instructions and the `act` description.
-2. **Explain the carapace note** (`game/core/src/game.rs`, `apex.rs`):
-   - `N` in `(carapace -N)` stays the damage that the carapace takes off.
-   - Add `mutation ignores M` when the mutation level ignores 1 point or more.
-   - Add `piercer ignores P` when the piercer upgrade ignores 1 point or more.
-   - Add `minimum 1 damage` when the minimum damage rule applies.
-   - Examples:
-     - `(carapace -2)`
-     - `(carapace -0, minimum 1 damage)`
-     - `(carapace -1, mutation ignores 1)`
-     - `(carapace -0, mutation ignores 2)`
-   - Use the same note in the action list, the events and the results. Do not change the damage values.
-   - Add this sentence to the CARAPACE rule: `The HP of the apex does not change its carapace.`
-3. **Ease the Brassback** (`apex.rs`, `apex_tests.rs`):
-   - Measure the `grow` and `rush` scripts with the start squad on seeds 1–100.
-   - You can change the Brassback HP from 26 to a value from 20 to 26.
-   - You can change its damage from 6 to 5.
-   - Target: `grow` wins 38 to 55 of 100. `rush` wins fewer than `grow`.
-   - Select the smallest change that meets the target.
-   - `slice11_measurements_rush_and_grow` must pass with no change. If no value meets both, keep 26 and 6.
-   - Report the result table.
-4. **Draw the 7 missing sprites** (`game/sprites/src/sprites/`):
-   - `brassback`, `sporemaw`, `gearhorn`, `turned_pilot`, `wreck`, `rampart`, `ripper`.
-   - Each sprite is 16x16. Follow the description in the manifest and the rules in `assets/style.toml`.
-   - Add each sprite to `sprites::ALL`. Set its manifest status to `draft`.
-   - Remove the placeholder sentences from these manifest descriptions.
-   - All art is original.
-5. **Use the sprites in the window mode** (`game/render`):
-   - Each apex uses its own sprite.
-   - A turned pilot uses `turned_pilot`. Keep the enemy ring.
-   - A wreck uses `wreck` in place of the letter `W`. Show it also on unseen hexes.
-   - A squad unit with a `rampart` or `ripper` mech uses that sprite.
-   - The other mechs keep the sprite of their place in the squad.
-   - Update `game/render/README.md`.
-6. **Complete the `game_over` log entry** (`game/headless`):
-   - Add `planet` (the planet key) and `pay` (minerals and bio material).
+1. **Show the missing information in the window mode** (`game/render/src/view.rs`, `panel.rs`; `game/core` only for access):
+   - Add an apex line with the name and the values: HP, damage, speed, range and carapace. Use `ApexKind::describe()`.
+   - Add one short line if the carapace is more than 0: `each mutation level ignores 1 carapace`.
+   - In LEGAL ACTIONS, show the damage and the carapace note for `attack`, `jab` and `harpoon` on the apex.
+   - Show the same damage and note as the text mode. Do not calculate them again in `render`.
+   - Show each blight warning with the same facts as the text mode. Use the style `Bad`.
+   - Show the far sign with the same facts as the `FAR SIGN` line.
+   - `cut_rows` must not remove the apex line, the warnings or the far sign in a normal expedition state.
+2. **Make the threat hit chances readable** (`game/render/src/main.rs`, `layout.rs`):
+   - Put the label position into a pure function in `layout.rs`.
+   - A label must not cover an HP bar, a unit glyph or a mutation offer mark.
+   - Two labels must not cover each other. This includes two enemies with the same target.
+   - Draw a dark background behind each label.
+3. **Add a sprite sheet for the human review** (`game/render`):
+   - Add the option `--sprites`. It works only with `--screenshot PATH`.
+   - The image shows each sprite of `sprites::ALL` with its id and its manifest status.
+   - Use a large whole-number scale and a ground-coloured background.
+   - Do not change a manifest status. Approval is not the task of the builder.
+4. **Lower the Brassback carapace** (`game/core/src/mission.rs`, `apex_tests.rs`):
+   - Add the ignored test `slice17_tuning_table`.
+   - Measure `rush` and `grow` with the start squad on seeds 1–100.
+   - Use carapace 1, HP 26, 28, 30 and 32, and damage 5 and 6.
+   - **Target:** `grow` wins 38 to 55. `rush` wins 25 or fewer, and at least 15 fewer than `grow`.
+   - Test damage 6 first, with HP from low to high. Then test damage 5 in the same order.
+   - Select the first cell that meets the target.
+   - If no cell meets the target, use only cells where `rush` wins at least 15 fewer than `grow`.
+   - From these cells, select the cell with `grow` nearest to the range 38 to 55.
+   - If no such cell exists, keep carapace 2, HP 26 and damage 6.
+   - Report the full table and the selected cell.
+5. **Make the carapace note clearer** (`game/core/src/apex.rs`):
+   - Change `mutation ignores M` to `mutation level ignores M`.
+   - p1 reads this text together with `bonuses: none` and does not understand the source.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
-- `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- You can change old test expectations only for new texts, new sprite ids, new `game_over` fields and new Brassback values.
-- Core tests that the builder must add:
-  - The turn number increases when the same unit gets the next turn.
-  - Each of the four carapace examples shows for the correct attacker.
-  - A measurement test on seeds 1–100 checks the target of task 3. Add it only if a value meets the target.
-- Headless tests that the builder must add:
-  - Send `extract; extract` to leave one squad unit. Then send a `go` that uses all AP, plus `end_turn`.
-    - The batch stops, and `end_turn` does not run.
-    - The new turn has 3 AP.
-  - With one squad unit, `end_turn; end_turn` runs both actions.
-  - With one squad unit, a `repair` that uses the last AP stops a following `end_turn`.
-  - The `game_over` entry has `planet` and `pay`.
-- Sprite and render tests that the builder must add:
-  - The manifest has no entry with `needs-sprite`.
-  - Each apex, a turned pilot, a `rampart` unit and a `ripper` unit give the correct sprite id.
-  - A wreck draws the `wreck` sprite until a unit salvages it.
-- Make one screenshot of an expedition with the screenshot mode. Show an apex if an `--actions` file can bring it into sight. Report what you see.
+- **`slice11_measurements_rush_and_grow`:**
+  - You can change its seeds to 1–100 and change its ranges.
+  - If the selected cell meets the target, the test checks the target of task 4.
+  - If it does not, the test checks the measured values with a margin of 3. Report this clearly.
+- `slice15_measurements` passes with no change to its ranges.
+- You can change old test expectations only for the new note text and the new Brassback values.
+- Keep a test for `mutation level ignores 2`. Use an apex with carapace 2 or more.
+- Render tests that the builder must add:
+  - The panel shows the apex line with the carapace on Rustmoor, Fume Fen and Iron Reach.
+  - An attack on the apex shows the damage and the carapace note in LEGAL ACTIONS.
+  - A state with a blight warning shows the warning.
+  - A state with a far sign shows the far sign.
+  - Threat labels do not cover HP bars, glyphs or offer marks of adjacent units.
+  - Two adjacent enemies with the same target give two labels that do not overlap.
+  - `--sprites` without `--screenshot` exits with code 2.
+  - The sprite sheet contains each id of `sprites::ALL`.
+- Make two screenshots and report what you see:
+  - The sprite sheet.
+  - An expedition with an apex next to a squad unit.
+- Update `game/render/README.md`.
 
 ## Out of scope
+- Sound, animations, new sprites and changes to the existing sprites.
 - Escape device, one-use items, perks, points of interest, new cards, ship upgrades and saved games.
 - New enemy types and new AI behaviour.
 - Changes to the Sporemaw, Gearhorn, Blightling, squad, card, market or mutation values.
-- Changes to the carapace value of each apex.
-- Sound and animations. Do not redraw the existing sprites.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
 - These player reports need no change:
+  - p1, mutation from hits and attacks: the logs show no such gain. Mutation is blight plus 2 per kill.
+  - p2, `go -1 5` goes the wrong way: the log shows steps toward the target.
   - p2, `end_turn; end_turn` ends a second unit: this is the intended rule.
-  - p3, lost aim card: the action list already warns `no target in range now`.
-  - p3, two `fit plating 1`: the p3 log shows the same action two times in one batch. The rejection is correct.
-  - p4, apex hunt start: the current hunt rule explains it.
-  - p4, `all 3 bonus levels reached, 1 bonus to choose`: both statements are correct.
-  - p4, Steam Heart speed: the unit value changes at once, and the turn order changes in the next round.
+  - p3, apex moves only 1 hex: the game does not log moves out of sight.
+  - p3, apex sign without sight, and `repair` near a hidden apex: both agree with the rules.
+  - p3 and p4, lost aim card: the action list already gives a warning.
+  - p4, an enemy climbs: enemies climb if a ridge is on their path.

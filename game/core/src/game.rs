@@ -758,6 +758,9 @@ pub struct Game {
     order: Vec<Entity>,
     /// Index of the active unit in `order`.
     active: usize,
+    /// The number of turns that have started, of all units (`begin_turn`). It tells two turns of the same
+    /// unit apart.
+    turn: u64,
     round: u32,
     seed: u64,
     /// The planet of this expedition: its terrain and its apex.
@@ -967,6 +970,7 @@ impl Game {
             units,
             order: Vec::new(),
             active: 0,
+            turn: 0,
             round: 0,
             seed,
             planet,
@@ -1455,8 +1459,7 @@ impl Game {
     /// mutation level of the attacker and the piercer upgrade ignore a part of it.
     fn damage_on(&self, attacker: Entity, target: Entity, amount: u32) -> u32 {
         if self.is_apex(target) {
-            let level = self.mutation(attacker).map_or(0, mutation::level_for);
-            let piercer = if self.has_upgrade(attacker, Upgrade::Piercer) { gear::PIERCER_POINTS } else { 0 };
+            let (level, piercer) = self.carapace_ignored(attacker);
             apex::hit_damage(amount, self.planet.apex().carapace, level + piercer)
         } else if self.has_bonus(target, Bonus::Plates) {
             amount.saturating_sub(mutation::PLATES_BLOCK).max(mutation::MIN_ENEMY_HIT)
@@ -1465,18 +1468,25 @@ impl Game {
         }
     }
 
+    /// `(mutation level, piercer points)` of `attacker`: each one ignores points of the carapace.
+    fn carapace_ignored(&self, attacker: Entity) -> (u32, u32) {
+        let level = self.mutation(attacker).map_or(0, mutation::level_for);
+        (level, if self.has_upgrade(attacker, Upgrade::Piercer) { gear::PIERCER_POINTS } else { 0 })
+    }
+
     /// True for an apex with a carapace.
     fn has_carapace(&self, target: Entity) -> bool {
         self.is_apex(target) && self.planet.apex().carapace > 0
     }
 
-    /// ` (carapace -1)`: the damage that the carapace takes off a hit of `amount` by `attacker` on
-    /// `target`, also ` (carapace -0)`. Empty when `target` has no carapace.
+    /// ` (carapace -1, mutation ignores 1)`: the damage that the carapace takes off a hit of `amount` by
+    /// `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
         if !self.has_carapace(target) {
             return String::new();
         }
-        format!(" (carapace -{})", amount.saturating_sub(self.damage_on(attacker, target, amount)))
+        let (level, piercer) = self.carapace_ignored(attacker);
+        apex::carapace_note(amount, self.planet.apex().carapace, level, piercer)
     }
 
     /// The damage of a hit with `blow` by `attacker` on `target`, and the note about the carapace:
@@ -1632,6 +1642,12 @@ impl Game {
         self.outcome.is_none().then(|| self.unit(self.active_unit()).name.clone())
     }
 
+    /// The number of the current turn. It increases each time a unit starts a turn, also when the same
+    /// unit gets the next turn.
+    pub fn turn_number(&self) -> u64 {
+        self.turn
+    }
+
     /// `(ap, max_ap)` of the active unit. `None` when the game is over.
     pub fn active_ap(&self) -> Option<(u32, u32)> {
         if self.outcome.is_some() {
@@ -1673,6 +1689,7 @@ impl Game {
     /// outside the landing zone (`turn_started_off_landing`) and whether an awake enemy in sight is near
     /// it now (`awake_enemy_at_turn_start`).
     fn begin_turn(&mut self) {
+        self.turn += 1;
         let e = self.active_unit();
         if self.mutation(e).is_some_and(|m| m >= TURN_LIMIT) {
             self.turn_pilot(e);
@@ -3819,10 +3836,13 @@ impl Game {
                 "CARAPACE: each squad hit on it (attack or jab) does {} less damage; each mutation \
                  level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
                  more; the minimum is {} damage; '(carapace -N)' in an attack is the damage that the carapace takes off; \
-                 a harpoon (see WRECK SALVAGE) ignores the carapace. So grow before you hunt: an attack ({} damage) does {} \
+                 'mutation ignores M' and 'piercer ignores P' are the carapace points that the attacker ignores, and \
+                 'minimum {} damage' shows that the minimum applies; a harpoon (see WRECK SALVAGE) ignores the carapace. \
+                 The HP of the apex does not change its carapace. So grow before you hunt: an attack ({} damage) does {} \
                  damage at mutation level {}.",
                 kind.carapace,
                 gear::PIERCER_POINTS,
+                apex::MIN_APEX_HIT,
                 apex::MIN_APEX_HIT,
                 Self::SQUAD_DAMAGE,
                 list(&|level| apex::hit_damage(Self::SQUAD_DAMAGE, kind.carapace, level)),
@@ -4659,6 +4679,7 @@ impl Game {
             units: self.units.iter().map(map_entity).collect(),
             order: self.order.iter().map(map_entity).collect(),
             active: self.active,
+            turn: self.turn,
             round: self.round,
             seed: self.seed,
             planet: self.planet,

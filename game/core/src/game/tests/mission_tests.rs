@@ -186,10 +186,10 @@ fn the_events_and_the_outcome_name_the_apex_and_give_its_parts() {
 fn the_carapace_note_also_shows_0() {
     // (planet, mutation level, note of an attack, note of a jab)
     let cases = [
-        (Planet::Rustmoor, 1, " (carapace -1)", " (carapace -0)"),
-        (Planet::Rustmoor, 2, " (carapace -0)", " (carapace -0)"),
-        (Planet::Ironreach, 2, " (carapace -1)", " (carapace -0)"),
-        (Planet::Ironreach, 3, " (carapace -0)", " (carapace -0)"),
+        (Planet::Rustmoor, 1, " (carapace -1, mutation ignores 1)", " (carapace -0, mutation ignores 1, minimum 1 damage)"),
+        (Planet::Rustmoor, 2, " (carapace -0, mutation ignores 2)", " (carapace -0, mutation ignores 2)"),
+        (Planet::Ironreach, 2, " (carapace -1, mutation ignores 2)", " (carapace -0, mutation ignores 2, minimum 1 damage)"),
+        (Planet::Ironreach, 3, " (carapace -0, mutation ignores 3)", " (carapace -0, mutation ignores 3)"),
         (Planet::Fumefen, 0, "", ""),
     ];
     for (planet, level, attack, jab) in cases {

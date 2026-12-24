@@ -194,10 +194,10 @@ fn piercer_ignores_1_carapace_point() {
     // (upgrades, mutation level, damage of the attack, note)
     let cases = [
         (vec![], 0, 1, " (carapace -2)"),
-        (vec![Upgrade::Piercer], 0, 2, " (carapace -1)"),
-        (vec![Upgrade::Piercer], 1, 3, " (carapace -0)"),
-        (vec![Upgrade::Piercer], 3, 3, " (carapace -0)"),
-        (vec![Upgrade::Piercer, Upgrade::Piston], 0, 3, " (carapace -1)"),
+        (vec![Upgrade::Piercer], 0, 2, " (carapace -1, piercer ignores 1)"),
+        (vec![Upgrade::Piercer], 1, 3, " (carapace -0, mutation ignores 1, piercer ignores 1)"),
+        (vec![Upgrade::Piercer], 3, 3, " (carapace -0, mutation ignores 2)"),
+        (vec![Upgrade::Piercer, Upgrade::Piston], 0, 3, " (carapace -1, piercer ignores 1)"),
     ];
     for (upgrades, level, damage, note) in cases {
         let mut g = game_with(&upgrades);

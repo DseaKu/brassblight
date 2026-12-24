@@ -84,21 +84,20 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   units extract there with `X`.
 - **Units:** Ada, Brask and Cog (squad), Blightlings a to f and the apex monster of the planet
   (enemies, only when in sight): the Brassback on Rustmoor, the Sporemaw on Fume Fen, the Gearhorn on
-  Iron Reach. The small label in the top-left corner is the text-mode glyph (`1`-`3`, `a`-`f`, `A` for
-  the apex). No apex has a sprite yet: each one uses the Blightling sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
-  for enemies). A recruit, a new pilot or a new mech has the sprite of the place in the squad (1, 2 or
-  3). The new mech models `rampart` and `ripper` have no sprite yet.
+  Iron Reach. Each apex has its own sprite. The small label in the top-left corner is the text-mode glyph
+  (`1`-`3`, `a`-`f`, `A` for the apex). The bar above a unit is its HP (green for the squad, red for
+  enemies). A squad unit with a `rampart` or `ripper` mech has the sprite of this mech. The other mechs
+  have the sprite of the place in the squad (1, 2 or 3), also with a recruit or a new pilot.
 - **Open mutation offer:** a white plus on a dark square in the top-right corner of a squad unit that
   can choose a bonus, also when the unit is not active. The unit list shows `+ OFFER` for it.
-- **Turned pilots:** a squad unit that mutates completely becomes an enemy. It keeps the sprite of the
-  pilot, but with a red tint, a red ring, a red HP bar and a red label (`X`, `Y` or `Z` for unit 1, 2
+- **Turned pilots:** a squad unit that mutates completely becomes an enemy. All turned pilots
+  have the sprite `turned_pilot`, a red ring, a red HP bar and a red label (`X`, `Y` or `Z` for unit 1, 2
   or 3, as in the text mode). It is drawn only when the squad sees it, like other enemies.
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
   mine; green = a legal flank; red = an enemy you can attack (or an enemy target of the card you
   picked; a squad unit that Patch can heal has a green ring); white = the landing zone.
-- **Wrecks:** a brass letter `W` on the hex of each crashed mech that is not salvaged, from the
-  start and also on hexes never seen. A unit on the hex hides the letter. The wreck has no sprite
-  yet.
+- **Wrecks:** the sprite `wreck` on the hex of each crashed mech that is not salvaged, from the
+  start and also on hexes never seen. A unit on the hex hides the wreck.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
   Dormant enemies and the roaming apex have no line.
