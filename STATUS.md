@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 13:47 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 18:20 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0034, session usage 63% + about 28% for a cycle > threshold 85%; waiting until 2026-12-24 17:52 (since 13:47)
+🟢 **RUNNING**: cycle 0034, commit (since 18:20, 0 min)
 
-**Next step:** Slice 18: supply caches with run rewards, and full warnings in the window mode
+**Next step:** Slice 19: make supply caches pay off with one-use items, and clear blight texts
 
-**This run:** started 2026-12-24 13:47, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
-**Today:** usage $81.32.  
-**Subscription:** session 63% (resets 2026-12-24 17:50, threshold 85%), week 53% (resets 2026-12-29 04:00, threshold 90%). Measured 13:47.
+**This run:** started 2026-12-24 13:47, 1 cycles finished, usage $11.68 of $40, time 4 h 32 min of 8 h.  
+**Today:** usage $93.00.  
+**Subscription:** session 45% (resets 2026-12-24 22:50, threshold 85%), week 56% (resets 2026-12-29 04:00, threshold 90%). Measured 18:20.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0034 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0034 | 2026-12-24 17:52 | 28 min | ok | $9.90 (1x) | $1.34 | $0.44 | **$11.68** | Slice 19: make supply caches pay off with one-use items, and clear blight texts |
 | 0033 | 2026-12-24 13:31 | 16 min | ok | $3.91 (1x) | $1.25 | $0.53 | **$5.70** | Slice 18: supply caches with run rewards, and full warnings in the window mode |
 | 0032 | 2026-12-24 13:14 | 17 min | ok | $4.10 (1x) | $1.25 | $0.65 | **$6.01** | Slice 17: finish MVP 4 for human players and lower the Brassback carapace |
 | 0031 | 2026-12-24 12:52 | 22 min | ok | $7.80 (1x) | $1.36 | $0.81 | **$9.97** | Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt |
@@ -31,7 +31,7 @@ _Updated 2026-12-24 13:47 (local time on the dev PC). Written by the harness; do
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 10 | $81.32 | 3 h 58 min | 14 h 47 min |
+| 2026-12-24 | 11 | $93.00 | 4 h 30 min | 14 h 47 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,13 +43,13 @@ _Updated 2026-12-24 13:47 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 12 | $72.08 | 47% | 14 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 14% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 9% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 12 | $8.50 | 6% | 2 min |
-| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 10% | 3 min |
+| builder | claude-opus-5-6 / medium | 13 | $81.98 | 50% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 13% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 8% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 13 | $8.94 | 5% | 2 min |
+| logic-lead | not recorded (before the ledger) | 17 | $14.57 | 9% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 60 | $17.56 | 11% | 2 min |
+| player | haiku / low | 64 | $18.90 | 11% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---

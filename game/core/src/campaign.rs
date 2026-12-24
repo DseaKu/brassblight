@@ -449,7 +449,7 @@ impl Campaign {
                 let old = std::mem::replace(&mut member.name, pilot.name().to_string());
                 member.skill = Some(pilot.skill());
                 format!(
-                    "{} [{id}] joins the squad with the trait {} ({}) and takes the mech {}. {old} leaves the crew.",
+                    "{} [{id}] joins the squad with the trait {} ({}) and keeps the mech {}. {old} leaves the crew.",
                     member.name,
                     pilot.skill(),
                     pilot.skill().effect(),
@@ -877,7 +877,7 @@ impl Campaign {
                  You can hire each pilot one time in a campaign. A trait adds to upgrades and mutation bonuses. An \
                  extracted pilot keeps the trait, the mech and its upgrades. A dead or turned pilot is lost with the mech \
                  and its upgrades, and a free recruit gets the place, with the start mech of the place (1 strider, 2 \
-                 bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards and HP loss do not go to the \
+                 bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards, perks and HP loss do not go to the \
                  next expedition.\n\
                  MATERIAL SOURCES: minerals = mine a rock ({:+}) or salvage a wreck ({:+}); bio material = destroy a \
                  Blightling ({:+}); apex parts = from each destroyed apex ({}); the pay of a VICTORY gives minerals, and \

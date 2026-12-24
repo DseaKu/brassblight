@@ -100,6 +100,12 @@ impl Layout {
         TILE * self.scale
     }
 
+    /// The full sprite of a unit on `h`.
+    pub fn sprite_box(&self, h: Hex) -> Rect {
+        let ((x, y), size) = (self.hex_top_left(h), self.sprite_size());
+        Rect { x, y, w: size, h: size }
+    }
+
     /// The HP bar of a unit on `h`, at the top of the sprite.
     pub fn hp_bar(&self, h: Hex) -> Rect {
         let ((x, y), s) = (self.hex_top_left(h), self.scale);
@@ -122,8 +128,9 @@ impl Layout {
     /// of its threat line and the number of its characters. `units` has the hex of each drawn unit, and
     /// `true` for a unit with an offer mark.
     ///
-    /// A label takes the free place that is nearest to the middle of its line. A free place covers no HP
-    /// bar, no glyph, no offer mark and no label before it.
+    /// A label takes the free place that is nearest to the middle of its line. A free place covers no sprite
+    /// of a unit, no HP bar, no glyph, no offer mark and no label before it. When no such place is in reach,
+    /// the label can cover a part of a sprite, but still no mark and no label.
     pub fn threat_labels(&self, labels: &[(Hex, Hex, usize)], units: &[(Hex, bool)]) -> Vec<Rect> {
         let mut taken: Vec<Rect> = Vec::new();
         for (hex, offer) in units {
@@ -132,6 +139,7 @@ impl Layout {
                 taken.push(self.offer_mark(*hex).grown(LABEL_GAP));
             }
         }
+        let sprites: Vec<Rect> = units.iter().map(|(hex, _)| self.sprite_box(*hex)).collect();
         let reach = -LABEL_REACH..=LABEL_REACH;
         let mut offsets: Vec<(i32, i32)> = reach.clone().flat_map(|dy| reach.clone().map(move |dx| (dx, dy))).collect();
         // Equal distances: the lower place first, then the right one.
@@ -142,10 +150,12 @@ impl Layout {
                 let ((ax, ay), (bx, by)) = (self.hex_center(*from), self.hex_center(*to));
                 let w = *chars as i32 * LABEL_CHAR_W + 4;
                 let middle = Rect { x: (ax + bx - w) / 2, y: (ay + by - LABEL_H) / 2, w, h: LABEL_H };
-                let place = offsets
-                    .iter()
-                    .map(|(dx, dy)| Rect { x: middle.x + dx, y: middle.y + dy, ..middle })
-                    .find(|r| !taken.iter().any(|t| t.overlaps(r)))
+                let free = |r: &Rect| !taken.iter().any(|t| t.overlaps(r));
+                let mut places = offsets.iter().map(|(dx, dy)| Rect { x: middle.x + dx, y: middle.y + dy, ..middle });
+                let place = places
+                    .clone()
+                    .find(|r| free(r) && !sprites.iter().any(|s| s.overlaps(r)))
+                    .or_else(|| places.find(free))
                     .unwrap_or(middle);
                 taken.push(place);
                 place
@@ -340,6 +350,30 @@ mod tests {
         let (a, b) = (Hex::new(-3, 0), Hex::new(3, 0));
         let label = l.threat_labels(&[(a, b, 3)], &[(a, false), (b, true)])[0];
         assert_eq!((label.x + label.w / 2, label.y + label.h / 2), l.hex_center(target));
+    }
+
+    #[test]
+    fn threat_labels_cover_no_sprite_when_a_free_place_exists() {
+        let l = crate::map_layout(Game::MAP_RADIUS);
+        let target = Hex::new(0, 0);
+        let around = target.neighbors();
+        // One enemy, then all six around the target.
+        for count in [1, 2, 6] {
+            let mut units: Vec<(Hex, bool)> = around[..count].iter().map(|h| (*h, false)).collect();
+            units.push((target, true));
+            let lines: Vec<(Hex, Hex, usize)> = around[..count].iter().map(|h| (*h, target, 3)).collect();
+            let labels = l.threat_labels(&lines, &units);
+            assert_labels_are_free(&l, &labels, &units);
+            for (hex, _) in &units {
+                assert!(labels.iter().all(|r| !r.overlaps(&l.sprite_box(*hex))), "{count} enemies, {hex}: {labels:?}");
+            }
+        }
+        // Units on all hexes in reach without (0, 0), and a label that is longer than this hole: no place
+        // without a sprite exists. The present rule stays: the label covers no mark.
+        let units: Vec<(Hex, bool)> = all_hexes(9).into_iter().filter(|h| *h != target).map(|h| (h, false)).collect();
+        let labels = l.threat_labels(&[(Hex::new(1, 0), Hex::new(-1, 0), 5)], &units);
+        assert_labels_are_free(&l, &labels, &units);
+        assert!(units.iter().any(|(h, _)| labels[0].overlaps(&l.sprite_box(*h))), "{labels:?}");
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //! - **Harpoon** (only from a wreck): an attack on an enemy in sight within `HARPOON_RANGE` hexes for
 //!   `HARPOON_DAMAGE`, with the normal hit chance. It ignores the carapace of the apex.
 //! - **Patch** (only from a wreck): `PATCH_HP` HP for the unit itself or an adjacent squad unit.
+//! - **Surge** (only from a supply cache): `SURGE_AP` AP for the unit in this turn.
+//! - **Bore** (only from a supply cache): the unit's next attack or jab in this turn ignores the full
+//!   carapace of the apex. Legal only with `BORE_MIN_AP` AP or more and an apex with a carapace in sight.
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
@@ -36,6 +39,10 @@ pub const HARPOON_RANGE: u32 = 3;
 pub const PATCH_HP: u32 = 4;
 /// The AP a unit needs to play Aim: 1 for the card and at least 1 for a jab or harpoon after it.
 pub const AIM_MIN_AP: u32 = 2;
+/// AP that a Surge gives in this turn. The AP can be above the max AP of the unit.
+pub const SURGE_AP: u32 = 2;
+/// The AP a unit needs to play Bore: 1 for the card and at least 1 for a jab after it.
+pub const BORE_MIN_AP: u32 = 2;
 /// A unit draws up to this many cards at the start of its turn.
 pub const HAND_SIZE: usize = 2;
 /// An awake enemy in sight of the squad makes a unit discard its hand at the end of its turn only when
@@ -45,6 +52,8 @@ pub const DISCARD_RANGE: i32 = 6;
 pub const CARD_AP: u32 = 1;
 /// Where a Harpoon and a Patch come from, and where a unit can play them.
 pub const WRECK_CARD_TEXT: &str = "You get this card only from a wreck. You can play it on any hex.";
+/// Where a Surge and a Bore come from, and where a unit can play them.
+pub const CACHE_CARD_TEXT: &str = "You get this card only from a supply cache. You can play it on any hex.";
 /// How the piles of a deck cycle. Players see it at the end of the `CARDS:` line.
 pub const DECK_CYCLE_TEXT: &str = "At the end of its turn a unit discards all unplayed cards if an awake enemy in \
      sight is 6 hexes or less from it (a dormant enemy does not count); otherwise it keeps them and next turn only \
@@ -61,6 +70,8 @@ pub enum Card {
     Jab,
     Harpoon,
     Patch,
+    Surge,
+    Bore,
 }
 
 /// Starting deck of Ada [1]: aim x3, jab x2, brace x1.
@@ -72,7 +83,8 @@ pub const COG_DECK: [Card; 6] = [Card::Aim, Card::Aim, Card::Jab, Card::Jab, Car
 
 impl Card {
     /// All card kinds, in enum order.
-    pub const ALL: [Card; 5] = [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch];
+    pub const ALL: [Card; 7] =
+        [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch, Card::Surge, Card::Bore];
 
     /// The text key, as in `play aim`.
     pub fn key(self) -> &'static str {
@@ -82,6 +94,8 @@ impl Card {
             Card::Jab => "jab",
             Card::Harpoon => "harpoon",
             Card::Patch => "patch",
+            Card::Surge => "surge",
+            Card::Bore => "bore",
         }
     }
 
@@ -93,6 +107,8 @@ impl Card {
             Card::Jab => "Jab",
             Card::Harpoon => "Harpoon",
             Card::Patch => "Patch",
+            Card::Surge => "Surge",
+            Card::Bore => "Bore",
         }
     }
 
@@ -100,15 +116,15 @@ impl Card {
         CARD_AP
     }
 
-    /// Jab, Harpoon and Patch need a target unit id; Aim and Brace take no target.
+    /// Jab, Harpoon and Patch need a target unit id; the other cards take no target.
     pub fn needs_target(self) -> bool {
         matches!(self, Card::Jab | Card::Harpoon | Card::Patch)
     }
 
-    /// True for a card whose effect needs a later attack, jab or harpoon of the unit in the same
-    /// turn (Aim). The other cards do not.
+    /// True for a card whose effect needs a later attack of the unit in the same turn (Aim and Bore). The
+    /// other cards do not.
     pub fn needs_later_attack(self) -> bool {
-        matches!(self, Card::Aim)
+        matches!(self, Card::Aim | Card::Bore)
     }
 
     /// One line: key, AP cost and effect.
@@ -133,6 +149,13 @@ impl Card {
                 "patch <unit id> ({cost} AP): {PATCH_HP:+} HP, up to max HP, for this unit or an adjacent squad unit \
                  with less than max HP. {WRECK_CARD_TEXT}"
             ),
+            Card::Surge => format!(
+                "surge ({cost} AP): this unit gets {SURGE_AP} AP in this turn (also above its max AP). {CACHE_CARD_TEXT}"
+            ),
+            Card::Bore => format!(
+                "bore ({cost} AP): the next attack or jab of this unit in this turn, on any enemy, ignores the full \
+                 carapace; only with {BORE_MIN_AP} AP or more and an apex with a carapace in sight. {CACHE_CARD_TEXT}"
+            ),
         }
     }
 
@@ -140,7 +163,7 @@ impl Card {
         Card::ALL.into_iter().find(|c| c.key() == key)
     }
 
-    /// `aim, brace, jab, harpoon, patch`
+    /// `aim, brace, jab, harpoon, patch, surge, bore`
     pub fn all_keys() -> String {
         Card::ALL.map(Card::key).join(", ")
     }
@@ -170,6 +193,8 @@ pub struct Deck {
     /// Aim was played: the next attack, jab or harpoon of this unit gets `AIM_BONUS`. Ends with the
     /// turn.
     pub aimed: bool,
+    /// Bore was played: the next attack or jab of this unit ignores the full carapace. Ends with the turn.
+    pub bore: bool,
     /// Brace was played: attacks on this unit get `BRACE_MODIFIER`. Ends when its next turn starts.
     pub braced: bool,
 }
@@ -235,11 +260,14 @@ impl Deck {
         cards
     }
 
-    /// Active statuses: `aimed`, `braced`.
+    /// Active statuses: `aimed`, `bore ready`, `braced`.
     pub fn statuses(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.aimed {
             out.push("aimed");
+        }
+        if self.bore {
+            out.push("bore ready");
         }
         if self.braced {
             out.push("braced");
@@ -268,13 +296,15 @@ mod tests {
             assert!(!c.rules_text().contains('\n'));
         }
         assert_eq!(Card::from_key("fly"), None);
-        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch");
+        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch, surge, bore");
         assert!(Card::Harpoon.rules_text().contains("within 3 hexes for 4 damage"));
         assert!(Card::Patch.rules_text().contains("+4 HP, up to max HP"));
         for card in Card::ALL {
             let from_wreck = matches!(card, Card::Harpoon | Card::Patch);
             let text = " You get this card only from a wreck. You can play it on any hex.";
             assert_eq!(card.rules_text().ends_with(text), from_wreck, "{}", card.rules_text());
+            let from_cache = matches!(card, Card::Surge | Card::Bore);
+            assert_eq!(card.rules_text().ends_with(CACHE_CARD_TEXT), from_cache, "{}", card.rules_text());
         }
         assert!(Card::Aim.rules_text().contains("+20 to hit"));
         assert!(Card::Brace.rules_text().contains("-20 to hit"));
@@ -363,6 +393,8 @@ mod tests {
         deck.aimed = true;
         deck.braced = true;
         assert_eq!(deck.statuses(), ["aimed", "braced"]);
+        deck.bore = true;
+        assert_eq!(deck.statuses(), ["aimed", "bore ready", "braced"]);
         assert_eq!(card_keys(&[]), "empty");
         assert_eq!(card_keys(&[Card::Aim, Card::Jab]), "aim, jab");
     }

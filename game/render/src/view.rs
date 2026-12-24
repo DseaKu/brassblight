@@ -42,6 +42,10 @@ pub struct UnitView {
     /// The key of the trait of the pilot. `None` without one.
     #[serde(default, rename = "trait")]
     pub skill: Option<String>,
+    /// The keys of the perks of this run. `None` for enemies that were never a squad unit and in older JSON
+    /// states.
+    #[serde(default)]
+    pub perks: Option<Vec<String>>,
 }
 
 impl UnitView {
@@ -76,6 +80,16 @@ impl UnitView {
     /// `strider`, or `strider, gunner` for a pilot with a trait. Empty for an enemy without a mech.
     pub fn mech_text(&self) -> String {
         [&self.mech, &self.skill].into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(", ")
+    }
+
+    /// `boiler, barrel`: the perks of this run. Empty without one.
+    pub fn perks_text(&self) -> String {
+        self.perks.as_ref().map(|p| p.join(", ")).unwrap_or_default()
+    }
+
+    /// `2/3`, or `-/3` for a unit that is not active: its AP number has no use before its next turn.
+    pub fn ap_text(&self) -> String {
+        if self.active { format!("{}/{}", self.ap, self.max_ap) } else { format!("-/{}", self.max_ap) }
     }
 
     /// `Name [id]`.
@@ -234,6 +248,18 @@ pub struct WreckView {
     pub salvaged: bool,
 }
 
+/// The sprite id of each hex of `View::cache_marks`.
+pub const CACHE_SPRITE: &str = "cache";
+
+/// A supply cache. The squad knows its hex and content from the start, also on an unseen hex.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CacheView {
+    pub pos: Hex,
+    /// The key of the card or of the perk that `search` gives.
+    pub content: String,
+    pub searched: bool,
+}
+
 impl TileView {
     pub fn hex(&self) -> Hex {
         Hex::new(self.q, self.r)
@@ -276,6 +302,9 @@ pub struct View {
     /// Empty when the JSON has no `wrecks` (older states).
     #[serde(default)]
     pub wrecks: Vec<WreckView>,
+    /// Empty when the JSON has no `caches` (older states).
+    #[serde(default)]
+    pub caches: Vec<CacheView>,
     pub map_radius: i32,
     pub tiles: Vec<TileView>,
 }
@@ -329,6 +358,12 @@ impl View {
     /// not salvaged, also on an unseen hex, without a unit in sight on it.
     pub fn wreck_marks(&self) -> Vec<Hex> {
         self.wrecks.iter().filter(|w| !w.salvaged && self.unit_at(w.pos).is_none()).map(|w| w.pos).collect()
+    }
+
+    /// The hexes that show the sprite `CACHE_SPRITE` (the glyph `C` in the text mode): each supply cache that
+    /// is not searched, also on an unseen hex, without a unit in sight on it.
+    pub fn cache_marks(&self) -> Vec<Hex> {
+        self.caches.iter().filter(|c| !c.searched && self.unit_at(c.pos).is_none()).map(|c| c.pos).collect()
     }
 
     /// The hexes known to be rock (seen or remembered).
@@ -525,6 +560,26 @@ mod tests {
         json.as_object_mut().unwrap().remove("wrecks");
         let view: View = serde_json::from_value(json).unwrap();
         assert!(view.wreck_marks().is_empty());
+    }
+
+    #[test]
+    fn caches_have_a_mark_until_searched() {
+        let game = Game::new(1);
+        let mut view = View::from_game(&game);
+        let hexes: Vec<Hex> = game.caches().iter().map(|c| c.pos).collect();
+        assert_eq!(hexes.len(), 4);
+        assert_eq!(view.cache_marks(), hexes, "also on unseen hexes");
+        assert!(view.caches.iter().zip(game.caches()).all(|(v, c)| v.content == c.content.key()));
+        assert!(brassblight_sprites::sprite(CACHE_SPRITE).is_some());
+        // A unit on the cache hides the mark; a searched cache has none.
+        view.units[0].pos = hexes[0];
+        view.caches[1].searched = true;
+        assert_eq!(view.cache_marks(), hexes[2..]);
+        // An older JSON state without `caches` still reads.
+        let mut json = game.snapshot();
+        json.as_object_mut().unwrap().remove("caches");
+        let view: View = serde_json::from_value(json).unwrap();
+        assert!(view.cache_marks().is_empty());
     }
 
     #[test]

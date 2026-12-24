@@ -39,6 +39,12 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "cache"
+description = "Cache: a closed supply crate of an earlier expedition, brass and copper bands around an iron box, with a teal lamp on the lid (text-mode glyph C). Squad units search it for cards or a perk, so it must read as a point of interest at a glance, different from the flat, broken wreck, from a living unit and from rock. It lies on top of a terrain tile."
+size = "16x16"
+status = "draft"
+
+[[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"

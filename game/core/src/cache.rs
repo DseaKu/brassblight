@@ -1,0 +1,148 @@
+//! Supply caches: crates of an earlier expedition. The squad knows the hex and the content of each one
+//! from the start. A squad unit on a cache can search it one time: a card cache puts `CACHE_CARDS` cards
+//! into its hand, and a perk cache gives this unit a perk. Cards and perks are only for this run.
+//!
+//! This module has the constants, the contents, the perks and the placement. `Game` applies the `search`
+//! action.
+
+use crate::cards::Card;
+use crate::hex::Hex;
+use crate::map::HexMap;
+use crate::rng::Rng;
+use crate::wreck::pick_spaced;
+use bevy_ecs::prelude::Component;
+use serde::{Serialize, Serializer};
+use std::collections::BTreeSet;
+use std::fmt;
+
+/// The number of caches of a map.
+pub const CACHE_COUNT: usize = 4;
+/// Caches are at a distance in this range from (0, 0).
+pub const CACHE_MIN_DISTANCE: i32 = 4;
+pub const CACHE_MAX_DISTANCE: i32 = 8;
+/// Caches are at least this far from each other, when the map has such a hex.
+pub const CACHE_SPACING: i32 = 4;
+/// The number of cards that one card cache gives.
+pub const CACHE_CARDS: usize = 2;
+/// The glyph on the map in the text mode.
+pub const CACHE_GLYPH: char = 'C';
+/// Max AP that the perk boiler gives, and the speed that it takes.
+pub const BOILER_AP: u32 = 1;
+pub const BOILER_SPEED: u32 = 2;
+/// Attack range that the perk barrel gives.
+pub const BARREL_RANGE: u32 = 1;
+/// Mixed into the seed of the cache rng (the text "cache" in ASCII).
+const CACHE_SEED: u64 = 0x63_6163_6865;
+
+/// A run reward that changes the stats of one unit until the end of the expedition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Perk {
+    Boiler,
+    Barrel,
+}
+
+impl Perk {
+    pub const ALL: [Perk; 2] = [Perk::Boiler, Perk::Barrel];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Perk::Boiler => "boiler",
+            Perk::Barrel => "barrel",
+        }
+    }
+
+    pub fn effect(self) -> String {
+        match self {
+            Perk::Boiler => format!("+{BOILER_AP} max AP and -{BOILER_SPEED} speed, from the next turn of the unit on"),
+            Perk::Barrel => format!("+{BARREL_RANGE} attack range"),
+        }
+    }
+}
+
+impl fmt::Display for Perk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+/// The perks of a squad unit, in the order it found them. A turned pilot keeps them.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Perks(pub Vec<Perk>);
+
+/// `boiler, barrel` for a list of perks.
+pub fn perk_keys(perks: &[Perk]) -> String {
+    perks.iter().map(|p| p.key()).collect::<Vec<_>>().join(", ")
+}
+
+/// What a cache gives. In the JSON state it is the key of the card or of the perk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheContent {
+    /// `CACHE_CARDS` copies of this card.
+    Cards(Card),
+    Perk(Perk),
+}
+
+impl CacheContent {
+    pub fn key(self) -> &'static str {
+        match self {
+            CacheContent::Cards(card) => card.key(),
+            CacheContent::Perk(perk) => perk.key(),
+        }
+    }
+}
+
+/// `2 surge cards` or `perk boiler`.
+impl fmt::Display for CacheContent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CacheContent::Cards(card) => write!(f, "{CACHE_CARDS} {card} cards"),
+            CacheContent::Perk(perk) => write!(f, "perk {perk}"),
+        }
+    }
+}
+
+impl Serialize for CacheContent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.key())
+    }
+}
+
+/// One supply cache. All its fields are known to the squad from the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Cache {
+    pub pos: Hex,
+    pub content: CacheContent,
+    /// True after a squad unit searched it. Then it gives nothing.
+    pub searched: bool,
+}
+
+/// The contents on a planet whose apex has this carapace. Bore has no use without a carapace, so both card
+/// caches then have surge.
+pub fn contents(carapace: u32) -> [CacheContent; CACHE_COUNT] {
+    let second = if carapace > 0 { Card::Bore } else { Card::Surge };
+    [
+        CacheContent::Cards(Card::Surge),
+        CacheContent::Cards(second),
+        CacheContent::Perk(Perk::Boiler),
+        CacheContent::Perk(Perk::Barrel),
+    ]
+}
+
+/// The random generator of the caches. It comes from the seed, but it is separate from the other
+/// generators, so caches never change maps, spawns, the apex, wrecks, decks, offers or attack rolls.
+pub fn cache_rng(seed: u64) -> Rng {
+    Rng::new(seed ^ CACHE_SEED)
+}
+
+/// The caches of a map, sorted by hex, with the hex rules of `wreck::pick_spaced`. `occupied` has the
+/// hexes of the wrecks and of the units.
+pub fn place(map: &HexMap, occupied: &BTreeSet<Hex>, carapace: u32, rng: &mut Rng) -> Vec<Cache> {
+    let mut contents = contents(carapace);
+    rng.shuffle(&mut contents);
+    let picks = pick_spaced(map, occupied, contents.len(), CACHE_MIN_DISTANCE..=CACHE_MAX_DISTANCE, CACHE_SPACING, rng);
+    let mut caches: Vec<Cache> =
+        picks.into_iter().zip(contents).map(|(pos, content)| Cache { pos, content, searched: false }).collect();
+    caches.sort_by_key(|c| c.pos);
+    caches
+}

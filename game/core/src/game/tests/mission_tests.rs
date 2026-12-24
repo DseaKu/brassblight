@@ -1,4 +1,4 @@
-//! Tests of slice 15: the planets with their terrain and their apex, the mark `(lethal)`, `(carapace -0)`
+//! Tests of slice 15: the planets with their terrain and their apex, the mark `(lethal)`, the carapace note
 //! and the names in the texts about mutation offers. The balance numbers are in `apex_tests`.
 
 use super::*;
@@ -186,15 +186,30 @@ fn the_events_and_the_outcome_name_the_apex_and_give_its_parts() {
 fn the_carapace_note_also_shows_0() {
     // (planet, mutation level, note of an attack, note of a jab)
     let cases = [
-        (Planet::Rustmoor, 1, " (carapace -0, mutation level ignores 1)", " (carapace -0, mutation level ignores 1)"),
-        (Planet::Rustmoor, 2, " (carapace -0, mutation level ignores 1)", " (carapace -0, mutation level ignores 1)"),
+        (
+            Planet::Rustmoor,
+            1,
+            " (carapace 1, mutation level 1 ignores 1: damage -0)",
+            " (carapace 1, mutation level 1 ignores 1: damage -0)",
+        ),
+        (
+            Planet::Rustmoor,
+            2,
+            " (carapace 1, mutation level 2 ignores 1: damage -0)",
+            " (carapace 1, mutation level 2 ignores 1: damage -0)",
+        ),
         (
             Planet::Ironreach,
             2,
-            " (carapace -1, mutation level ignores 2)",
-            " (carapace -0, mutation level ignores 2, minimum 1 damage)",
+            " (carapace 3, mutation level 2 ignores 2: damage -1)",
+            " (carapace 3, mutation level 2 ignores 2: damage -0, minimum 1 damage)",
         ),
-        (Planet::Ironreach, 3, " (carapace -0, mutation level ignores 3)", " (carapace -0, mutation level ignores 3)"),
+        (
+            Planet::Ironreach,
+            3,
+            " (carapace 3, mutation level 3 ignores 3: damage -0)",
+            " (carapace 3, mutation level 3 ignores 3: damage -0)",
+        ),
         (Planet::Fumefen, 0, "", ""),
     ];
     for (planet, level, attack, jab) in cases {

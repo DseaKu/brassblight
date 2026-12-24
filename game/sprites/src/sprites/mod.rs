@@ -10,6 +10,7 @@ pub mod ada;
 pub mod blightling;
 pub mod brask;
 pub mod brassback;
+pub mod cache;
 pub mod cog;
 pub mod cursor;
 pub mod gearhorn;
@@ -43,6 +44,7 @@ pub const ALL: &[(&str, &Sprite)] = &[
     ("sporemaw", &sporemaw::SPRITE),
     ("gearhorn", &gearhorn::SPRITE),
     ("wreck", &wreck::SPRITE),
+    ("cache", &cache::SPRITE),
     ("cursor", &cursor::SPRITE),
     ("highlight", &highlight::SPRITE),
 ];

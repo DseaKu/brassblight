@@ -6,9 +6,10 @@ use crate::wreck::{WRECK_MAX_DISTANCE, WRECK_MIN_DISTANCE, WRECK_SPACING};
 
 const WEST: Hex = Hex::new(-6, 0);
 
-/// `open_game` (plain map, no enemy near, Ada active) with one harpoon wreck at `at`.
+/// `open_game` (plain map, no enemy near, Ada active) with one harpoon wreck at `at` and no supply caches.
 fn wreck_game(at: Hex) -> Game {
     let mut g = open_game();
+    g.caches.clear();
     g.wrecks = vec![Wreck { pos: at, content: Card::Harpoon, salvaged: false }];
     g
 }

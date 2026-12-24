@@ -22,7 +22,7 @@ use brassblight_render::panel::{Click, Style};
 use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
-use brassblight_render::view::{Fog, View, WRECK_SPRITE, legal_actions};
+use brassblight_render::view::{CACHE_SPRITE, Fog, View, WRECK_SPRITE, legal_actions};
 use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
@@ -277,6 +277,7 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::KeyE => Key::EndTurn,
         KeyCode::KeyX => Key::Extract,
         KeyCode::KeyS => Key::Salvage,
+        KeyCode::KeyC => Key::Search,
         KeyCode::KeyF => Key::Repair,
         KeyCode::KeyL => Key::Launch,
         KeyCode::KeyR => Key::Restart,
@@ -414,10 +415,12 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         }
     }
 
-    // Wrecks that are not salvaged, also on unseen hexes: above the fog, below the rings of the legal
-    // actions.
-    for h in view.wreck_marks() {
-        commands.spawn(hex_sprite(layout, h, sprites.get(WRECK_SPRITE), white, 0.95));
+    // Wrecks that are not salvaged and caches that are not searched, also on unseen hexes: above the fog,
+    // below the rings of the legal actions.
+    for (marks, id) in [(view.wreck_marks(), WRECK_SPRITE), (view.cache_marks(), CACHE_SPRITE)] {
+        for h in marks {
+            commands.spawn(hex_sprite(layout, h, sprites.get(id), white, 0.95));
+        }
     }
 
     // Markers for the legal actions of the active unit, and the active unit itself.
@@ -609,6 +612,7 @@ mod tests {
 
     #[test]
     fn m_is_the_market_key_and_p_is_the_planet_key() {
+        assert_eq!(key_of(KeyCode::KeyC), Some(Key::Search));
         assert_eq!(key_of(KeyCode::KeyM), Some(Key::Market));
         assert_eq!(key_of(KeyCode::KeyP), Some(Key::Planet));
     }

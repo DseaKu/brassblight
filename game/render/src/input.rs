@@ -17,6 +17,8 @@ pub enum Key {
     Extract,
     /// `S`: salvage the wreck under the active unit.
     Salvage,
+    /// `C`: search the supply cache under the active unit.
+    Search,
     /// `F` (field repair): the active unit restores HP to itself.
     Repair,
     /// `Q`, `W` and `T` (`MUTATE_KEYS`): bonus 1, 2 and 3 of the open mutation offer of the active unit.
@@ -98,10 +100,18 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
     }
 }
 
+/// The action of a left click on `hex` when `click_action` has none and no card waits for a target: `go` to a
+/// hex that is 2 or more hexes away from the active unit. `Game::act` does it or gives the reason. `None` for
+/// the hex of the active unit and the hexes next to it.
+pub fn far_move(active: Option<Hex>, hex: Hex) -> Option<Action> {
+    active.filter(|here| here.distance(hex) >= 2).map(|_| Action::Go { to: hex })
+}
+
 /// What a key press does, given the active unit's hand and the legal actions. Card keys use the
 /// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
-/// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `F`
+/// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `C`
+/// searches only when `search` is legal, `F`
 /// repairs only when `repair` is legal. `Q`, `W` and `T` take a bonus of the open offer (`offered`).
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
@@ -112,6 +122,10 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
         Key::Salvage => {
             KeyCommand::Nothing("Salvage works only on a wreck (W) that is not salvaged, with 1 AP or more.".to_string())
         }
+        Key::Search if legal.contains(&Action::Search) => KeyCommand::Act(Action::Search),
+        Key::Search => KeyCommand::Nothing(
+            "Search works only on a supply cache (C) that is not searched, with 1 AP or more.".to_string(),
+        ),
         Key::Repair if legal.contains(&Action::Repair) => KeyCommand::Act(Action::Repair),
         Key::Repair => KeyCommand::Nothing(format!(
             "Repair works only with {REPAIR_AP} AP or more, below max HP, and with no awake enemy in sight within \
@@ -180,12 +194,13 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
             clicked(*hex, Some(*card)).then(|| format!("key {n}, click {hex}"))
         }
         Action::Salvage => Some("key S".to_string()),
+        Action::Search => Some("key C".to_string()),
         Action::Repair => Some("key F".to_string()),
         Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
         // The panel line of the bonus also takes a click.
         Action::Mutate { .. } => offered(legal).position(|a| a == action).map(|i| format!("key {}", mutate_key(i + 1))),
-        // Never in the legal list; the renderer has no click for it.
+        // Never in the legal list. A click on a far hex does it (`far_move`).
         Action::Go { .. } => None,
     }
 }
@@ -299,6 +314,27 @@ mod tests {
     }
 
     #[test]
+    fn key_c_searches_only_when_legal() {
+        let legal = vec![Action::Move { to: h(0, -1) }, Action::Search, Action::EndTurn];
+        assert_eq!(key_command(Key::Search, &[], &legal), KeyCommand::Act(Action::Search));
+        assert_eq!(input_hint(&Action::Search, &legal, &UNITS, &[]).as_deref(), Some("key C"));
+        let KeyCommand::Nothing(why) = key_command(Key::Search, &[], &[Action::EndTurn]) else { panic!("a reason") };
+        assert!(why.starts_with("Search works only on a supply cache (C)"), "{why}");
+    }
+
+    #[test]
+    fn a_far_hex_gives_go() {
+        let here = Some(h(0, 0));
+        for hex in [h(2, 0), h(1, 1), h(-7, 3)] {
+            assert_eq!(far_move(here, hex), Some(Action::Go { to: hex }));
+        }
+        for hex in [h(0, 0), h(1, 0), h(0, -1)] {
+            assert_eq!(far_move(here, hex), None);
+        }
+        assert_eq!(far_move(None, h(5, 0)), None);
+    }
+
+    #[test]
     fn key_f_repairs_only_when_legal() {
         let legal = vec![Action::Move { to: h(0, -1) }, Action::Repair, Action::EndTurn];
         assert_eq!(key_command(Key::Repair, &[], &legal), KeyCommand::Act(Action::Repair));
@@ -374,6 +410,7 @@ mod tests {
             if let Some(key) = key.strip_prefix("key ") {
                 let key = match key {
                     "S" => Key::Salvage,
+                    "C" => Key::Search,
                     "F" => Key::Repair,
                     "X" => Key::Extract,
                     "E" => Key::EndTurn,

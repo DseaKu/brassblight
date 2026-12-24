@@ -199,14 +199,26 @@ fn piercer_ignores_1_carapace_point() {
     // (planet, upgrades, mutation level, damage of the attack, note)
     let (rustmoor, ironreach) = (Planet::Rustmoor, Planet::Ironreach);
     let cases = [
-        (rustmoor, vec![], 0, 2, " (carapace -1)"),
-        (rustmoor, vec![Upgrade::Piercer], 0, 3, " (carapace -0, piercer ignores 1)"),
-        (rustmoor, vec![Upgrade::Piercer], 1, 3, " (carapace -0, mutation level ignores 1)"),
-        (rustmoor, vec![Upgrade::Piercer, Upgrade::Piston], 0, 4, " (carapace -0, piercer ignores 1)"),
+        (rustmoor, vec![], 0, 2, " (carapace 1: damage -1)"),
+        (rustmoor, vec![Upgrade::Piercer], 0, 3, " (carapace 1, piercer ignores 1: damage -0)"),
+        (rustmoor, vec![Upgrade::Piercer], 1, 3, " (carapace 1, mutation level 1 ignores 1: damage -0)"),
+        (rustmoor, vec![Upgrade::Piercer, Upgrade::Piston], 0, 4, " (carapace 1, piercer ignores 1: damage -0)"),
         // The Gearhorn has carapace 3, so the mutation level and the piercer can both apply.
-        (ironreach, vec![Upgrade::Piercer], 1, 2, " (carapace -1, mutation level ignores 1, piercer ignores 1)"),
-        (ironreach, vec![Upgrade::Piercer], 2, 3, " (carapace -0, mutation level ignores 2, piercer ignores 1)"),
-        (ironreach, vec![Upgrade::Piercer], 3, 3, " (carapace -0, mutation level ignores 3)"),
+        (
+            ironreach,
+            vec![Upgrade::Piercer],
+            1,
+            2,
+            " (carapace 3, mutation level 1 ignores 1, piercer ignores 1: damage -1)",
+        ),
+        (
+            ironreach,
+            vec![Upgrade::Piercer],
+            2,
+            3,
+            " (carapace 3, mutation level 2 ignores 2, piercer ignores 1: damage -0)",
+        ),
+        (ironreach, vec![Upgrade::Piercer], 3, 3, " (carapace 3, mutation level 3 ignores 3: damage -0)"),
     ];
     for (planet, upgrades, level, damage, note) in cases {
         let mut g = game_on(planet, &upgrades);

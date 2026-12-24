@@ -11,6 +11,7 @@ use crate::rng::Rng;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 /// The content of the wrecks of a map: one wreck for each entry.
 pub const WRECK_CONTENTS: [Card; 3] = [Card::Harpoon, Card::Harpoon, Card::Patch];
@@ -44,50 +45,62 @@ pub fn wreck_rng(seed: u64) -> Rng {
     Rng::new(seed ^ WRECK_SEED)
 }
 
-/// True when `count` more hexes from `free` can join `picks` with `WRECK_SPACING` between all of them.
-fn can_add(picks: &[Hex], free: &[Hex], count: usize) -> bool {
+/// True when `count` more hexes from `free` can join `picks` with `spacing` between all of them.
+fn can_add(picks: &[Hex], free: &[Hex], count: usize, spacing: i32) -> bool {
     if count == 0 {
         return true;
     }
     free.iter().enumerate().any(|(i, h)| {
-        picks.iter().all(|p| p.distance(*h) >= WRECK_SPACING) && {
+        picks.iter().all(|p| p.distance(*h) >= spacing) && {
             let mut more = picks.to_vec();
             more.push(*h);
-            can_add(&more, &free[i + 1..], count - 1)
+            can_add(&more, &free[i + 1..], count - 1, spacing)
         }
     })
 }
 
-/// The wrecks of a map, sorted by hex. Each wreck hex is passable, not a ridge, not in `occupied`,
-/// connected to (0, 0) by a path without rock and ridges, and at a distance from
-/// `WRECK_MIN_DISTANCE` to `WRECK_MAX_DISTANCE` from (0, 0). `rng` selects each hex from all hexes
-/// that keep `WRECK_SPACING` and leave room for the other wrecks. Without such a hex, the spacing is
-/// ignored for this wreck; without a free hex in the distance range, it is the farthest free hex.
+/// The wrecks of a map, sorted by hex, with the hex rules of `pick_spaced`.
 pub fn place(map: &HexMap, occupied: &BTreeSet<Hex>, rng: &mut Rng) -> Vec<Wreck> {
+    let mut contents = WRECK_CONTENTS;
+    rng.shuffle(&mut contents);
+    let picks = pick_spaced(map, occupied, contents.len(), WRECK_MIN_DISTANCE..=WRECK_MAX_DISTANCE, WRECK_SPACING, rng);
+    let mut wrecks: Vec<Wreck> =
+        picks.into_iter().zip(contents).map(|(pos, content)| Wreck { pos, content, salvaged: false }).collect();
+    wrecks.sort_by_key(|w| w.pos);
+    wrecks
+}
+
+/// `count` hexes for wrecks or supply caches, in the order of the picks. Each hex is passable, not a ridge,
+/// not in `occupied`, connected to (0, 0) by a path without rock and ridges, and at a distance in `distances`
+/// from (0, 0). `rng` selects each hex from all hexes that keep `spacing` and leave room for the others.
+/// Without such a hex, the spacing is ignored for this pick; without a free hex in the distance range, it
+/// is the farthest free hex.
+pub(crate) fn pick_spaced(
+    map: &HexMap,
+    occupied: &BTreeSet<Hex>,
+    count: usize,
+    distances: RangeInclusive<i32>,
+    spacing: i32,
+    rng: &mut Rng,
+) -> Vec<Hex> {
     // BTreeMap keys are in `Hex` order, so the choice is deterministic.
     let mut free: Vec<Hex> = map
         .bfs(ORIGIN, |h| map.is_passable(h) && !map.is_high(h))
         .into_keys()
         .filter(|h| !occupied.contains(h) && *h != ORIGIN)
         .collect();
-    let mut contents = WRECK_CONTENTS;
-    rng.shuffle(&mut contents);
     let mut picks: Vec<Hex> = Vec::new();
-    for left in (0..contents.len()).rev() {
-        let near: Vec<Hex> = free
-            .iter()
-            .copied()
-            .filter(|h| (WRECK_MIN_DISTANCE..=WRECK_MAX_DISTANCE).contains(&h.distance(ORIGIN)))
-            .collect();
+    for left in (0..count).rev() {
+        let near: Vec<Hex> = free.iter().copied().filter(|h| distances.contains(&h.distance(ORIGIN))).collect();
         let spaced: Vec<Hex> =
-            near.iter().copied().filter(|h| picks.iter().all(|p| p.distance(*h) >= WRECK_SPACING)).collect();
+            near.iter().copied().filter(|h| picks.iter().all(|p| p.distance(*h) >= spacing)).collect();
         let roomy: Vec<Hex> = spaced
             .iter()
             .copied()
             .filter(|h| {
                 let mut with = picks.clone();
                 with.push(*h);
-                can_add(&with, &spaced, left)
+                can_add(&with, &spaced, left, spacing)
             })
             .collect();
         let pick = match [roomy, spaced, near].into_iter().find(|list| !list.is_empty()) {
@@ -100,10 +113,7 @@ pub fn place(map: &HexMap, occupied: &BTreeSet<Hex>, rng: &mut Rng) -> Vec<Wreck
         free.retain(|h| *h != pick);
         picks.push(pick);
     }
-    let mut wrecks: Vec<Wreck> =
-        picks.into_iter().zip(contents).map(|(pos, content)| Wreck { pos, content, salvaged: false }).collect();
-    wrecks.sort_by_key(|w| w.pos);
-    wrecks
+    picks
 }
 
 #[cfg(test)]

@@ -93,11 +93,17 @@ pub fn wrap_lines(lines: &[Line], cols: usize) -> Vec<Line> {
     lines.iter().flat_map(|l| wrap(&l.text, cols).into_iter().map(|text| Line { text, ..l.clone() })).collect()
 }
 
-/// Cuts `rows` to at most `max` rows. The last row then says how many rows are missing.
+/// Cuts `rows` to at most `max` rows: first the last rows without the mark `Line::keep`, and only then the
+/// last rows with it. The last row then says how many rows are missing.
 pub fn cut_rows(rows: &mut Vec<Line>, max: usize) {
     if rows.len() > max && max > 0 {
         let hidden = rows.len() - (max - 1);
-        rows.truncate(max - 1);
+        for _ in 0..hidden {
+            match rows.iter().rposition(|r| !r.keep) {
+                Some(i) => drop(rows.remove(i)),
+                None => drop(rows.pop()),
+            }
+        }
         rows.push(Line::new(format!("... {hidden} more rows do not fit here."), crate::panel::Style::Bad));
     }
 }
@@ -122,6 +128,18 @@ mod tests {
         assert_eq!(rows.len(), 5);
         cut_rows(&mut rows, 3);
         assert_eq!((rows.len(), rows[2].text.as_str()), (3, "... 3 more rows do not fit here."));
+    }
+
+    #[test]
+    fn cut_rows_removes_the_rows_without_the_keep_mark_first() {
+        let row = |text: &str, keep: bool| Line { keep, ..Line::new(text, Style::Normal) };
+        let mut rows = vec![row("a", false), row("K", true), row("b", false), row("L", true), row("c", false)];
+        cut_rows(&mut rows, 4);
+        let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "K", "L", "... 2 more rows do not fit here."]);
+        let mut rows = vec![row("K", true); 4];
+        cut_rows(&mut rows, 2);
+        assert_eq!((rows.len(), rows[1].text.as_str()), (2, "... 3 more rows do not fit here."));
     }
 
     #[test]

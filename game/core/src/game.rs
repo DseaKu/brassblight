@@ -6,14 +6,15 @@
 //! (see `cards`), personal mutation with bonuses to choose (see `mutation`), complete mutation (a
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
-//! that the squad can salvage for strong cards (see `wreck`), the field repair of a unit
-//! (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
+//! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
+//! cards and perks (see `cache`), the field repair of a unit (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
+use crate::cache::{self, CACHE_CARDS, CACHE_GLYPH, Cache, CacheContent, Perk, Perks, perk_keys};
 use crate::cards::{
-    self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
-    HARPOON_RANGE, JAB_DAMAGE, PATCH_HP, card_keys,
+    self, AIM_BONUS, AIM_MIN_AP, BORE_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE,
+    HARPOON_DAMAGE, HARPOON_RANGE, JAB_DAMAGE, PATCH_HP, SURGE_AP, card_keys,
 };
 use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
@@ -257,6 +258,8 @@ pub enum Action {
     Play { card: Card, target: Option<u32> },
     /// Squad only, on a wreck that is not salvaged: discard the hand and take the cards of the wreck.
     Salvage,
+    /// Squad only, on a supply cache that is not searched: take its cards into the hand, or its perk.
+    Search,
     /// Squad only: the unit restores up to `REPAIR_HP` HP to itself. Not at full HP, and not with an
     /// awake enemy in sight within `DISCARD_RANGE` of it.
     Repair,
@@ -266,7 +269,7 @@ pub enum Action {
     Extract,
     EndTurn,
     /// Squad only: repeated `move` along the shortest known free path toward a known hex, or toward
-    /// a wreck that is not salvaged (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
+    /// an open wreck or supply cache (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
     /// per step). Never listed in the legal actions; see `Game::act`.
     Go { to: Hex },
 }
@@ -278,6 +281,7 @@ impl Action {
     pub const FLANK_AP: u32 = 1;
     pub const ATTACK_AP: u32 = 2;
     pub const SALVAGE_AP: u32 = 1;
+    pub const SEARCH_AP: u32 = 1;
     pub const EXTRACT_AP: u32 = 0;
     pub const MUTATE_AP: u32 = 0;
 
@@ -290,6 +294,7 @@ impl Action {
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
             Action::Salvage => Self::SALVAGE_AP,
+            Action::Search => Self::SEARCH_AP,
             Action::Repair => REPAIR_AP,
             Action::Mutate { .. } => Self::MUTATE_AP,
             Action::Extract => Self::EXTRACT_AP,
@@ -301,13 +306,14 @@ impl Action {
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
-    /// `play patch <unit id>`, `salvage`, `repair`, `mutate <key>`, `extract` or `end_turn`.
+    /// `play patch <unit id>`, `play surge`, `play bore`, `salvage`, `search`, `repair`, `mutate <key>`,
+    /// `extract` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
-        let play_help = "Use 'play aim', 'play brace', 'play jab <unit id>', 'play harpoon <unit id>' or \
-                         'play patch <unit id>', e.g. 'play jab 4'.";
+        let play_help = "Use 'play aim', 'play brace', 'play surge', 'play bore', 'play jab <unit id>', \
+                         'play harpoon <unit id>' or 'play patch <unit id>', e.g. 'play jab 4'.";
         let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
         let mine_help = "Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.";
         let flank_help = "Use 'flank <q> <r>' with the absolute coordinates of a free hex 2 steps away next to an \
@@ -323,6 +329,10 @@ impl Action {
             ["extract", ..] => Err(format!("'{s}': extract takes no arguments. Use 'extract' on a landing-zone hex (L).")),
             ["salvage"] => Ok(Action::Salvage),
             ["salvage", ..] => Err(format!("'{s}': salvage takes no arguments. Use 'salvage' on a wreck ({WRECK_GLYPH}).")),
+            ["search"] => Ok(Action::Search),
+            ["search", ..] => {
+                Err(format!("'{s}': search takes no arguments. Use 'search' on a supply cache ({CACHE_GLYPH})."))
+            }
             ["repair"] => Ok(Action::Repair),
             ["repair", ..] => {
                 Err(format!("'{s}': repair takes no arguments. Use 'repair': the active unit repairs only itself."))
@@ -365,10 +375,10 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, repair, mutate, \
-                 extract, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
-                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'repair', 'mutate hide', \
-                 'extract' or 'end_turn', or 'go 3 -2' to walk toward a known hex or a wreck."
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, \
+                 mutate, extract, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
+                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'search', 'repair', \
+                 'mutate hide', 'extract' or 'end_turn', or 'go 3 -2' to walk toward a known hex, a wreck or a supply cache."
             )),
         }
     }
@@ -385,6 +395,7 @@ impl fmt::Display for Action {
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
             Action::Salvage => write!(f, "salvage"),
+            Action::Search => write!(f, "search"),
             Action::Repair => write!(f, "repair"),
             Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
@@ -395,15 +406,16 @@ impl fmt::Display for Action {
 }
 
 /// What `speed` means, for the rules text, the UNITS header and the MCP instructions. Every unit
-/// has 3 AP (`Stats::max_ap`; one more with Steam Heart) and a move costs 1 AP.
-pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 AP (a unit with Steam Heart has 4 AP) \
-                              and an enemy moves up to 3 hexes per turn (a turned pilot with Steam \
-                              Heart: up to 4)";
+/// has 3 AP (`Stats::max_ap`; one more with Steam Heart and one more with the perk boiler) and a move costs
+/// 1 AP.
+pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 AP (Steam Heart and the perk boiler \
+                              each give 1 more) and an enemy moves up to 3 hexes per turn (a turned pilot \
+                              with Steam Heart or boiler: 1 more for each)";
 
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
 const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex or of a \
-                       wreck, e.g. 'go 3 -2'.";
+                       wreck or a supply cache, e.g. 'go 3 -2'.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -558,10 +570,15 @@ pub struct ActionInfo {
     /// Hit chance in percent for attacks, jabs and harpoons. `None` for all other actions.
     pub hit_chance: Option<u32>,
     /// The damage part of `description` for attacks, jabs and harpoons, for example
-    /// `2 damage (carapace -1)`. `None` for all other actions. For the render mode; not in the JSON,
-    /// because the description has it.
+    /// `2 damage (carapace 1: damage -1)`. `None` for all other actions. For the render mode; not in the
+    /// JSON, because the description has it.
     #[serde(skip)]
     pub damage: Option<String>,
+    /// The warning in `description`, word for word: the mutation after a kill, `[wakes ...]`, an Aim or Bore
+    /// without a later attack, the hand that `salvage` discards, and the AP and cards that `end_turn` loses.
+    /// `None` without a warning. For the render mode, like `damage`.
+    #[serde(skip)]
+    pub warning: Option<String>,
 }
 
 /// The cards of a squad unit as players see them. The draw order stays hidden.
@@ -591,7 +608,7 @@ struct UnitView {
     active: bool,
     /// `null` for enemies (they have no deck).
     cards: Option<CardsView>,
-    /// Squad units: `aimed`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`; a turned
+    /// Squad units: `aimed`, `bore ready`, `braced`. Enemies: `dormant`, `roaming` (the apex) or `hunting`; a turned
     /// pilot has `hunting` and `turned`.
     statuses: Vec<&'static str>,
     /// The personal mutation (`Game::mutation`). `null` for enemies, like the next three fields (but a
@@ -610,6 +627,8 @@ struct UnitView {
     skill: Option<Trait>,
     /// The upgrades of the mech, by key. `null` for enemies that were never a squad unit.
     upgrades: Option<Vec<Upgrade>>,
+    /// The perks of this run, by key. `null` for enemies that were never a squad unit.
+    perks: Option<Vec<Perk>>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -748,6 +767,8 @@ struct Snapshot {
     blight_warnings: Vec<BlightWarning>,
     /// All wrecks, salvaged or not, sorted by hex. The squad knows them from the start.
     wrecks: Vec<Wreck>,
+    /// All supply caches, searched or not, sorted by hex. The squad knows them from the start.
+    caches: Vec<Cache>,
     map_radius: i32,
     vision_range: i32,
     alert_range: i32,
@@ -792,6 +813,8 @@ pub struct Game {
     landing: BTreeSet<Hex>,
     /// The wrecks, sorted by hex (`wreck::place` with its own rng).
     wrecks: Vec<Wreck>,
+    /// The supply caches, sorted by hex (`cache::place` with its own rng).
+    caches: Vec<Cache>,
     /// Enemies destroyed so far.
     kills: u32,
     /// Extracted squad units (id, name), in the order they left.
@@ -959,15 +982,18 @@ impl Game {
         units.push(apex);
 
         // The wrecks use their own rng too. No unit stands on one at the start.
-        let taken: BTreeSet<Hex> = units.iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
+        let mut taken: BTreeSet<Hex> = units.iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
         let wrecks = wreck::place(&map, &taken, &mut wreck::wreck_rng(seed));
+        // The supply caches come last, also with their own rng. A cache is never on a wreck.
+        taken.extend(wrecks.iter().map(|w| w.pos));
+        let caches = cache::place(&map, &taken, kind.carapace, &mut cache::cache_rng(seed));
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
         for (member, e) in squad.iter().zip(&units) {
             let mut deck = Deck::new(&Self::squad_deck(member));
             rng.shuffle(&mut deck.draw);
-            world.entity_mut(*e).insert((deck, Mutation::default()));
+            world.entity_mut(*e).insert((deck, Mutation::default(), Perks::default()));
         }
 
         let mut game = Game {
@@ -990,6 +1016,7 @@ impl Game {
             fog: Fog::default(),
             landing: Self::landing_zone(),
             wrecks,
+            caches,
             kills: 0,
             extracted: Vec::new(),
             blight: 0,
@@ -1246,17 +1273,15 @@ impl Game {
     }
 
     /// The warning at the end of a strike preview when the hit kills `target` and the kill makes the
-    /// mutation of squad unit `me` dangerous. With 12 to 14 after the kill: ` [a kill gives Ada
+    /// mutation of squad unit `me` dangerous. With 12 to 14 after the kill: `[a kill gives Ada
     /// mutation 12: unstable, Regrowth stops]` (the last part only with Regrowth). When the unit then
-    /// turns at its next turn (also because of the blight rise at the next round start): ` [a kill gives
-    /// Ada mutation 15: Ada turns at the start of its next turn, before it can act]`. Else empty.
-    fn kill_warning(&self, me: Entity, target: Entity, damage: u32) -> String {
-        let Some(now) = self.mutation(me).filter(|_| damage >= self.vitals(target).hp) else {
-            return String::new();
-        };
+    /// turns at its next turn (also because of the blight rise at the next round start): `[a kill gives
+    /// Ada mutation 15: Ada turns at the start of its next turn, before it can act]`. Else `None`.
+    fn kill_warning(&self, me: Entity, target: Entity, damage: u32) -> Option<String> {
+        let now = self.mutation(me).filter(|_| damage >= self.vitals(target).hp)?;
         let after = now + KILL_MUTATION;
         if after < MUTATION_LIMIT {
-            return String::new();
+            return None;
         }
         let name = &self.unit(me).name;
         let mut parts: Vec<String> = Vec::new();
@@ -1275,7 +1300,7 @@ impl Game {
             }
             parts.push(format!("{name} turns at the start of its next turn, before it can act"));
         }
-        format!(" [a kill gives {name} mutation {after}: {}]", parts.join(", "))
+        Some(format!("[a kill gives {name} mutation {after}: {}]", parts.join(", ")))
     }
 
     /// The effect of `bonus` for the active unit `e` in the action list. Regrowth shows the mutation
@@ -1484,8 +1509,8 @@ impl Game {
         self.is_apex(target) && self.planet.apex().carapace > 0
     }
 
-    /// ` (carapace -1, mutation level ignores 1)`: the damage that the carapace takes off a hit of `amount` by
-    /// `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
+    /// ` (carapace 1, mutation level 1 ignores 1: damage -0)`: the damage that the carapace takes off a hit of
+    /// `amount` by `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
         if !self.has_carapace(target) {
             return String::new();
@@ -1495,8 +1520,12 @@ impl Game {
     }
 
     /// The damage of a hit with `blow` by `attacker` on `target`, and the note about the carapace:
-    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on an apex with a carapace.
+    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on an apex with a carapace, or
+    /// ` (bore ignores the carapace)` for another blow when `attacker` has played Bore.
     fn blow_damage(&self, attacker: Entity, target: Entity, blow: Blow) -> (u32, String) {
+        if !blow.pierce && self.has_carapace(target) && self.deck(attacker).is_some_and(|d| d.bore) {
+            return (blow.damage, " (bore ignores the carapace)".to_string());
+        }
         if blow.pierce && self.is_apex(target) {
             let note = if self.has_carapace(target) { " (ignores the carapace)" } else { "" };
             return (blow.damage, note.to_string());
@@ -1796,7 +1825,7 @@ impl Game {
         }
     }
 
-    /// Ends the active unit's turn: its unused AP is lost, an unused Aim ends, a squad unit
+    /// Ends the active unit's turn: its unused AP is lost, an unused Aim or Bore ends, a squad unit
     /// discards all unplayed cards when an awake enemy in sight is within `DISCARD_RANGE` of it (logged
     /// as its own event after the end-turn event), and the next unit's turn begins. It keeps them
     /// instead when there is no such enemy (dormant enemies do not count), or when there was none at
@@ -1813,7 +1842,7 @@ impl Game {
             unused
         };
         if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
-            deck.aimed = false;
+            (deck.aimed, deck.bore) = (false, false);
         }
         let msg = if unused > 0 {
             format!("{name} ends the turn ({unused} AP unused, lost).")
@@ -2239,7 +2268,21 @@ impl Game {
                         }
                     }
                     (Card::Brace, None) if deck.braced => reasons.push(format!("{name} is already braced")),
-                    _ => {}
+                    (Card::Bore, None) => {
+                        if deck.bore {
+                            reasons.push(format!("bore is already active for {name}"));
+                        }
+                        if (card.ap_cost()..BORE_MIN_AP).contains(&ap) {
+                            reasons.push(format!(
+                                "{name} has {ap} AP, bore needs {BORE_MIN_AP} or more: it ends with the turn, so AP for an \
+                                 attack or jab must be left after it"
+                            ));
+                        }
+                        if !self.carapace_in_sight() {
+                            reasons.push("bore needs an apex with a carapace in sight".to_string());
+                        }
+                    }
+                    (Card::Brace | Card::Surge, None) => {}
                 }
             }
             Action::Salvage => {
@@ -2253,6 +2296,19 @@ impl Game {
                     Some(w) if w.salvaged => reasons.push(format!("the wreck at {here} is already salvaged")),
                     Some(_) => {}
                     None => reasons.push(format!("{name} at {here} is not on a wreck (see the WRECKS line)")),
+                }
+            }
+            Action::Search => {
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot search");
+                }
+                if ap < Action::SEARCH_AP {
+                    reasons.push(format!("{name} has {ap} AP, a search needs {}", Action::SEARCH_AP));
+                }
+                match self.cache_at(here) {
+                    Some(c) if c.searched => reasons.push(format!("the supply cache at {here} is already searched")),
+                    Some(_) => {}
+                    None => reasons.push(format!("{name} at {here} is not on a supply cache (see the CACHES line)")),
                 }
             }
             Action::Repair => reasons = self.repair_problems(e),
@@ -2433,31 +2489,109 @@ impl Game {
     /// with its content, and the distance and direction from the nearest squad unit (tie: lowest id).
     /// Empty when the game is over.
     fn wrecks_text(&self) -> String {
-        if self.wrecks.is_empty() || self.outcome.is_some() {
+        let part = |w: &Wreck| {
+            if w.salvaged { format!("{} salvaged", w.pos) } else { self.site_text(w.pos, &w.content.to_string()) }
+        };
+        self.sites_line("WRECKS", self.wrecks.iter().map(part).collect())
+    }
+
+    /// `CACHES: (5, -2) 2 surge cards, 5 hexes E of Ada [1]; (-3, 7) searched` with a newline, like
+    /// `wrecks_text`. Empty when the game is over.
+    fn caches_text(&self) -> String {
+        let part = |c: &Cache| {
+            if c.searched { format!("{} searched", c.pos) } else { self.site_text(c.pos, &c.content.to_string()) }
+        };
+        self.sites_line("CACHES", self.caches.iter().map(part).collect())
+    }
+
+    /// The line of the wrecks or caches. Empty without `parts` and when the game is over.
+    fn sites_line(&self, name: &str, parts: Vec<String>) -> String {
+        if parts.is_empty() || self.outcome.is_some() {
             return String::new();
         }
-        let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
-        let parts: Vec<String> = self
-            .wrecks
-            .iter()
-            .map(|w| {
-                if w.salvaged {
-                    return format!("{} salvaged", w.pos);
-                }
-                let head = format!("{} {}", w.pos, w.content);
-                let Some(near) = squad.iter().copied().min_by_key(|e| self.pos(*e).distance(w.pos)) else {
-                    return head;
-                };
-                let (from, who) = (self.pos(near), self.label(near));
-                match (from.distance(w.pos), vision::direction(from, w.pos)) {
-                    (d @ 1.., Some(direction)) => {
-                        format!("{head}, {d} {} {direction} of {who}", if d == 1 { "hex" } else { "hexes" })
-                    }
-                    _ => format!("{head}, {who} stands on it"),
-                }
-            })
-            .collect();
-        format!("WRECKS: {}\n", parts.join("; "))
+        format!("{name}: {}\n", parts.join("; "))
+    }
+
+    /// `(5, -2) harpoon, 5 hexes E of Ada [1]`: the hex and content of an open wreck or cache, and the way
+    /// from the nearest squad unit (tie: lowest id).
+    fn site_text(&self, at: Hex, content: &str) -> String {
+        let head = format!("{at} {content}");
+        let squad = self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad);
+        let Some(near) = squad.min_by_key(|e| (self.pos(*e).distance(at), self.unit(*e).id)) else {
+            return head;
+        };
+        let (from, who) = (self.pos(near), self.label(near));
+        match (from.distance(at), vision::direction(from, at)) {
+            (d @ 1.., Some(direction)) => {
+                format!("{head}, {d} {} {direction} of {who}", if d == 1 { "hex" } else { "hexes" })
+            }
+            _ => format!("{head}, {who} stands on it"),
+        }
+    }
+
+    /// The supply caches, searched or not, sorted by hex.
+    pub fn caches(&self) -> &[Cache] {
+        &self.caches
+    }
+
+    /// The supply cache on hex `h`, searched or not.
+    fn cache_at(&self, h: Hex) -> Option<&Cache> {
+        self.caches.iter().find(|c| c.pos == h)
+    }
+
+    /// True when a supply cache that is not searched is on hex `h`.
+    fn is_open_cache(&self, h: Hex) -> bool {
+        self.cache_at(h).is_some_and(|c| !c.searched)
+    }
+
+    /// True for a hex that `go` accepts also when it is unseen: an open wreck or an open supply cache.
+    fn is_open_site(&self, h: Hex) -> bool {
+        self.is_open_wreck(h) || self.is_open_cache(h)
+    }
+
+    /// True when an apex with a carapace is in sight.
+    fn carapace_in_sight(&self) -> bool {
+        self.apex().is_some_and(|a| self.in_sight(a) && self.has_carapace(a))
+    }
+
+    /// The active squad unit searches the supply cache under it. New cards go to the front of its hand, and
+    /// the old hand stays: the hand limit at the start of the next turn (`Deck::discard_over_limit`) then
+    /// takes the old cards first. A perk changes the stats of the unit. No randomness.
+    fn search(&mut self) -> String {
+        let e = self.active_unit();
+        let (name, here) = (self.unit(e).name.clone(), self.pos(e));
+        let cache = self.caches.iter_mut().find(|c| c.pos == here).expect("a legal search has a cache");
+        cache.searched = true;
+        let content = cache.content;
+        let ap = self.spend_ap(e, Action::SEARCH_AP);
+        let gain = match content {
+            CacheContent::Cards(card) => {
+                let new = [card; CACHE_CARDS];
+                let mut deck = self.deck_mut(e);
+                deck.hand.splice(0..0, new);
+                format!("new cards in hand: {}. Hand: {}", card_keys(&new), card_keys(&deck.hand))
+            }
+            CacheContent::Perk(perk) => {
+                self.add_perk(e, perk);
+                format!("{name} gets the perk {perk} ({}) for this run", perk.effect())
+            }
+        };
+        let msg = format!("{name} searches the supply cache at {here}: {gain}. AP left: {ap}.");
+        self.log(msg.clone());
+        msg
+    }
+
+    /// Gives `perk` to unit `e`. The AP of this turn and the turn order of this round stay as they are.
+    fn add_perk(&mut self, e: Entity, perk: Perk) {
+        self.world.get_mut::<Perks>(e).expect("a squad unit").0.push(perk);
+        let mut s = self.world.get_mut::<Stats>(e).expect("stats");
+        match perk {
+            Perk::Boiler => {
+                s.max_ap += cache::BOILER_AP;
+                s.speed = s.speed.saturating_sub(cache::BOILER_SPEED);
+            }
+            Perk::Barrel => s.range += cache::BARREL_RANGE,
+        }
     }
 
     /// The active squad unit salvages the wreck under it: its hand goes to the discard pile, then it
@@ -2500,8 +2634,8 @@ impl Game {
     /// The hexes a `go` of the active squad unit to `to` steps on, in order (`to` last), or why
     /// there is no such walk. The path is the shortest one found by a breadth-first search in
     /// `Hex::neighbors` order (ties are deterministic) over known hexes (visible or remembered)
-    /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is a wreck that is
-    /// not salvaged, it may be unseen, and the search treats every unseen hex as open (it never reads
+    /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is an open wreck
+    /// or an open supply cache, it may be unseen, and the search treats every unseen hex as open (it never reads
     /// the terrain of an unseen hex). Only known things are named in the reason.
     fn go_path(&self, to: Hex) -> Result<Vec<Hex>, String> {
         let e = self.active_unit();
@@ -2514,9 +2648,9 @@ impl Game {
         if self.unit(e).faction != Faction::Squad {
             return Err(format!("{name} cannot go"));
         }
-        let wreck = self.is_open_wreck(to);
+        let site = self.is_open_site(to);
         let unseen = self.fog.sight(to) == Sight::Unseen;
-        if unseen && !wreck {
+        if unseen && !site {
             return Err(format!("{to} has not been seen yet: go walks only toward a known (visible or remembered) hex"));
         }
         if to == here {
@@ -2535,7 +2669,7 @@ impl Game {
         if let Some(other) = self.unit_at(to).filter(|u| *u != e && self.in_sight(*u)) {
             return Err(format!("{to} is occupied by {}", self.label(other)));
         }
-        let reached = self.go_search_with(e, wreck);
+        let reached = self.go_search_with(e, site);
         if !reached.contains_key(&to) {
             return Err(self.go_blocked_reason(to));
         }
@@ -2553,15 +2687,15 @@ impl Game {
         Ok(path)
     }
 
-    /// Why `go` finds no path to the free hex `to` (known, or a wreck: then unseen hexes are open).
+    /// Why `go` finds no path to the free hex `to` (known, or an open wreck or cache: then unseen hexes are open).
     /// Each check lifts one kind of block of the `go` search; the first check that opens a path gives the reason: units in sight,
     /// ridges, hexes not seen yet, then rock. With no single reason the general text.
     /// Uses only what the squad knows (known terrain, units in sight). One short sentence.
     fn go_blocked_reason(&self, to: Hex) -> String {
         let e = self.active_unit();
-        let wreck = self.is_open_wreck(to);
+        let site = self.is_open_site(to);
         let seen = |h: Hex| self.fog.sight(h) != Sight::Unseen;
-        let known = |h: Hex| wreck || seen(h);
+        let known = |h: Hex| site || seen(h);
         // The terrain checks pass on unseen hexes, so they never read hidden terrain.
         let no_rock = |h: Hex| !seen(h) || self.map.is_passable(h);
         let no_ridge = |h: Hex| !seen(h) || !self.map.is_high(h);
@@ -2595,7 +2729,7 @@ impl Game {
         self.go_search_with(e, false)
     }
 
-    /// The `go` search from unit `e`. With `through_unseen` (the way to a wreck) every unseen hex is
+    /// The `go` search from unit `e`. With `through_unseen` (the way to a wreck or a cache) every unseen hex is
     /// open, whatever its terrain is: the terrain of an unseen hex is never read.
     fn go_search_with(&self, e: Entity, through_unseen: bool) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
         let open = |h: Hex| match self.fog.sight(h) {
@@ -2944,6 +3078,16 @@ impl Game {
                         }
                         continue;
                     }
+                    Card::Surge => {
+                        out.push(Action::Play { card, target: None });
+                        continue;
+                    }
+                    Card::Bore => {
+                        if !deck.bore && ap >= BORE_MIN_AP && self.carapace_in_sight() {
+                            out.push(Action::Play { card, target: None });
+                        }
+                        continue;
+                    }
                     Card::Jab => self.foes_in_range(e, Self::JAB_RANGE),
                     Card::Harpoon => self.foes_in_range(e, HARPOON_RANGE),
                     Card::Patch => self.patch_targets(e),
@@ -2953,6 +3097,9 @@ impl Game {
         }
         if ap >= Action::SALVAGE_AP && self.unit(e).faction == Faction::Squad && self.is_open_wreck(here) {
             out.push(Action::Salvage);
+        }
+        if ap >= Action::SEARCH_AP && self.unit(e).faction == Faction::Squad && self.is_open_cache(here) {
+            out.push(Action::Search);
         }
         // Only squad units repair, so enemies and turned pilots never get it.
         if self.can_repair(e) {
@@ -2967,38 +3114,69 @@ impl Game {
     }
 
     /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20).`,
-    /// with the `kill_warning` at the end when the hit can kill. Then the hit chance, and the damage part of
-    /// the text (`ActionInfo::damage`).
-    fn strike_description(&self, verb: &str, me: Entity, t: Entity, blow: Blow) -> (String, HitChance, String) {
+    /// without the `kill_warning`. Then the hit chance, the damage part of the text (`ActionInfo::damage`) and
+    /// the `kill_warning` when the hit can kill.
+    fn strike_description(
+        &self,
+        verb: &str,
+        me: Entity,
+        t: Entity,
+        blow: Blow,
+    ) -> (String, HitChance, String, Option<String>) {
         let hit = self.hit_chance(me, t);
         let (dmg, carapace) = self.blow_damage(me, t, blow);
         let damage = format!("{dmg} damage{carapace}");
         let text = format!(
-            "{verb} {} at {}, distance {}, HP {}/{}, {damage}, {}.{}",
+            "{verb} {} at {}, distance {}, HP {}/{}, {damage}, {}.",
             self.label(t),
             self.pos(t),
             self.pos(me).distance(self.pos(t)),
             self.vitals(t).hp,
             self.stats(t).max_hp,
-            hit.describe(),
-            self.kill_warning(me, t, dmg)
+            hit.describe()
         );
-        (text, hit, damage)
+        (text, hit, damage, self.kill_warning(me, t, dmg))
     }
 
-    /// ` [wakes Blightling f]` when a squad unit on `to` would wake a dormant or roaming enemy in
-    /// sight (within `ALERT_RANGE`), with every such enemy by id. Empty otherwise. A dormant enemy
+    /// The warning of a card for a later attack (aim or bore) of `me`: the AP after it cannot pay for an
+    /// attack, else no enemy (for bore: not the apex) is in attack range from here. No warning for an aim
+    /// with a harpoon in the hand that has a target.
+    fn later_attack_warning(&self, me: Entity, card: Card) -> Option<String> {
+        if !card.needs_later_attack() {
+            return None;
+        }
+        let harpoon = self.deck(me).is_some_and(|d| d.hand.contains(&Card::Harpoon))
+            && !self.foes_in_range(me, HARPOON_RANGE).is_empty();
+        if card == Card::Aim && harpoon {
+            return None;
+        }
+        let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
+        let in_range = self.foes_in_range(me, self.stats(me).range);
+        let target = if card == Card::Bore { in_range.contains(&APEX_ID) } else { !in_range.is_empty() };
+        if after < Action::ATTACK_AP {
+            Some(format!("[AP after this card: {after}; attack costs {}]", Action::ATTACK_AP))
+        } else if !target {
+            Some(format!("[no target in range now: {card} ends with this turn]"))
+        } else {
+            None
+        }
+    }
+
+    /// `[wakes Blightling f]` when a squad unit on `to` would wake a dormant or roaming enemy in
+    /// sight (within `ALERT_RANGE`), with every such enemy by id. `None` otherwise. A dormant enemy
     /// out of sight is never named.
-    fn wake_mark(&self, to: Hex) -> String {
+    fn wake_mark(&self, to: Hex) -> Option<String> {
         let names: Vec<String> = self
             .enemies_in_sight()
             .into_iter()
             .filter(|e| self.is_unaware(*e) && self.pos(*e).distance(to) <= Self::ALERT_RANGE)
             .map(|e| self.unit(e).name.clone())
             .collect();
-        if names.is_empty() { String::new() } else { format!(" [wakes {}]", names.join(", ")) }
+        (!names.is_empty()).then(|| format!("[wakes {}]", names.join(", ")))
     }
 
+    /// The legal actions of the active unit with their texts. Each warning has one source: `description`
+    /// contains `ActionInfo::warning` word for word.
     pub fn legal_actions(&self) -> Vec<ActionInfo> {
         let apex_name = self.apex_name();
         if self.outcome.is_some() {
@@ -3009,6 +3187,14 @@ impl Game {
             .into_iter()
             .map(|a| {
                 let (mut hit_chance, mut damage) = (None, None);
+                // `mark` is a warning at the end of the description, `inner` a warning inside of it.
+                let (mut mark, mut inner) = (None, None);
+                let mut strike = |verb: &str, target: u32, blow: Blow| {
+                    let t = self.entity_by_id(target).expect("the target of a legal action");
+                    let (text, hit, dmg, kill) = self.strike_description(verb, me, t, blow);
+                    (hit_chance, damage, mark) = (Some(hit.chance), Some(dmg), kill);
+                    text
+                };
                 let mut description = match &a {
                     Action::Move { to } => {
                         let t = self.map.get(*to).expect("tile");
@@ -3029,23 +3215,10 @@ impl Game {
                         self.flank_via(me, *to).expect("a legal flank has a via hex"),
                         self.flank_targets_text(me, *to)
                     ),
-                    Action::Attack { target } => {
-                        let t = self.entity_by_id(*target).expect("attack target");
-                        let (text, hit, dmg) = self.strike_description("Attack", me, t, Blow::attack(self.stats(me)));
-                        (hit_chance, damage) = (Some(hit.chance), Some(dmg));
-                        text
-                    }
-                    Action::Play { card: Card::Jab, target: Some(target) } => {
-                        let t = self.entity_by_id(*target).expect("jab target");
-                        let (text, hit, dmg) = self.strike_description("Jab", me, t, Blow::JAB);
-                        (hit_chance, damage) = (Some(hit.chance), Some(dmg));
-                        text
-                    }
+                    Action::Attack { target } => strike("Attack", *target, Blow::attack(self.stats(me))),
+                    Action::Play { card: Card::Jab, target: Some(target) } => strike("Jab", *target, Blow::JAB),
                     Action::Play { card: Card::Harpoon, target: Some(target) } => {
-                        let t = self.entity_by_id(*target).expect("harpoon target");
-                        let (text, hit, dmg) = self.strike_description("Harpoon", me, t, Blow::HARPOON);
-                        (hit_chance, damage) = (Some(hit.chance), Some(dmg));
-                        text
+                        strike("Harpoon", *target, Blow::HARPOON)
                     }
                     Action::Play { card: Card::Patch, target: Some(target) } => {
                         let t = self.entity_by_id(*target).expect("patch target");
@@ -3060,11 +3233,8 @@ impl Game {
                     Action::Salvage => {
                         let content = self.wreck_at(self.pos(me)).expect("a legal salvage has a wreck").content;
                         let hand = self.deck(me).map(|d| d.hand.as_slice()).unwrap_or_default();
-                        let old = if hand.is_empty() {
-                            String::new()
-                        } else {
-                            format!("discard the hand ({}), then ", card_keys(hand))
-                        };
+                        inner = (!hand.is_empty()).then(|| format!("discard the hand ({})", card_keys(hand)));
+                        let old = inner.as_ref().map(|text| format!("{text}, then ")).unwrap_or_default();
                         format!(
                             "Salvage the wreck: {old}take {} into the hand. The new cards stay in the deck of this unit \
                              for the run. {:+} squad minerals.",
@@ -3072,6 +3242,19 @@ impl Game {
                             gear::SALVAGE_MINERALS
                         )
                     }
+                    Action::Search => match self.cache_at(self.pos(me)).expect("a legal search has a cache").content {
+                        CacheContent::Cards(card) => format!(
+                            "Search the supply cache: take {} into the hand; the old hand stays. The new cards stay in the \
+                             deck of this unit for the run. With more than {HAND_SIZE} cards in hand at the start of its \
+                             next turn, the unit keeps the first {HAND_SIZE} (the new cards are first).",
+                            card_keys(&[card; CACHE_CARDS])
+                        ),
+                        CacheContent::Perk(perk) => format!(
+                            "Search the supply cache: {} gets the perk {perk} ({}) for this run.",
+                            self.unit(me).name,
+                            perk.effect()
+                        ),
+                    },
                     Action::Repair => format!(
                         "Repair {}: {:+} HP (HP {}/{} now).",
                         self.label(me),
@@ -3080,22 +3263,8 @@ impl Game {
                         self.stats(me).max_hp
                     ),
                     Action::Play { card, .. } => {
-                        let mut text = card.rules_text();
-                        // A card for a later attack (aim) warns when the AP after it cannot pay
-                        // for an attack, else when no enemy in sight is in range from here. A harpoon
-                        // in the hand with a target needs no warning.
-                        let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
-                        let harpoon = self.deck(me).is_some_and(|d| d.hand.contains(&Card::Harpoon))
-                            && !self.foes_in_range(me, HARPOON_RANGE).is_empty();
-                        if harpoon {
-                            return ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description: text, hit_chance, damage };
-                        }
-                        if card.needs_later_attack() && after < Action::ATTACK_AP {
-                            text += &format!(" [AP after this card: {after}; attack costs {}]", Action::ATTACK_AP);
-                        } else if card.needs_later_attack() && self.foes_in_range(me, self.stats(me).range).is_empty() {
-                            text += &format!(" [no target in range now: {card} ends with this turn]");
-                        }
-                        text
+                        mark = self.later_attack_warning(me, *card);
+                        card.rules_text()
                     }
                     Action::Mutate { bonus } => {
                         format!("Choose the bonus {}: {}.", bonus.name(), self.bonus_effect_now(me, *bonus))
@@ -3116,12 +3285,20 @@ impl Game {
                         if let ap @ 1.. = self.vitals(me).ap {
                             notes.push(format!("{ap} AP unused, lost"));
                         }
+                        // Cards that the unit keeps are no loss, so they are not in the warning.
+                        let mut kept = None;
                         if !hand.is_empty() {
-                            notes.push(match self.hand_fate(self.vitals(me).ap) {
-                                HandFate::Discard => format!("unplayed cards discarded: {}", card_keys(hand)),
-                                fate => format!("{}, unplayed cards kept: {}", fate.reason(), card_keys(hand)),
-                            });
+                            match self.hand_fate(self.vitals(me).ap) {
+                                HandFate::Discard => {
+                                    notes.push(format!("unplayed cards discarded: {}", card_keys(hand)));
+                                }
+                                fate => {
+                                    kept = Some(format!("{}, unplayed cards kept: {}", fate.reason(), card_keys(hand)));
+                                }
+                            }
                         }
+                        inner = (!notes.is_empty()).then(|| notes.join("; "));
+                        notes.extend(kept);
                         if notes.is_empty() {
                             "End the turn of the active unit.".to_string()
                         } else {
@@ -3134,9 +3311,13 @@ impl Game {
                 // Moves into the alert range of a dormant enemy in sight say so (go never: its
                 // result already names the enemy that woke).
                 if let Action::Move { to } | Action::Climb { to } | Action::Flank { to } = &a {
-                    description += &self.wake_mark(*to);
+                    mark = self.wake_mark(*to);
                 }
-                ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance, damage }
+                if let Some(mark) = &mark {
+                    description += &format!(" {mark}");
+                }
+                let warning = mark.or(inner);
+                ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance, damage, warning }
             })
             .collect()
     }
@@ -3178,6 +3359,11 @@ impl Game {
                     Card::Aim if deck.aimed => Some("aim is already active".to_string()),
                     Card::Aim if ap < AIM_MIN_AP => Some(format!("aim needs {AIM_MIN_AP} AP")),
                     Card::Brace if deck.braced => Some("brace is already active".to_string()),
+                    Card::Bore if deck.bore => Some("bore is already active".to_string()),
+                    Card::Bore if !self.carapace_in_sight() => {
+                        Some("bore needs an apex with a carapace in sight".to_string())
+                    }
+                    Card::Bore if ap < BORE_MIN_AP => Some(format!("bore needs {BORE_MIN_AP} AP")),
                     _ if ap < card.ap_cost() => Some(format!("{card} costs {} AP", card.ap_cost())),
                     _ => None,
                 };
@@ -3202,8 +3388,13 @@ impl Game {
         if (1..Action::ATTACK_AP).contains(&ap) {
             let mut line = format!("NOTE: {ap} AP left; an attack costs {}.", Action::ATTACK_AP);
             let mut by_cost: std::collections::BTreeMap<u32, Vec<&str>> = std::collections::BTreeMap::new();
-            // Aim is left out: it is not legal with so few AP.
-            for card in deck.hand.iter().filter(|c| **c != Card::Aim || ap >= AIM_MIN_AP) {
+            // Aim and Bore are left out: they are not legal with so few AP.
+            let min_ap = |c: &Card| match c {
+                Card::Aim => AIM_MIN_AP,
+                Card::Bore => BORE_MIN_AP,
+                _ => c.ap_cost(),
+            };
+            for card in deck.hand.iter().filter(|c| ap >= min_ap(c)) {
                 let keys = by_cost.entry(card.ap_cost()).or_default();
                 if card.ap_cost() <= ap && !keys.contains(&card.key()) {
                     keys.push(card.key());
@@ -3543,6 +3734,22 @@ impl Game {
                         self.log(msg.clone());
                         msg
                     }
+                    Card::Surge => {
+                        let ap = self.spend_ap(e, card.ap_cost()) + SURGE_AP;
+                        self.world.get_mut::<Vitals>(e).expect("vitals").ap = ap;
+                        let msg = format!("{name} plays Surge: {SURGE_AP:+} AP in this turn. AP left: {ap}.");
+                        self.log(msg.clone());
+                        msg
+                    }
+                    Card::Bore => {
+                        self.deck_mut(e).bore = true;
+                        let ap = self.spend_ap(e, card.ap_cost());
+                        let msg = format!(
+                            "{name} plays Bore: the next attack or jab of {name} this turn ignores the full carapace. AP left: {ap}."
+                        );
+                        self.log(msg.clone());
+                        msg
+                    }
                     Card::Brace => {
                         self.deck_mut(e).braced = true;
                         let ap = self.spend_ap(e, card.ap_cost());
@@ -3555,6 +3762,7 @@ impl Game {
                 }
             }
             Action::Salvage => self.salvage(),
+            Action::Search => self.search(),
             Action::Repair => self.repair(),
             Action::Mutate { bonus } => self.mutate(bonus),
             Action::Extract => self.extract(),
@@ -3565,13 +3773,17 @@ impl Game {
 
     /// An attack, jab or harpoon by `e` on `t` with `blow` (less damage on a unit with Scale Plates
     /// and on the apex, see `blow_damage`) that costs `cost` AP, hit or miss.
-    /// Uses up an Aim of `e`. Logs and returns the event, for example
+    /// Uses up an Aim of `e`, and a Bore when the blow is an attack or a jab. Logs and returns the event, for example
     /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 0.`
     fn strike(&mut self, e: Entity, t: Entity, verb: &str, blow: Blow, cost: u32) -> String {
         let name = self.unit(e).name.clone();
         let hit = self.hit_chance(e, t);
+        // Before Bore ends below.
+        let (dmg, carapace) = self.blow_damage(e, t, blow);
         if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
             deck.aimed = false;
+            // A harpoon ignores the carapace by itself, so it does not use up a Bore.
+            deck.bore &= blow.pierce;
         }
         let ap = self.spend_ap(e, cost);
         let roll = self.roll_percent();
@@ -3582,7 +3794,6 @@ impl Game {
             self.log(msg.clone());
             return msg;
         }
-        let (dmg, carapace) = self.blow_damage(e, t, blow);
         let hp = self.damage(t, dmg);
         let max_hp = self.stats(t).max_hp;
         let msg = format!("{head}, HIT for {dmg} damage{carapace}. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
@@ -3656,8 +3867,9 @@ impl Game {
             Action::ATTACK_AP
         );
         let lethal = |enemy: Entity, unit: Entity| if self.is_lethal(enemy, unit) { " (lethal)" } else { "" };
-        // A turned pilot with Steam Heart (4 AP): the plan shows only its first attack.
-        let extra_ap = |e: Entity| self.stats(e).max_ap >= 2 * Action::ATTACK_AP;
+        // A turned pilot with Steam Heart or boiler (4 or 5 AP): the plan shows only its first attack.
+        let max_ap = |e: Entity| self.stats(e).max_ap;
+        let extra_ap = |e: Entity| max_ap(e) >= 2 * Action::ATTACK_AP;
         if threats.is_empty() {
             out += "  No enemy in sight.\n";
         }
@@ -3683,7 +3895,12 @@ impl Game {
                 out += &format!(
                     "{head}: no squad unit in range {}; it walks toward the nearest squad unit{}.\n",
                     self.stats(t.enemy).range,
-                    if extra_ap(t.enemy) { " and can attack after 2 steps (4 AP)" } else { "" }
+                    if extra_ap(t.enemy) {
+                        let ap = max_ap(t.enemy);
+                        format!(" and can attack after {} steps ({ap} AP)", (ap - Action::ATTACK_AP) / Action::MOVE_AP)
+                    } else {
+                        String::new()
+                    }
                 );
                 continue;
             };
@@ -3711,8 +3928,10 @@ impl Game {
                 .filter(|(u, _)| *u != target)
                 .map(|(u, h)| format!("{} {}{}", self.label(*u), h.describe(), lethal(t.enemy, *u)))
                 .collect();
-            if extra_ap(t.enemy) && t.move_to.is_none() {
-                line += "; it can attack 2 times (4 AP)";
+            let step_ap = if t.move_to.is_some() { Action::MOVE_AP } else { 0 };
+            let attacks = max_ap(t.enemy).saturating_sub(step_ap) / Action::ATTACK_AP;
+            if attacks > 1 {
+                line += &format!("; it can attack {attacks} times ({} AP)", max_ap(t.enemy));
             }
             if !others.is_empty() {
                 line += &format!("; also in range: {}", others.join(", "));
@@ -3840,9 +4059,10 @@ impl Game {
             format!(
                 "CARAPACE: each squad hit on it (attack or jab) does {} less damage; each mutation \
                  level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
-                 more; the minimum is {} damage; '(carapace -N)' in an attack is the damage that the carapace takes off; \
-                 'mutation level ignores M' and 'piercer ignores P' are the carapace points that the attacker ignores, and \
-                 'minimum {} damage' shows that the minimum applies; a harpoon (see WRECK SALVAGE) ignores the carapace. \
+                 more; the minimum is {} damage; '(carapace C, mutation level L ignores M, piercer ignores P: damage -N)' \
+                 in an attack: C is the carapace, M and P are the carapace points that the attacker ignores, and N is the \
+                 damage that the carapace takes off; 'minimum {} damage' shows that the minimum applies; a harpoon (see \
+                 WRECK SALVAGE) and the attack or jab after the card bore (see SUPPLY CACHES) ignore the full carapace. \
                  The HP of the apex does not change its carapace. So grow before you hunt: an attack ({} damage) does {} \
                  damage at mutation level {}.",
                 kind.carapace,
@@ -3896,6 +4116,26 @@ impl Game {
             wreck::WRECK_MAX_DISTANCE,
             Action::SALVAGE_AP,
             gear::SALVAGE_MINERALS
+        )
+    }
+
+    /// `SUPPLY CACHES: ...`: the caches, the search action and the perks, built from the constants. The new
+    /// cards are in the CARDS line.
+    fn cache_rules(&self) -> String {
+        let perks: Vec<String> = Perk::ALL.into_iter().map(|p| format!("{p} = {}", p.effect())).collect();
+        format!(
+            "SUPPLY CACHES: {} supply caches lie {} to {} hexes from (0, 0) (map '{CACHE_GLYPH}'). The CACHES line shows \
+             each one from the start: its hex, its content, and the distance and direction from the nearest squad unit. \
+             'go q r' accepts the hex of a cache that is not searched, like a wreck. On the cache, 'search' ({} AP, squad \
+             only, one time for each cache): 2 caches hold cards: the unit takes {CACHE_CARDS} copies into its hand and \
+             keeps its old hand (at the start of its next turn it keeps the first {HAND_SIZE} cards; the new cards are \
+             first); they stay in its deck for the run; for surge and bore see CARDS; 2 caches hold a perk for the unit \
+             that searches: {}. Cards and perks last only for this run. A turned pilot keeps its perks.\n",
+            cache::CACHE_COUNT,
+            cache::CACHE_MIN_DISTANCE,
+            cache::CACHE_MAX_DISTANCE,
+            Action::SEARCH_AP,
+            perks.join("; ")
         )
     }
 
@@ -4009,6 +4249,7 @@ impl Game {
                     mech: self.world.get::<Model>(*e).copied(),
                     skill: self.world.get::<Trait>(*e).copied(),
                     upgrades: self.world.get::<Upgrades>(*e).map(|u| u.0.clone()),
+                    perks: self.world.get::<Perks>(*e).map(|p| p.0.clone()),
                 }
             })
             .collect();
@@ -4066,6 +4307,7 @@ impl Game {
             far_sign: self.far_sign(),
             blight_warnings: self.blight_warnings(),
             wrecks: self.wrecks.clone(),
+            caches: self.caches.clone(),
             map_radius: self.map.radius,
             vision_range: VISION_RANGE,
             alert_range: Self::ALERT_RANGE,
@@ -4082,7 +4324,7 @@ impl Game {
         serde_json::to_value(snap).expect("snapshot")
     }
 
-    /// Squad units: `aimed`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting` (a
+    /// Squad units: `aimed`, `bore ready`, `braced` (from the deck). Enemies: `dormant`, `roaming` or `hunting` (a
     /// turned pilot: `hunting`, `turned`).
     fn statuses(&self, e: Entity) -> Vec<&'static str> {
         match self.deck(e) {
@@ -4095,7 +4337,7 @@ impl Game {
     }
 
     /// The text-map glyph of hex `h`: a unit in sight, else `W` on a wreck that is not salvaged (also
-    /// on an unseen hex), else `L` on the landing zone, else the terrain (full glyph when visible,
+    /// on an unseen hex), else `C` on a supply cache that is not searched (also unseen), else `L` on the landing zone, else the terrain (full glyph when visible,
     /// remembered glyph when remembered), else a space (unseen).
     fn map_glyph(&self, h: Hex) -> char {
         if let Some(e) = self.unit_at(h).filter(|e| self.in_sight(*e)) {
@@ -4103,6 +4345,9 @@ impl Game {
         }
         if self.is_open_wreck(h) {
             return WRECK_GLYPH;
+        }
+        if self.is_open_cache(h) {
+            return CACHE_GLYPH;
         }
         if self.is_landing(h) {
             return 'L';
@@ -4169,7 +4414,8 @@ impl Game {
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
-             into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE); \
+             into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE, and a \
+             supply cache, see SUPPLY CACHES); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -4184,6 +4430,7 @@ impl Game {
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
              salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
+             search = {} AP, squad only, on a supply cache ({CACHE_GLYPH}) that is not searched (see SUPPLY CACHES); \
              repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself (a pilot \
              with the trait mechanic: up to {MECHANIC_REPAIR_HP} HP), not above its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
              unit (a dormant enemy does not count); \
@@ -4205,6 +4452,7 @@ impl Game {
             cards::CARD_AP,
             Action::ATTACK_AP,
             Action::SALVAGE_AP,
+            Action::SEARCH_AP,
             Action::MUTATE_AP,
             Action::EXTRACT_AP
         );
@@ -4215,6 +4463,7 @@ impl Game {
         out += &self.vision_rules();
         out += &self.apex_rules();
         out += &self.wreck_rules();
+        out += &self.cache_rules();
         out += &Self::blight_rules();
         out += &self.material_rules();
         out += &format!(
@@ -4248,6 +4497,8 @@ impl Game {
             // Padded columns: Faction (Debug) and Hex (Display) ignore width flags, so format them first.
             let faction = format!("{:?}", u.faction);
             let pos = self.pos(*e).to_string();
+            // Only the active unit has AP that it can use now; the others get theirs at their next turn.
+            let ap = if Some(*e) == active { v.ap.to_string() } else { "-".to_string() };
             // The map draws the unit over its hex, so the terrain under it is listed here.
             out += &format!(
                 "  [{}] {:<12} {:<5} map '{}' at {:<8} on {:<5}  HP {:>2}/{:<2}  AP {}/{}  speed {}  damage {}  range {}{}\n",
@@ -4259,7 +4510,7 @@ impl Game {
                 self.terrain_under(*e).name(),
                 v.hp,
                 s.max_hp,
-                v.ap,
+                ap,
                 s.max_ap,
                 s.speed,
                 s.damage,
@@ -4290,6 +4541,10 @@ impl Game {
             if let Some(Upgrades(list)) = self.world.get::<Upgrades>(*e).filter(|u| !u.0.is_empty()) {
                 out += &format!("      upgrades: {}\n", upgrade_keys(list));
             }
+            // The perks of this run; no line without one.
+            if let Some(Perks(list)) = self.world.get::<Perks>(*e).filter(|p| !p.0.is_empty()) {
+                out += &format!("      perks: {}\n", perk_keys(list));
+            }
         }
         let hidden = self.units.iter().filter(|e| !self.in_sight(**e)).count();
         if hidden > 0 && self.outcome.is_none() {
@@ -4316,6 +4571,8 @@ impl Game {
         out += &self.apex_sign_text();
         // The crash sites, known from the start.
         out += &self.wrecks_text();
+        // The supply caches, known from the start too.
+        out += &self.caches_text();
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
                 the first glyph of a row is the first q listed)\n";
@@ -4324,7 +4581,8 @@ impl Game {
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
              b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
              {apex_name} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
-             not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the UNITS list shows the terrain under each unit; \
+             not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH})   {CACHE_GLYPH} supply cache, not searched \
+             (passable, not a ridge; a unit on it hides the {CACHE_GLYPH}); the UNITS list shows the terrain under each unit; \
              repair ({REPAIR_AP} AP, {:+} HP for the active unit itself) needs no special hex\n",
             active.map_or(REPAIR_HP, |e| self.repair_max(e))
         );
@@ -4665,6 +4923,9 @@ impl Game {
             if let Some(upgrades) = self.world.get::<Upgrades>(*e) {
                 copy.insert(upgrades.clone());
             }
+            if let Some(perks) = self.world.get::<Perks>(*e) {
+                copy.insert(perks.clone());
+            }
             if let Some(model) = self.world.get::<Model>(*e) {
                 copy.insert(*model);
             }
@@ -4703,6 +4964,7 @@ impl Game {
             fog: self.fog.clone(),
             landing: self.landing.clone(),
             wrecks: self.wrecks.clone(),
+            caches: self.caches.clone(),
             kills: self.kills,
             extracted: self.extracted.clone(),
             blight: self.blight,
@@ -4744,6 +5006,9 @@ mod tests {
 
     /// Slice 14: the mech models and the traits of the market in an expedition.
     mod market_tests;
+
+    /// Slice 18: supply caches, `search`, surge, bore, perks, `ActionInfo::warning`.
+    mod cache_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -5428,8 +5693,8 @@ mod tests {
                 "unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
                  exception: on a landing-zone hex it goes on at 0 AP when the unit started this turn outside the \
                  landing zone or the Brassback is dead (then use extract or end_turn); speed only sets the turn order; \
-                 every unit has 3 AP (a unit with Steam Heart has 4 AP) and an enemy moves up to 3 hexes per turn (a \
-                 turned pilot with Steam Heart: up to 4)."
+                 every unit has 3 AP (Steam Heart and the perk boiler each give 1 more) and an enemy moves up to 3 \
+                 hexes per turn (a turned pilot with Steam Heart or boiler: 1 more for each)."
             ),
             "{rules}"
         );
@@ -6081,7 +6346,9 @@ mod tests {
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
             assert!(
-                err.contains("move, climb, mine, flank, go, attack, play, salvage, repair, mutate, extract, end_turn"),
+                err.contains(
+                    "move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, end_turn"
+                ),
                 "{err}"
             );
             assert!(err.contains("'climb 1 -1'"), "{err}");
@@ -6819,7 +7086,7 @@ mod tests {
             Action::Flank { .. } => 3,
             Action::Attack { .. } => 4,
             Action::Play { .. } => 5,
-            Action::Salvage => 6,
+            Action::Salvage | Action::Search => 6,
             Action::Repair => 7,
             Action::Extract => 8,
             Action::EndTurn => 9,
@@ -7829,7 +8096,8 @@ mod tests {
 
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
-        let verbs = "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, repair, mutate, extract, end_turn.";
+        let verbs =
+            "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, end_turn.";
         assert!(err.contains(verbs), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
@@ -8174,7 +8442,7 @@ mod tests {
         assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
 
         // Right after SQUAD MATERIALS: the header, one line per enemy by id, the SIGNS or FAR SIGN line
-        // of the hidden enemies, the WRECKS line, a blank line, MAP.
+        // of the hidden enemies, the WRECKS and CACHES lines, a blank line, MAP.
         let minerals = lines.iter().position(|l| l.starts_with("SQUAD MATERIALS:")).expect("SQUAD MATERIALS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(minerals < header && header < map, "{text}");
@@ -8183,7 +8451,8 @@ mod tests {
         let sign = if g.signs().is_empty() { "FAR SIGN: " } else { "SIGNS: " };
         assert!(lines[header + 4].starts_with(sign), "{text}");
         assert!(lines[header + 5].starts_with("WRECKS: "), "{text}");
-        assert_eq!(lines[header + 6..map], [""], "{text}");
+        assert!(lines[header + 6].starts_with("CACHES: "), "{text}");
+        assert_eq!(lines[header + 7..map], [""], "{text}");
 
         // JSON: one entry per living enemy, by id.
         let snap = g.snapshot();
@@ -9479,6 +9748,7 @@ mod tests {
             "SENSING:",
             "APEX:",
             "WRECK SALVAGE:",
+            "SUPPLY CACHES:",
             "BLIGHT:",
             "TURNING:",
             "MUTATION:",

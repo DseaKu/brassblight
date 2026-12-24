@@ -3,7 +3,7 @@
 //! change of the state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the
 //! text mode.
 
-use crate::input::{Key, KeyCommand, click_action, key_command};
+use crate::input::{Key, KeyCommand, click_action, far_move, key_command};
 use crate::map_layout;
 use crate::panel::Click;
 use crate::rows::screen_rows;
@@ -300,8 +300,11 @@ impl Session {
         let Some(game) = self.campaign.expedition() else {
             return;
         };
-        let units: Vec<(u32, Hex)> = View::from_game(game).units.iter().map(|u| (u.id, u.pos)).collect();
-        match click_action(&legal_actions(game), &units, hex, self.pending) {
+        let view = View::from_game(game);
+        let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
+        // A far hex is the last choice: `go` toward it. The message then has the result or the reason.
+        let far = || far_move(view.active().map(|u| u.pos), hex).filter(|_| self.pending.is_none() && Self::on_map(hex));
+        match click_action(&legal_actions(game), &units, hex, self.pending).or_else(far) {
             Some(action) => self.act(&action),
             None => self.say(match self.pending {
                 Some(card) => format!("{} cannot target {hex}. Click a highlighted unit, or Esc to cancel.", card.name()),
@@ -875,6 +878,63 @@ mod tests {
         s.click(Hex::new(40, 40));
         assert_eq!(s.message, "Nothing to do at (40, 40).");
         assert_eq!(s.game().events().len(), before);
+    }
+
+    #[test]
+    fn a_click_on_a_far_hex_does_go() {
+        // The nearest visible hex 2 steps away that `go` accepts, on the first seed that has one.
+        let near = Hex::new(0, 0).neighbors();
+        let two_steps = near.iter().flat_map(|h| h.neighbors()).filter(|h| h.distance(Hex::new(0, 0)) == 2);
+        let to = two_steps
+            .into_iter()
+            .find(|h| Session::flying(1).campaign.expedition_act(&Action::Go { to: *h }).is_ok())
+            .expect("a hex for go");
+        let (mut clicked, mut text) = (Session::flying(1), Session::flying(1));
+        let (x, y) = map_layout(Game::MAP_RADIUS).hex_center(to);
+        clicked.click_at(x as f32, y as f32);
+        text.apply_all(&[format!("go {} {}", to.q, to.r)]).unwrap();
+        assert!(clicked.message.starts_with(&format!("Ada goes toward {to}")), "{}", clicked.message);
+        assert_eq!((&clicked.message, clicked.campaign.snapshot()), (&text.message, text.campaign.snapshot()));
+        // An adjacent hex still gives a move, also when a far hex gives go.
+        let mut s = Session::flying(1);
+        let step = near.into_iter().find(|h| legal_actions(s.game()).contains(&Action::Move { to: *h })).unwrap();
+        s.click(step);
+        assert!(s.message.starts_with(&format!("Ada moves to {step}")), "{}", s.message);
+        // A hex that go does not accept: the last line has the reason, and nothing changes.
+        let mut s = Session::flying(1);
+        let view = View::from_game(s.game());
+        let sites: Vec<Hex> = view.wreck_marks().into_iter().chain(view.cache_marks()).collect();
+        let unseen = view.tiles.iter().find(|t| t.visibility == "unseen" && !sites.contains(&t.hex())).unwrap().hex();
+        let before = s.campaign.snapshot();
+        s.click(unseen);
+        assert!(s.message.contains(&format!("{unseen} has not been seen yet")), "{}", s.message);
+        assert_eq!(s.campaign.snapshot(), before);
+        // With a card that waits for a target, a far click does not walk.
+        s.pending = Some(Card::Jab);
+        s.click(to);
+        assert!(s.message.starts_with(&format!("Jab cannot target {to}")), "{}", s.message);
+        assert_eq!(s.campaign.snapshot(), before);
+    }
+
+    #[test]
+    fn a_click_on_an_unseen_cache_goes_to_it_and_c_searches_it() {
+        let mut s = Session::flying(1);
+        let at = s.game().caches()[0].pos;
+        s.key(Key::Search);
+        assert!(s.message.starts_with("Search works only on a supply cache (C)"), "{}", s.message);
+        for _ in 0..40 {
+            if legal_actions(s.game()).contains(&Action::Search) {
+                break;
+            }
+            let events = s.game().events().len();
+            s.click(at);
+            if s.game().events().len() == events {
+                s.key(Key::EndTurn);
+            }
+        }
+        s.key(Key::Search);
+        assert!(s.message.contains(" searches the supply cache at "), "{}", s.message);
+        assert!(s.game().caches().iter().any(|c| c.searched));
     }
 
     #[test]

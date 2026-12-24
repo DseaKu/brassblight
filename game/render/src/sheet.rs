@@ -62,6 +62,9 @@ mod tests {
             let cell = cells.iter().find(|c| c.id == entry.id).unwrap_or_else(|| panic!("{}", entry.id));
             assert_eq!(cell.status, entry.status);
         }
+        let cache = cells.iter().find(|c| c.id == crate::view::CACHE_SPRITE).expect("the sprite of the supply cache");
+        // Only the human review changes this status.
+        assert!(["draft", "approved"].contains(&cache.status.as_str()), "{}", cache.status);
     }
 
     #[test]

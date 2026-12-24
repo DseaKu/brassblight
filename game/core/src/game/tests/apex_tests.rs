@@ -187,10 +187,10 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
             g.test_act("mutate claw");
         }
         // The Brassback has carapace 1, so a higher level ignores no more than level 1.
-        let ignored = if level > 0 { ", mutation level ignores 1" } else { "" };
-        let note = format!(" (carapace -{}{ignored})", Game::SQUAD_DAMAGE + u32::from(claw) - damage);
+        let ignored = if level > 0 { format!(", mutation level {level} ignores 1") } else { String::new() };
+        let note = format!(" (carapace 1{ignored}: damage -{})", Game::SQUAD_DAMAGE + u32::from(claw) - damage);
         let minimum = if level < 1 { ", minimum 1 damage" } else { "" };
-        let jab = format!("1 damage (carapace -0{ignored}{minimum})");
+        let jab = format!("1 damage (carapace 1{ignored}: damage -0{minimum})");
         let info = info_for(&g, "attack 10");
         assert!(info.description.contains(&format!(", {damage} damage{note}, ")), "{}", info.description);
         // A jab always does at least 1 damage, and the carapace never raises it.
@@ -210,10 +210,10 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
 fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() {
     // (mutation level, action, damage and note)
     let cases = [
-        (0, "attack 10", "2 damage (carapace -1)"),
-        (0, "play jab 10", "1 damage (carapace -0, minimum 1 damage)"),
-        (1, "attack 10", "3 damage (carapace -0, mutation level ignores 1)"),
-        (2, "attack 10", "3 damage (carapace -0, mutation level ignores 1)"),
+        (0, "attack 10", "2 damage (carapace 1: damage -1)"),
+        (0, "play jab 10", "1 damage (carapace 1: damage -0, minimum 1 damage)"),
+        (1, "attack 10", "3 damage (carapace 1, mutation level 1 ignores 1: damage -0)"),
+        (2, "attack 10", "3 damage (carapace 1, mutation level 2 ignores 1: damage -0)"),
     ];
     for (level, action, text) in cases {
         let mut g = open_game_with_apex(Hex::new(-1, 0));
@@ -231,10 +231,11 @@ fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() 
     // The HP of the apex has no effect on the note.
     let mut g = open_game_with_apex(Hex::new(-1, 0));
     g.test_set_hp(APEX_ID, 1);
-    assert!(info_for(&g, "attack 10").description.contains(", 2 damage (carapace -1), "));
+    assert!(info_for(&g, "attack 10").description.contains(", 2 damage (carapace 1: damage -1), "));
     assert_eq!(info_for(&g, "end_turn").damage, None);
     let rules = g.render_text();
-    for part in ["The HP of the apex does not change its carapace.", "'mutation level ignores M'", "'piercer ignores P'"] {
+    let note = "'(carapace C, mutation level L ignores M, piercer ignores P: damage -N)' in an attack:";
+    for part in ["The HP of the apex does not change its carapace.", note] {
         assert!(rules.contains(part), "{part}: {rules}");
     }
 }
@@ -404,15 +405,18 @@ fn a_hidden_apex_position_is_not_in_the_state() {
 
 // ----- Measurement -----
 
-/// The two scripts of the measurement.
+/// The scripts of the measurements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Script {
     /// Goes directly to the apex.
     Rush,
     /// Salvages the `GROW_WRECKS` wrecks nearest to the landing zone first, then goes to the apex.
     Grow,
+    /// Searches all supply caches first, then plays like `Grow` (slice 18).
+    Loot,
 }
 
+/// The scripts of the balance tables. `Loot` is only in `slice18_measurements`.
 const SCRIPTS: [Script; 2] = [Script::Rush, Script::Grow];
 const GROW_WRECKS: usize = 2;
 /// From this round on the scripts go home: one round before the blight turns every unit.
@@ -423,23 +427,33 @@ impl Script {
         match self {
             Script::Rush => "rush",
             Script::Grow => "grow",
+            Script::Loot => "loot",
         }
     }
 
-    /// The wrecks that the script still wants to salvage, nearest to (0, 0) first.
-    fn open_wrecks(self, g: &Game) -> Vec<Hex> {
+    /// The caches that the script still wants to search; without one, the wrecks that it still wants to
+    /// salvage. The nearest one to (0, 0) is first.
+    fn open_sites(self, g: &Game) -> Vec<Hex> {
         if self == Script::Rush {
             return Vec::new();
         }
+        let near = |h: &Hex| (h.distance(ORIGIN), *h);
+        if self == Script::Loot {
+            let mut caches: Vec<Hex> = g.caches().iter().filter(|c| !c.searched).map(|c| c.pos).collect();
+            caches.sort_by_key(near);
+            if !caches.is_empty() {
+                return caches;
+            }
+        }
         let mut wrecks: Vec<Wreck> = g.wrecks().to_vec();
-        wrecks.sort_by_key(|w| (w.pos.distance(ORIGIN), w.pos));
+        wrecks.sort_by_key(|w| near(&w.pos));
         wrecks.into_iter().take(GROW_WRECKS).filter(|w| !w.salvaged).map(|w| w.pos).collect()
     }
 }
 
-/// The wreck that unit `me` walks to: each open wreck gets the nearest unit without a wreck (tie:
-/// lowest id); a unit without a wreck goes with the others to the nearest open one.
-fn wreck_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
+/// The wreck or cache that unit `me` walks to: each open one gets the nearest unit without one (tie:
+/// lowest id); a unit without one goes with the others to the nearest open one.
+fn site_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
     let mut free: Vec<Entity> =
         g.by_id(g.units.iter().copied().filter(|e| g.unit(*e).faction == Faction::Squad).collect());
     for at in open {
@@ -451,11 +465,12 @@ fn wreck_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
     open.iter().copied().min_by_key(|at| (at.distance(g.pos(me)), *at))
 }
 
-/// Both scripts: take the first offered bonus; salvage a wreck of the plan; play harpoon, else attack
-/// (with Aim first when there is AP for it), each on the apex when possible, else on the enemy with
-/// the lowest HP; patch a unit that misses all the HP of a patch; else jab; else repair when the unit
-/// misses all the HP of a repair and no unit has a blight warning; else brace; else walk (or climb) to
-/// the target: an open wreck of the plan (`Script::open_wrecks`), then the apex. The script
+/// All scripts: take the first offered bonus; search a cache and salvage a wreck of the plan; play harpoon,
+/// else attack (with Surge first, and with Bore and Aim first when there is AP for it), each on the apex when
+/// possible, else on the enemy with the lowest HP; patch a unit that misses all the HP of a patch; else jab;
+/// else repair when the unit misses all the HP of a repair and no unit has a blight warning; else brace; else
+/// walk (or climb) to the target: an open site of the plan (`Script::open_sites`), then the apex. Only `Loot`
+/// gets Surge and Bore, so these rules do not change `Rush` and `Grow`. The script
 /// reads the map and the position of the apex directly: the signs give a player nearly the same. After
 /// the apex kill, at a blight warning or from `HOME_ROUND` on, the squad goes home and extracts.
 fn apex_policy(g: &Game, script: Script) -> Action {
@@ -470,9 +485,9 @@ fn apex_policy(g: &Game, script: Script) -> Action {
     if home && legal.contains(&Action::Extract) {
         return Action::Extract;
     }
-    let open = if home { Vec::new() } else { script.open_wrecks(g) };
-    if open.contains(&here) && legal.contains(&Action::Salvage) {
-        return Action::Salvage;
+    let open = if home { Vec::new() } else { script.open_sites(g) };
+    if let Some(a) = legal.iter().find(|a| matches!(a, Action::Salvage | Action::Search)).filter(|_| open.contains(&here)) {
+        return a.clone();
     }
     let by_value = |id: u32| (id != APEX_ID, g.vitals(g.test_entity(id)).hp, id);
     if !home || g.apex().is_none() {
@@ -482,6 +497,11 @@ fn apex_policy(g: &Game, script: Script) -> Action {
                 _ => None,
             })
         };
+        // Surge pays when a target is in attack range.
+        let surge = Action::Play { card: Card::Surge, target: None };
+        if legal.contains(&surge) && !g.foes_in_range(me, g.stats(me).range).is_empty() {
+            return surge;
+        }
         if let Some(target) = card_targets(Card::Harpoon).min_by_key(|id| by_value(*id)) {
             return Action::Play { card: Card::Harpoon, target: Some(target) };
         }
@@ -493,6 +513,15 @@ fn apex_policy(g: &Game, script: Script) -> Action {
         if let Some(target) = attack.min_by_key(|id| by_value(*id)) {
             let aim = Action::Play { card: Card::Aim, target: None };
             let enough = g.vitals(me).ap > Action::ATTACK_AP;
+            // Bore pays when the carapace takes damage off the attack on the apex.
+            let bore = Action::Play { card: Card::Bore, target: None };
+            let blocked = target == APEX_ID && {
+                let blow = Blow::attack(g.stats(me));
+                g.blow_damage(me, g.test_entity(target), blow).0 < blow.damage
+            };
+            if enough && blocked && legal.contains(&bore) {
+                return bore;
+            }
             return if enough && legal.contains(&aim) { aim } else { Action::Attack { target } };
         }
         let jab = |a: &&Action| matches!(a, Action::Play { card: Card::Jab, .. });
@@ -504,20 +533,20 @@ fn apex_policy(g: &Game, script: Script) -> Action {
         return Action::Repair;
     }
     let occupied: BTreeSet<Hex> = g.units.iter().map(|e| g.pos(*e)).collect();
-    let wreck = wreck_target(g, me, &open);
-    let target = match (home, wreck, g.apex()) {
+    let site = site_target(g, me, &open);
+    let target = match (home, site, g.apex()) {
         (false, Some(at), _) => at,
         (false, None, Some(apex)) => g.pos(apex),
         _ => ORIGIN,
     };
     let range = g.stats(me).range as i32;
-    let in_range = !home && wreck.is_none() && target.distance(here) <= range && g.fog.is_visible(target);
+    let in_range = !home && site.is_none() && target.distance(here) <= range && g.fog.is_visible(target);
     let brace = Action::Play { card: Card::Brace, target: None };
     if in_range {
         return if legal.contains(&brace) { brace } else { Action::EndTurn };
     }
-    // Next to a free wreck the last step goes onto it.
-    let onto = wreck.filter(|at| at.distance(here) == 1 && !occupied.contains(at));
+    // Next to a free wreck or cache the last step goes onto it.
+    let onto = site.filter(|at| at.distance(here) == 1 && !occupied.contains(at));
     onto.or_else(|| ai::first_step_toward(&g.map, here, &occupied, &[target]))
         .map(|to| if g.map.is_high(to) && !g.map.is_high(here) { Action::Climb { to } } else { Action::Move { to } })
         .filter(|a| legal.contains(a))
@@ -698,6 +727,21 @@ fn slice17_tuning_table() {
             println!("carapace 1, HP {hp}, damage {damage}: rush {rush}, grow {grow}");
         }
     }
+}
+
+/// The supply caches of slice 18: `grow` ignores them, `loot` searches all of them first. The numbers are for
+/// the balance work of a later step.
+#[test]
+#[ignore = "numbers for the report, no check"]
+fn slice18_measurements() {
+    std::thread::scope(|s| {
+        for script in [Script::Grow, Script::Loot] {
+            s.spawn(move || {
+                let result = measure_apex(1..=100, script, Planet::Rustmoor, Crew::Start, APEX_HP, APEX_DAMAGE);
+                println!("{}", result.text);
+            });
+        }
+    });
 }
 
 /// The missions of slice 15 with the `grow` script: `(planet, squad)`.
