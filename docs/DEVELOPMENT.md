@@ -108,6 +108,7 @@ timeline
                : Cycle 0030 - slice 14, black market with new mechs and pilots - first expeditions 1 win, 3 retreats
                : Cycle 0031 - slice 15, mission selection with 3 planets and 2 new apex monsters - first expeditions 1 win, 2 retreats, 1 stopped
                : Cycle 0032 - slice 16, 7 new sprites and batch turn fix (MVP 4 starts) - first expeditions 2 retreats, 2 stopped
+               : Cycle 0033 - slice 17, window mode warnings, sprite sheet and Brassback carapace 1 - first expeditions 3 wins, 1 defeat
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -123,9 +124,9 @@ failed and has no data.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
     y-axis "USD" 0 --> 12
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -148,6 +149,7 @@ Cycle 0029 (Opus 5.6): builder 3.81 USD, cycle total 5.71 USD.
 Cycle 0030 (Opus 5.6): builder 6.78 USD, cycle total 9.09 USD.
 Cycle 0031 (Opus 5.6): builder 7.80 USD, cycle total 9.97 USD.
 Cycle 0032 (Opus 5.6): builder 4.10 USD, cycle total 6.01 USD.
+Cycle 0033 (Opus 5.6): builder 3.91 USD, cycle total 5.70 USD.
 
 ## 6. Where you find the resources
 
