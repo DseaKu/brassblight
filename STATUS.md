@@ -2,7 +2,7 @@
 
 _Updated 2026-12-24 03:36 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0025, commit (since 03:36, 0 min)
+🔴 **STOPPED** at 2026-12-24 03:36: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 10: complete mutation, a local discard rule, and two safety fixes
 
