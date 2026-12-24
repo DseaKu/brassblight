@@ -72,6 +72,10 @@
    - HIT CHANCE: add `a hit needs a roll (0 to 99) below the chance`.
    - Text outputs show `[ship]` for ship events. `log.jsonl` keeps round 0.
    - SHIP RULES list the source of each material. Apex parts come only from the destroyed Brassback.
+8. **Change the mutation keys in the window mode** (`game/render`):
+   - `Q`, `W` and `T` take bonus 1, 2 and 3 of the open offer. Remove `F1`, `F2` and `F3`.
+   - Reason: on a Mac keyboard, `F1` to `F3` change the brightness and need `fn`. The click stays.
+   - Update the key hints, the tests and `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
@@ -97,6 +101,7 @@
   - A ship event shows `[ship]` in the `log` tool.
 - Render tests that the builder must add:
   - `M` and a click open and close the market view.
+  - `Q`, `W` and `T` take the correct bonus. `F1` to `F3` do nothing.
   - Keys and clicks alone can do one `buy` and one `hire`.
   - A `buy` or `hire` that is not legal shows its reason and does not change the state.
   - Every legal ship action, with each unit id, has a key or a click.
