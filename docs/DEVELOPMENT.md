@@ -105,6 +105,7 @@ timeline
                : Cycle 0027 - slice 11, repair action, all MVP 2 features built - 3 retreats, 1 defeat
                : Cycle 0028 - slice 12, ship, materials and upgrades (MVP 3 starts) - 1 win, 3 retreats
                : Cycle 0029 - slice 13, window mode with ship screen and mutation choice - 4 retreats
+               : Cycle 0030 - slice 14, black market with new mechs and pilots - first expeditions 1 win, 3 retreats
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -120,9 +121,9 @@ failed and has no data.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
     y-axis "USD" 0 --> 12
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -142,6 +143,7 @@ Cycle 0026 (Opus 5.6): builder 9.82 USD, cycle total 11.37 USD. It is the most e
 Cycle 0027 (Opus 5.6): builder 5.52 USD, cycle total 6.77 USD.
 Cycle 0028 (Opus 5.6): builder 5.44 USD, cycle total 7.31 USD.
 Cycle 0029 (Opus 5.6): builder 3.81 USD, cycle total 5.71 USD.
+Cycle 0030 (Opus 5.6): builder 6.78 USD, cycle total 9.09 USD.
 
 ## 6. Where you find the resources
 
