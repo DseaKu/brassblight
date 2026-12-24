@@ -2,7 +2,7 @@
 
 _Updated 2026-12-24 13:14 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0031, commit (since 13:14, 0 min)
+🔴 **STOPPED** at 2026-12-24 13:14: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt
 
