@@ -2,7 +2,7 @@
 
 _Updated 2026-12-24 09:04 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0030, commit (since 09:04, 0 min)
+🔴 **STOPPED** at 2026-12-24 09:04: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 15: mission selection with three planets and two new apex monsters
 
