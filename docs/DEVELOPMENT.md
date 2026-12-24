@@ -110,6 +110,7 @@ timeline
                : Cycle 0032 - slice 16, 7 new sprites and batch turn fix (MVP 4 starts) - first expeditions 2 retreats, 2 stopped
                : Cycle 0033 - slice 17, window mode warnings, sprite sheet and Brassback carapace 1 - first expeditions 3 wins, 1 defeat
                : Cycle 0034 - slice 18, supply caches with cards and perks, far click - first expeditions 1 win, 2 retreats, 1 stopped
+               : Cycle 0035 - slice 19, one-use items and turn estimate - first expeditions 3 wins, 1 stopped
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -125,9 +126,9 @@ failed and has no data.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
     y-axis "USD" 0 --> 12
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -152,6 +153,7 @@ Cycle 0031 (Opus 5.6): builder 7.80 USD, cycle total 9.97 USD.
 Cycle 0032 (Opus 5.6): builder 4.10 USD, cycle total 6.01 USD.
 Cycle 0033 (Opus 5.6): builder 3.91 USD, cycle total 5.70 USD.
 Cycle 0034 (Opus 5.6): builder 9.90 USD, cycle total 11.68 USD. It is the most expensive cycle until now.
+Cycle 0035 (Opus 5.6): builder 7.00 USD, cycle total 8.79 USD.
 
 ## 6. Where you find the resources
 
