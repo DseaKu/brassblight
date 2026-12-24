@@ -23,14 +23,15 @@ pub struct ApexKind {
     pub parts: u32,
 }
 
-pub const BRASSBACK: ApexKind = ApexKind { name: "Brassback", hp: 26, damage: 6, speed: 4, range: 1, carapace: 2, parts: 2 };
+/// `slice17_tuning_table` has the measurements for the HP, the damage and the carapace.
+pub const BRASSBACK: ApexKind = ApexKind { name: "Brassback", hp: 28, damage: 6, speed: 4, range: 1, carapace: 1, parts: 2 };
 /// No carapace, but it attacks from 2 hexes away. `slice15_measurements` checks the HP and the damage.
 pub const SPOREMAW: ApexKind = ApexKind { name: "Sporemaw", hp: 34, damage: 4, speed: 3, range: 2, carapace: 0, parts: 2 };
 /// The hard apex. `slice15_measurements` checks the HP and the damage.
 pub const GEARHORN: ApexKind = ApexKind { name: "Gearhorn", hp: 34, damage: 7, speed: 5, range: 1, carapace: 3, parts: 3 };
 
 impl ApexKind {
-    /// `HP 26, damage 6, speed 4, range 1, carapace 2`.
+    /// `HP 28, damage 6, speed 4, range 1, carapace 1`.
     pub fn describe(&self) -> String {
         format!(
             "HP {}, damage {}, speed {}, range {}, carapace {}",

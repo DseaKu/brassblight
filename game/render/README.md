@@ -26,6 +26,7 @@ Options:
 | `--actions FILE` | Apply these actions first: one action text per line, as in the text mode. The file can have ship actions and more than one expedition. Empty lines and lines starting with `#` are skipped. The program stops with an error at the first illegal action. |
 | `--market` | Open the market view of the ship, after the actions. The program stops with an error when the squad is on an expedition. |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
+| `--sprites` | Only with `--screenshot PATH` (otherwise exit code 2): render the sprite sheet and not the state (see "Sprites"). |
 
 **Rule for the start of an actions file:** if the first action is an expedition action (for example
 `move 1 0`), the program does `launch` first. If the first action is a ship action, the program adds
@@ -99,7 +100,9 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
 - **Wrecks:** the sprite `wreck` on the hex of each crashed mech that is not salvaged, from the
   start and also on hexes never seen. A unit on the hex hides the wreck.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
-  with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
+  with a purple ring) to the squad unit it will attack on its next turn, with the hit chance on a dark
+  background. The hit chance is as near as possible to the middle of the line. It never covers an HP
+  bar, a glyph, an offer mark or another hit chance, but it can cover a part of a sprite.
   Dormant enemies and the roaming apex have no line.
 - **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
   extracted units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
@@ -107,15 +110,19 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand and pile sizes,
   the open mutation offer of the active unit (each bonus with its key and its full effect),
   the units in sight (each squad unit with its mutation, for example `mut 5/15`), the materials that
-  the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6), threats, a `Signs:` line when hidden enemies are
+  the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6),
+  the `BLIGHT WARNING` lines of the text mode (a unit that turns into an enemy soon, or before it can
+  reach the landing zone), the apex with its values (HP, damage, speed, range, carapace) while it is alive,
+  with a note if it has a carapace, threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
-  several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line when
-  no sign shows, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
-  `far_sign` and `blight_warnings`; the panel does not show these), a `Wrecks (W):` line with the
+  several hidden enemies share one sign; never a hex), the `FAR SIGN` line of the text mode when no
+  sign shows, a `Wrecks (W):` line with the
   content (`harpoon`, `patch` or `salvaged`) and the hex of each wreck,
   the legal actions with the click or key that does each one (`go q r` has no click and no key: it
-  is a text-mode action, and an `--actions` file accepts it), up to 10 of the last events (fewer when
-  the panel is full), and the result of your last input.
+  is a text-mode action, and an `--actions` file accepts it; an attack, jab or harpoon on the apex also
+  shows its damage and the carapace note, for example `2 damage (carapace -1)`), up to 10 of the last events (fewer when
+  the panel is full), and the result of your last input. The text mode also has a `LANDING ZONE` line; the
+  panel does not show it, because the map shows the landing zone.
 - **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), RETREAT
   (extracted while the apex is alive; not a win) or DEFEAT (all squad units are destroyed or
   turned). The materials (minerals, bio material, apex parts) go to the ship after a VICTORY or
@@ -175,3 +182,13 @@ The sprites are plain data in `game/sprites` (crate `brassblight-sprites`): one 
 `game/sprites/src/sprites/<id>.rs`, with rows of palette characters (`.` = transparent). The
 palette and style rules are in `assets/style.toml`, the list of assets in `assets/manifest.toml`.
 `cargo test -p brassblight-sprites` checks sizes, palette keys, the outline rule and the manifest.
+
+The sprite sheet is for the human review:
+
+```sh
+cargo run --release -p brassblight-render -- --sprites --screenshot /tmp/sprites.png
+```
+
+The image shows each sprite at a large whole-number scale on the ground colour, with its id and its status
+from the manifest. It shows no game state, so `--seed`, `--actions` and `--market` do not change it. A
+human changes a status to `approved`.

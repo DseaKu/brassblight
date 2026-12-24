@@ -5,8 +5,9 @@ use crate::input::{input_hint, mutate_key, offered};
 use crate::rows::{TextArea, cut_rows, wrap_lines};
 use crate::session::{Choice, Session};
 use crate::view::{UnitView, View, legal_actions};
+use brassblight_core::apex::APEX_ID;
 use brassblight_core::game::MUTATION_LIMIT;
-use brassblight_core::{Action, Hex, ShipAction};
+use brassblight_core::{Action, ApexKind, Card, Game, Hex, ShipAction};
 
 /// How many of the last events the panel shows at most. It shows fewer when there is no room.
 pub const EVENTS_SHOWN: usize = 10;
@@ -105,15 +106,36 @@ fn mutation_text(unit: &UnitView, limit: u32) -> String {
     format!("  mut {value}/{limit}{state}")
 }
 
+/// The apex of the planet with its values, for example `Apex Gearhorn: HP 34, damage 7, speed 5, range 1,
+/// carapace 3`, and one line that explains the carapace if it has one.
+fn apex_lines(kind: &ApexKind) -> Vec<Line> {
+    let mut out = vec![line(format!("Apex {}: {}", kind.name, kind.describe()), Style::Accent)];
+    if kind.carapace > 0 {
+        out.push(line("  each mutation level ignores 1 carapace", Style::Dim));
+    }
+    out
+}
+
+/// True for an attack or a card with the apex as its target.
+fn hits_apex(action: &Action) -> bool {
+    matches!(action, Action::Attack { target: APEX_ID } | Action::Play { target: Some(APEX_ID), .. })
+}
+
 /// The panel lines of the running expedition without the events and the message. Empty on the ship.
 fn state_lines(session: &Session) -> Vec<Line> {
     let Some(game) = session.campaign.expedition() else {
         return Vec::new();
     };
+    let head = format!("BRASSBLIGHT   seed {}   expedition {}", session.seed, session.campaign.reports().len() + 1);
+    game_lines(game, &head, session.pending)
+}
+
+/// `state_lines` of this game. `head` is the start of the title, and `pending` the card that waits for a
+/// target.
+fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
     let view = View::from_game(game);
     let mut out = Vec::new();
-    let number = session.campaign.reports().len() + 1;
-    out.push(line(format!("BRASSBLIGHT   seed {}   expedition {number}   round {}", session.seed, view.round), Style::Title));
+    out.push(line(format!("{head}   round {}", view.round), Style::Title));
 
     out.push(line(
         format!(
@@ -166,7 +188,7 @@ fn state_lines(session: &Session) -> Vec<Line> {
             out.push(Line { click: Some(Click::Act(action.clone())), ..line(text, Style::Good) });
         }
     }
-    if let Some(card) = session.pending {
+    if let Some(card) = pending {
         out.push(line(format!("{}: click a highlighted unit (Esc cancels).", card.name()), Style::Accent));
     }
 
@@ -196,6 +218,12 @@ fn state_lines(session: &Session) -> Vec<Line> {
     if view.blight.limit > 0 {
         out.push(line(format!("Blight {}/{}", view.blight.level, view.blight.limit), Style::Dim));
     }
+    // The text of the text mode. These lines are above the threats and the legal actions, because
+    // `cut_rows` removes the last rows.
+    out.extend(game.blight_warning_lines().into_iter().map(|text| line(text, Style::Bad)));
+    if view.apex.state != "dead" {
+        out.extend(apex_lines(&game.planet().apex()));
+    }
 
     if view.outcome.is_none() {
         out.push(line("THREATS (enemies in sight, attacks on their next turn)", Style::Heading));
@@ -218,6 +246,10 @@ fn state_lines(session: &Session) -> Vec<Line> {
         if let Some(text) = signs_line(&view) {
             out.push(line(text, Style::Accent));
         }
+        // Only when there are no signs; the text of the text mode.
+        if let Some(text) = game.far_sign_line() {
+            out.push(line(text, Style::Accent));
+        }
         if let Some(text) = wrecks_line(&view) {
             out.push(line(text, Style::Normal));
         }
@@ -231,7 +263,9 @@ fn state_lines(session: &Session) -> Vec<Line> {
         for (action, info) in legal.iter().zip(&infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
             let hint = input_hint(action, &legal, &units, &hand).unwrap_or_else(|| "no click".to_string());
             let chance = info.hit_chance.map(|c| format!("  {c}%")).unwrap_or_default();
-            out.push(line(format!("{hint:<22} {} ({} AP){chance}", info.action, info.ap_cost), Style::Normal));
+            // On the apex: the damage with the carapace note, as in the text mode.
+            let damage = info.damage.as_ref().filter(|_| hits_apex(action)).map(|d| format!("  {d}")).unwrap_or_default();
+            out.push(line(format!("{hint:<22} {} ({} AP){chance}{damage}", info.action, info.ap_cost), Style::Normal));
         }
     }
     out
@@ -282,6 +316,7 @@ pub fn panel_rows(session: &Session, area: &TextArea) -> Vec<Line> {
 mod tests {
     use super::*;
     use crate::input::Key;
+    use brassblight_core::Planet;
 
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|l| l.text.as_str()).collect()
@@ -457,6 +492,151 @@ mod tests {
                 s.apply_all(&[pick.to_string()]).unwrap();
             }
         }
+    }
+
+    /// The hexes from `at` to the apex: the distance when it is in sight, else a step in the direction of
+    /// its sign counts as nearer.
+    fn apex_distance(view: &View, at: Hex) -> i32 {
+        if let Some(apex) = view.unit(APEX_ID) {
+            return at.distance(apex.pos);
+        }
+        let Some(sign) = &view.apex.sign else { return 0 };
+        let d = match sign.direction.as_str() {
+            "E" => Hex::new(20, 0),
+            "NE" => Hex::new(20, -20),
+            "NW" => Hex::new(0, -20),
+            "W" => Hex::new(-20, 0),
+            "SW" => Hex::new(-20, 20),
+            _ => Hex::new(0, 20),
+        };
+        at.distance(d)
+    }
+
+    /// The first game (from seed 1 on) in which the active unit can do an action on the apex that starts
+    /// with `wanted`. The squad salvages wrecks on its way and walks to the apex.
+    fn with_apex_target(planet: Planet, wanted: &str) -> Game {
+        for seed in 1..=60 {
+            let mut game = Game::on_planet(seed, planet, &Game::basic_squad());
+            for _ in 0..200 {
+                let legal = legal_actions(&game);
+                if legal.iter().any(|a| hits_apex(a) && a.to_string().starts_with(wanted)) {
+                    return game;
+                }
+                let view = View::from_game(&game);
+                let Some(active) = view.active() else { break };
+                // For the harpoon the squad first goes to the wrecks with it.
+                let wreck = view.wrecks.iter().find(|w| wanted.contains("harpoon") && !w.salvaged && w.content == Card::Harpoon);
+                let far = |h: Hex| wreck.map_or_else(|| apex_distance(&view, h), |w| w.pos.distance(h));
+                let step = legal.iter().filter_map(|a| match a {
+                    Action::Move { to } | Action::Climb { to } => Some((far(*to), a)),
+                    _ => None,
+                });
+                let nearest = step.min_by_key(|(d, _)| *d).filter(|(d, _)| *d < far(active.pos)).map(|(_, a)| a);
+                let action = legal.iter().find(|a| **a == Action::Salvage).or(nearest).unwrap_or(&Action::EndTurn);
+                game.act(action).unwrap();
+            }
+        }
+        panic!("{planet}: no game with '{wanted}' on the apex");
+    }
+
+    #[test]
+    fn the_panel_shows_the_values_of_each_apex() {
+        for planet in Planet::ALL {
+            let kind = planet.apex();
+            let lines = game_lines(&Game::on_planet(1, planet, &Game::basic_squad()), "", None);
+            let t = texts(&lines);
+            let expected = format!(
+                "Apex {}: HP {}, damage {}, speed {}, range {}, carapace {}",
+                kind.name, kind.hp, kind.damage, kind.speed, kind.range, kind.carapace
+            );
+            let at = t.iter().position(|l| *l == expected).unwrap_or_else(|| panic!("{expected}: {t:?}"));
+            assert_eq!(t[at + 1].trim() == "each mutation level ignores 1 carapace", kind.carapace > 0, "{t:?}");
+        }
+        assert_eq!(Planet::ALL.map(|p| p.apex().carapace > 0), [true, false, true]);
+    }
+
+    #[test]
+    fn an_attack_on_the_apex_shows_the_damage_and_the_carapace_note() {
+        for (planet, wanted, part) in [
+            (Planet::Rustmoor, "attack 10", " damage (carapace -"),
+            (Planet::Ironreach, "attack 10", " damage (carapace -"),
+            (Planet::Fumefen, "attack 10", "  3 damage"),
+            (Planet::Rustmoor, "play jab 10", "  1 damage (carapace -0"),
+            (Planet::Rustmoor, "play harpoon 10", "  4 damage (ignores the carapace)"),
+        ] {
+            let game = with_apex_target(planet, wanted);
+            let lines = game_lines(&game, "", None);
+            let row = texts(&lines).into_iter().find(|l| l.contains(&format!(" {wanted} ("))).unwrap().to_string();
+            assert!(row.contains(part), "{planet}: {row}");
+            // The same text as in the text mode.
+            let info = game.legal_actions().into_iter().find(|a| a.action == wanted).unwrap();
+            let damage = info.damage.unwrap();
+            assert!(row.ends_with(&format!("%  {damage}")) && info.description.contains(&format!(", {damage}, ")), "{row}");
+        }
+    }
+
+    #[test]
+    fn the_panel_shows_the_blight_warnings() {
+        // The squad waits on the landing zone until its mutation is near the limit.
+        let mut s = Session::flying(1);
+        assert!(!texts(&panel_lines(&s)).iter().any(|l| l.starts_with("BLIGHT WARNING")));
+        while s.game().blight_warnings().is_empty() {
+            s.key(Key::EndTurn);
+        }
+        let expected = s.game().blight_warning_lines();
+        assert!(expected[0].starts_with("BLIGHT WARNING: ") && expected[0].contains("turns into an enemy in round"));
+        let lines = panel_lines(&s);
+        let shown: Vec<&Line> = lines.iter().filter(|l| l.text.starts_with("BLIGHT WARNING")).collect();
+        assert_eq!(shown.iter().map(|l| l.text.clone()).collect::<Vec<_>>(), expected);
+        assert!(shown.iter().all(|l| l.style == Style::Bad));
+        let text = s.game().render_text();
+        assert!(expected.iter().all(|l| text.contains(&format!("\n{l}\n"))), "{text}");
+    }
+
+    #[test]
+    fn the_panel_shows_the_far_sign() {
+        let s = Session::flying(1);
+        let expected = s.game().far_sign_line().expect("a far sign at the start");
+        assert!(expected.starts_with("FAR SIGN: "));
+        assert!(texts(&panel_lines(&s)).contains(&expected.as_str()));
+        assert!(s.game().render_text().contains(&format!("\n{expected}\n")));
+    }
+
+    /// The rows above the legal actions always fit, so `cut_rows` never removes the apex line, a blight
+    /// warning or the far sign: random walks and walks to the apex on each planet, up to the end.
+    #[test]
+    fn the_important_lines_are_never_cut() {
+        let area = TextArea::panel();
+        let (mut warnings, mut far_signs) = (0, 0);
+        for planet in Planet::ALL {
+            for seed in 1..=4 {
+                let mut game = Game::on_planet(seed, planet, &Game::basic_squad());
+                let mut rng = brassblight_core::Rng::new(seed);
+                for _ in 0..250 {
+                    if game.outcome().is_some() {
+                        break;
+                    }
+                    let rows = wrap_lines(&game_lines(&game, "BRASSBLIGHT   seed 1   expedition 1", None), area.cols());
+                    let legal_at = rows.iter().position(|r| r.text.starts_with("LEGAL ACTIONS")).unwrap();
+                    // 4 rows for the message, and one for the row that says how many rows are missing.
+                    assert!(legal_at < area.max_rows() - 5, "{planet} {seed}: {rows:#?}");
+                    let above = |start: &str| rows[..legal_at].iter().filter(|r| r.text.starts_with(start)).count();
+                    assert_eq!(above("Apex "), usize::from(View::from_game(&game).apex.state != "dead"));
+                    assert_eq!(above("BLIGHT WARNING"), game.blight_warnings().len());
+                    assert_eq!(above("FAR SIGN"), usize::from(game.far_sign_line().is_some()));
+                    warnings += above("BLIGHT WARNING");
+                    far_signs += above("FAR SIGN");
+                    let mut legal: Vec<Action> = legal_actions(&game).into_iter().filter(|a| *a != Action::Extract).collect();
+                    // Half of the seeds end turns more often, so that they reach the last rounds.
+                    if seed % 2 == 0 {
+                        legal.extend(vec![Action::EndTurn; legal.len()]);
+                    }
+                    let pick = (rng.next_u64() % legal.len() as u64) as usize;
+                    game.act(&legal[pick]).unwrap();
+                }
+            }
+        }
+        assert!(warnings > 0 && far_signs > 0, "{warnings} {far_signs}");
     }
 
     #[test]

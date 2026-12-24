@@ -17,6 +17,39 @@ pub const COL_STEP: i32 = 16;
 /// Vertical distance between rows, in map pixels.
 pub const ROW_STEP: i32 = 12;
 
+/// The font size of a threat label, in screen pixels.
+pub const LABEL_FONT: f32 = 12.0;
+/// The height of the box of a threat label, in screen pixels.
+pub const LABEL_H: i32 = 16;
+/// The width of one character of a threat label (Fira Mono: 0.6 of the font size), rounded up.
+const LABEL_CHAR_W: i32 = 8;
+/// The free space between a threat label and a mark of a unit, in screen pixels.
+const LABEL_GAP: i32 = 1;
+/// How far a threat label can move away from its line on each axis, in screen pixels. This area is larger
+/// than all marks and labels of a full map together, so a free place always exists.
+const LABEL_REACH: i32 = 96;
+
+/// A rectangle in screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    /// True when the two rectangles share at least one pixel.
+    pub fn overlaps(&self, other: &Rect) -> bool {
+        self.x < other.x + other.w && other.x < self.x + self.w && self.y < other.y + other.h && other.y < self.y + self.h
+    }
+
+    /// The rectangle with `by` more pixels on each side.
+    fn grown(&self, by: i32) -> Rect {
+        Rect { x: self.x - by, y: self.y - by, w: self.w + 2 * by, h: self.h + 2 * by }
+    }
+}
+
 /// The size in map pixels (scale 1) of a hexagon-shaped map of `radius`: `(32R + 16, 24R + 16)`.
 pub fn map_pixel_size(radius: i32) -> (i32, i32) {
     (2 * COL_STEP * radius + TILE, 2 * ROW_STEP * radius + TILE)
@@ -65,6 +98,59 @@ impl Layout {
     /// The size of one sprite on the screen, in pixels.
     pub fn sprite_size(&self) -> i32 {
         TILE * self.scale
+    }
+
+    /// The HP bar of a unit on `h`, at the top of the sprite.
+    pub fn hp_bar(&self, h: Hex) -> Rect {
+        let ((x, y), s) = (self.hex_top_left(h), self.scale);
+        Rect { x: x + 2 * s, y, w: 12 * s, h: 2 * s }
+    }
+
+    /// The glyph of a unit on `h`: top-left corner under the HP bar. The unit sprites leave it free.
+    pub fn glyph_box(&self, h: Hex) -> Rect {
+        let ((x, y), s) = (self.hex_top_left(h), self.scale);
+        Rect { x, y: y + 2 * s, w: 4 * s, h: 4 * s }
+    }
+
+    /// The mark of an open mutation offer of a unit on `h`: top-right corner under the HP bar.
+    pub fn offer_mark(&self, h: Hex) -> Rect {
+        let ((x, y), s) = (self.hex_top_left(h), self.scale);
+        Rect { x: x + 10 * s, y: y + 2 * s, w: 7 * s, h: 7 * s }
+    }
+
+    /// The boxes of the threat labels, in the order of `labels`. Each label has the hexes at the two ends
+    /// of its threat line and the number of its characters. `units` has the hex of each drawn unit, and
+    /// `true` for a unit with an offer mark.
+    ///
+    /// A label takes the free place that is nearest to the middle of its line. A free place covers no HP
+    /// bar, no glyph, no offer mark and no label before it.
+    pub fn threat_labels(&self, labels: &[(Hex, Hex, usize)], units: &[(Hex, bool)]) -> Vec<Rect> {
+        let mut taken: Vec<Rect> = Vec::new();
+        for (hex, offer) in units {
+            taken.extend([self.hp_bar(*hex), self.glyph_box(*hex)].map(|r| r.grown(LABEL_GAP)));
+            if *offer {
+                taken.push(self.offer_mark(*hex).grown(LABEL_GAP));
+            }
+        }
+        let reach = -LABEL_REACH..=LABEL_REACH;
+        let mut offsets: Vec<(i32, i32)> = reach.clone().flat_map(|dy| reach.clone().map(move |dx| (dx, dy))).collect();
+        // Equal distances: the lower place first, then the right one.
+        offsets.sort_by_key(|(dx, dy)| (dx * dx + dy * dy, -dy, -dx));
+        labels
+            .iter()
+            .map(|(from, to, chars)| {
+                let ((ax, ay), (bx, by)) = (self.hex_center(*from), self.hex_center(*to));
+                let w = *chars as i32 * LABEL_CHAR_W + 4;
+                let middle = Rect { x: (ax + bx - w) / 2, y: (ay + by - LABEL_H) / 2, w, h: LABEL_H };
+                let place = offsets
+                    .iter()
+                    .map(|(dx, dy)| Rect { x: middle.x + dx, y: middle.y + dy, ..middle })
+                    .find(|r| !taken.iter().any(|t| t.overlaps(r)))
+                    .unwrap_or(middle);
+                taken.push(place);
+                place
+            })
+            .collect()
     }
 
     /// The hex under screen point `(x, y)`. The answer can be off the map; the caller checks.
@@ -214,6 +300,68 @@ mod tests {
         assert_eq!(fit_scale(12, 800, 607), 1);
         assert_eq!(fit_scale(12, 10, 10), 1);
         assert_eq!(fit_scale(6, 632, 768), 3);
+    }
+
+    /// Checks that the labels cover no mark of a unit and no other label.
+    fn assert_labels_are_free(l: &Layout, labels: &[Rect], units: &[(Hex, bool)]) {
+        for (i, label) in labels.iter().enumerate() {
+            for (hex, offer) in units {
+                assert!(!label.overlaps(&l.hp_bar(*hex)), "HP bar on {hex}: {label:?}");
+                assert!(!label.overlaps(&l.glyph_box(*hex)), "glyph on {hex}: {label:?}");
+                assert!(!offer || !label.overlaps(&l.offer_mark(*hex)), "offer mark on {hex}: {label:?}");
+            }
+            assert!(labels[..i].iter().all(|other| !label.overlaps(other)), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn rects_overlap_only_with_a_shared_pixel() {
+        let r = Rect { x: 10, y: 10, w: 5, h: 5 };
+        assert!(r.overlaps(&r) && r.overlaps(&Rect { x: 14, y: 14, w: 9, h: 9 }));
+        assert!(!r.overlaps(&Rect { x: 15, ..r }) && !r.overlaps(&Rect { y: 5, ..r }));
+    }
+
+    #[test]
+    fn threat_labels_cover_no_mark_of_adjacent_units() {
+        let l = crate::map_layout(Game::MAP_RADIUS);
+        let target = Hex::new(0, 0);
+        for enemy in target.neighbors() {
+            // The two units alone, then with a unit with an offer on each other hex around the target.
+            let pair = vec![(target, true), (enemy, false)];
+            let mut full = pair.clone();
+            full.extend(target.neighbors().into_iter().filter(|h| *h != enemy).map(|h| (h, true)));
+            for units in [pair, full] {
+                let labels = l.threat_labels(&[(enemy, target, 3)], &units);
+                assert_eq!(labels.len(), 1);
+                assert_labels_are_free(&l, &labels, &units);
+            }
+        }
+        // Without a unit in the way the label is on the middle of its line.
+        let (a, b) = (Hex::new(-3, 0), Hex::new(3, 0));
+        let label = l.threat_labels(&[(a, b, 3)], &[(a, false), (b, true)])[0];
+        assert_eq!((label.x + label.w / 2, label.y + label.h / 2), l.hex_center(target));
+    }
+
+    #[test]
+    fn two_enemies_with_the_same_target_have_separate_labels() {
+        let l = crate::map_layout(Game::MAP_RADIUS);
+        let target = Hex::new(0, 0);
+        let around = target.neighbors();
+        for (i, a) in around.iter().enumerate() {
+            for b in &around[i + 1..] {
+                let units = [(target, true), (*a, false), (*b, false)];
+                let labels = l.threat_labels(&[(*a, target, 3), (*b, target, 3)], &units);
+                assert_eq!(labels.len(), 2);
+                assert_labels_are_free(&l, &labels, &units);
+            }
+        }
+        // The same line two times, and six enemies around one target.
+        let same = [(around[0], target, 3); 2];
+        assert_labels_are_free(&l, &l.threat_labels(&same, &[(target, true)]), &[(target, true)]);
+        let mut units: Vec<(Hex, bool)> = around.iter().map(|h| (*h, false)).collect();
+        units.push((target, true));
+        let lines: Vec<(Hex, Hex, usize)> = around.iter().map(|h| (*h, target, 3)).collect();
+        assert_labels_are_free(&l, &l.threat_labels(&lines, &units), &units);
     }
 
     #[test]

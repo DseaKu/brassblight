@@ -5,9 +5,14 @@ use super::*;
 
 /// `Game::new(1)` in which the mech of Ada has these upgrades, on a plain map with all enemies far away.
 fn game_with(upgrades: &[Upgrade]) -> Game {
+    game_on(Planet::Rustmoor, upgrades)
+}
+
+/// `game_with` on this planet.
+fn game_on(planet: Planet, upgrades: &[Upgrade]) -> Game {
     let mut squad = Game::basic_squad();
     squad[0].upgrades = upgrades.to_vec();
-    let mut g = Game::with_squad(1, &squad);
+    let mut g = Game::on_planet(1, planet, &squad);
     g.test_clear_map();
     let east = [(11, 0), (11, -3), (11, -6), (11, -9), (8, 3), (5, 6)];
     g.test_place(APEX_ID, Hex::new(-12, 12));
@@ -191,16 +196,20 @@ fn piston_gives_1_damage_to_the_basic_attack_only() {
 
 #[test]
 fn piercer_ignores_1_carapace_point() {
-    // (upgrades, mutation level, damage of the attack, note)
+    // (planet, upgrades, mutation level, damage of the attack, note)
+    let (rustmoor, ironreach) = (Planet::Rustmoor, Planet::Ironreach);
     let cases = [
-        (vec![], 0, 1, " (carapace -2)"),
-        (vec![Upgrade::Piercer], 0, 2, " (carapace -1, piercer ignores 1)"),
-        (vec![Upgrade::Piercer], 1, 3, " (carapace -0, mutation ignores 1, piercer ignores 1)"),
-        (vec![Upgrade::Piercer], 3, 3, " (carapace -0, mutation ignores 2)"),
-        (vec![Upgrade::Piercer, Upgrade::Piston], 0, 3, " (carapace -1, piercer ignores 1)"),
+        (rustmoor, vec![], 0, 2, " (carapace -1)"),
+        (rustmoor, vec![Upgrade::Piercer], 0, 3, " (carapace -0, piercer ignores 1)"),
+        (rustmoor, vec![Upgrade::Piercer], 1, 3, " (carapace -0, mutation level ignores 1)"),
+        (rustmoor, vec![Upgrade::Piercer, Upgrade::Piston], 0, 4, " (carapace -0, piercer ignores 1)"),
+        // The Gearhorn has carapace 3, so the mutation level and the piercer can both apply.
+        (ironreach, vec![Upgrade::Piercer], 1, 2, " (carapace -1, mutation level ignores 1, piercer ignores 1)"),
+        (ironreach, vec![Upgrade::Piercer], 2, 3, " (carapace -0, mutation level ignores 2, piercer ignores 1)"),
+        (ironreach, vec![Upgrade::Piercer], 3, 3, " (carapace -0, mutation level ignores 3)"),
     ];
-    for (upgrades, level, damage, note) in cases {
-        let mut g = game_with(&upgrades);
+    for (planet, upgrades, level, damage, note) in cases {
+        let mut g = game_on(planet, &upgrades);
         g.test_place(APEX_ID, Hex::new(-1, 0));
         g.test_set_blight(3 * level);
         let info = info_for(&g, "attack 10");

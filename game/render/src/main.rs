@@ -17,10 +17,11 @@ use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use bevy::winit::WinitPlugin;
 use brassblight_core::{Action, Game, Hex};
 use brassblight_render::input::Key;
-use brassblight_render::layout::{Layout, TILE, screen_to_world};
+use brassblight_render::layout::{self, LABEL_FONT, Layout, TILE, screen_to_world};
 use brassblight_render::panel::{Click, Style};
 use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
+use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
 use brassblight_render::view::{Fog, View, WRECK_SPRITE, legal_actions};
 use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
@@ -53,6 +54,10 @@ impl SpriteImages {
         self.0.get(id).cloned().unwrap_or_else(|| panic!("no sprite '{id}'"))
     }
 }
+
+/// The sprites of the sprite sheet (`--sprites`).
+#[derive(Resource)]
+struct Sheet(Vec<SheetCell>);
 
 #[derive(Resource)]
 struct ScreenshotJob {
@@ -135,12 +140,50 @@ fn main() -> AppExit {
                 .add_systems(Update, read_input.before(redraw));
         }
     }
-    app.insert_resource(ClearColor(Color::srgb_u8(0x22, 0x1c, 0x20)))
-        .insert_resource(SessionRes(session))
+    app.insert_resource(ClearColor(Color::srgb_u8(0x22, 0x1c, 0x20)));
+    if opts.sprites {
+        let cells = match sheet_cells() {
+            Ok(c) => c,
+            Err(e) => return fail(&format!("--sprites: {e}")),
+        };
+        // The ground colour fills the image.
+        return app
+            .insert_resource(ClearColor(pal('e')))
+            .insert_resource(Sheet(cells))
+            .add_systems(Startup, (setup, draw_sheet).chain())
+            .run();
+    }
+    app.insert_resource(SessionRes(session))
         .insert_resource(Screen { layout })
         .add_systems(Startup, setup)
         .add_systems(Update, (redraw, move_cursor).chain())
         .run()
+}
+
+/// Draws the sprite sheet: each sprite with its id and its manifest status.
+fn draw_sheet(mut commands: Commands, sheet: Res<Sheet>, sprites: Res<SpriteImages>) {
+    for cell in &sheet.0 {
+        let r = cell.sprite;
+        commands.spawn((
+            Sprite {
+                image: sprites.get(cell.id),
+                custom_size: Some(Vec2::new(r.w as f32, r.h as f32)),
+                ..default()
+            },
+            Transform::from_translation(world(r.x, r.y, r.w, r.h, 1.0)),
+        ));
+        for (i, (text, key)) in [(cell.id.to_string(), 'w'), (format!("status: {}", cell.status), 'B')].into_iter().enumerate() {
+            let (x, y) = cell.text_pos(i as i32);
+            let (tx, ty) = screen_to_world(x as f32, y as f32, SCREEN_W as f32, SCREEN_H as f32);
+            commands.spawn((
+                Text2d::new(text),
+                TextFont { font_size: FontSize::Px(SHEET_FONT), ..default() },
+                TextColor(pal(key)),
+                Anchor::TOP_LEFT,
+                Transform::from_xyz(tx, ty, 2.0),
+            ));
+        }
+    }
 }
 
 /// Creates the sprite images, the camera (to the window or to the offscreen image) and the
@@ -307,6 +350,11 @@ fn rect(x: i32, y: i32, w: i32, h: i32, color: Color, z: f32) -> impl Bundle {
     (Sprite::from_color(color, Vec2::new(w as f32, h as f32)), Transform::from_translation(world(x, y, w, h, z)), Drawn)
 }
 
+/// `rect` for a rectangle of the layout.
+fn fill(r: layout::Rect, color: Color, z: f32) -> impl Bundle {
+    rect(r.x, r.y, r.w, r.h, color, z)
+}
+
 fn small_text(text: String, color: Color, size: f32, at: Vec3) -> impl Bundle {
     (
         Text2d::new(text),
@@ -396,7 +444,9 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         commands.spawn(hex_sprite(layout, hex, ring.clone(), pal(key), 1.1));
     }
 
-    // Enemy threats: the step hex (purple ring) and a red line to the planned target.
+    // Enemy threats: the step hex (purple ring) and a red line to the planned target. The hit chances come
+    // after the loop, because their places depend on each other.
+    let (mut chances, mut lines) = (Vec::new(), Vec::new());
     for t in &view.threats {
         let (Some(enemy), Some(target)) = (view.unit(t.enemy), t.target.and_then(|id| view.unit(id))) else {
             continue;
@@ -416,9 +466,15 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
             Drawn,
         ));
         if let Some(hit) = t.target_hit() {
-            let mid = (a + b) / 2.0;
-            commands.spawn(small_text(format!("{}%", hit.chance), pal('C'), 12.0, mid.extend(4.0)));
+            let text = format!("{}%", hit.chance);
+            lines.push((from, target.pos, text.len()));
+            chances.push(text);
         }
+    }
+    let marks: Vec<(Hex, bool)> = view.units.iter().map(|u| (u.pos, u.has_offer())).collect();
+    for (text, label) in chances.into_iter().zip(layout.threat_labels(&lines, &marks)) {
+        commands.spawn(fill(label, pal('k'), 6.0));
+        commands.spawn(small_text(text, pal('C'), LABEL_FONT, world(label.x, label.y, label.w, label.h, 6.1)));
     }
 
     // Units, HP bars and map labels.
@@ -429,22 +485,22 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         if turned {
             commands.spawn(hex_sprite(layout, u.pos, ring.clone(), pal('r'), 2.1));
         }
-        let (x, y) = layout.hex_top_left(u.pos);
-        let bar_w = 12 * s;
-        commands.spawn(rect(x + 2 * s, y, bar_w, 2 * s, pal('k'), 3.0));
-        let fill = (bar_w * u.hp as i32 / u.max_hp.max(1) as i32).max(1);
-        let fill_color = if u.is_squad() { pal('G') } else { pal('r') };
-        commands.spawn(rect(x + 2 * s, y, fill, 2 * s, fill_color, 3.1));
-        // Top-left corner under the HP bar: the unit sprites leave it free.
-        let at = world(x, y + 2 * s, 4 * s, 4 * s, 5.0);
+        // The places come from the layout, so that the threat labels can stay away from them.
+        let bar = layout.hp_bar(u.pos);
+        commands.spawn(fill(bar, pal('k'), 3.0));
+        let hp_w = (bar.w * u.hp as i32 / u.max_hp.max(1) as i32).max(1);
+        let hp_color = if u.is_squad() { pal('G') } else { pal('r') };
+        commands.spawn(fill(layout::Rect { w: hp_w, ..bar }, hp_color, 3.1));
+        let glyph = layout.glyph_box(u.pos);
+        let at = world(glyph.x, glyph.y, glyph.w, glyph.h, 5.0);
         commands.spawn(small_text(u.glyph(), pal(if turned { 'r' } else { 'w' }), 4.0 * s as f32, at));
         // Top-right corner: a squad unit with an open mutation offer, also when it is not active.
         if u.has_offer() {
             // A white plus on a dark square, so that it does not mix with the colours of the mechs.
-            let (bx, by) = (x + 10 * s, y + 2 * s);
-            commands.spawn(rect(bx, by, 7 * s, 7 * s, pal('k'), 5.0));
-            commands.spawn(rect(bx + s, by + 3 * s, 5 * s, s, pal('w'), 5.1));
-            commands.spawn(rect(bx + 3 * s, by + s, s, 5 * s, pal('w'), 5.1));
+            let mark = layout.offer_mark(u.pos);
+            commands.spawn(fill(mark, pal('k'), 5.0));
+            commands.spawn(rect(mark.x + s, mark.y + 3 * s, 5 * s, s, pal('w'), 5.1));
+            commands.spawn(rect(mark.x + 3 * s, mark.y + s, s, 5 * s, pal('w'), 5.1));
         }
     }
 }

@@ -557,6 +557,11 @@ pub struct ActionInfo {
     pub description: String,
     /// Hit chance in percent for attacks, jabs and harpoons. `None` for all other actions.
     pub hit_chance: Option<u32>,
+    /// The damage part of `description` for attacks, jabs and harpoons, for example
+    /// `2 damage (carapace -1)`. `None` for all other actions. For the render mode; not in the JSON,
+    /// because the description has it.
+    #[serde(skip)]
+    pub damage: Option<String>,
 }
 
 /// The cards of a squad unit as players see them. The draw order stays hidden.
@@ -1479,7 +1484,7 @@ impl Game {
         self.is_apex(target) && self.planet.apex().carapace > 0
     }
 
-    /// ` (carapace -1, mutation ignores 1)`: the damage that the carapace takes off a hit of `amount` by
+    /// ` (carapace -1, mutation level ignores 1)`: the damage that the carapace takes off a hit of `amount` by
     /// `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
         if !self.has_carapace(target) {
@@ -1572,9 +1577,9 @@ impl Game {
     }
 
     /// `BLIGHT WARNING: Cog [3] (mutation 13) turns into an enemy in round 18, at the start of its
-    /// turn, before it can act; needs 3 turns to reach the landing zone (round 19)`, one line (with a
+    /// turn, before it can act; needs 3 turns to reach the landing zone (round 19)`, one line (without a
     /// newline) for each of `blight_warnings`.
-    fn blight_warnings_text(&self) -> String {
+    pub fn blight_warning_lines(&self) -> Vec<String> {
         self.blight_warnings()
             .into_iter()
             .map(|w| {
@@ -1589,7 +1594,7 @@ impl Game {
                 };
                 format!(
                     "BLIGHT WARNING: {who} (mutation {}) turns into an enemy in round {}, at the start of its \
-                     turn, before it can act; {walk}\n",
+                     turn, before it can act; {walk}",
                     w.mutation, w.turn_round
                 )
             })
@@ -2759,14 +2764,12 @@ impl Game {
         })
     }
 
-    /// `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away` with a newline, or an empty
-    /// string when there is no far sign.
-    fn far_sign_text(&self) -> String {
-        let Some(s) = self.far_sign() else {
-            return String::new();
-        };
+    /// `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away` (without a newline). `None` when
+    /// there is no far sign.
+    pub fn far_sign_line(&self) -> Option<String> {
+        let s = self.far_sign()?;
         let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
-        format!("FAR SIGN: {who} senses a trace to the {}, {} hexes away\n", s.direction, s.band)
+        Some(format!("FAR SIGN: {who} senses a trace to the {}, {} hexes away", s.direction, s.band))
     }
 
     /// Ids of living units of the other faction at hex distance `1..=range` of `e`, sorted. For a
@@ -2964,12 +2967,14 @@ impl Game {
     }
 
     /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20).`,
-    /// with the `kill_warning` at the end when the hit can kill.
-    fn strike_description(&self, verb: &str, me: Entity, t: Entity, blow: Blow) -> (String, HitChance) {
+    /// with the `kill_warning` at the end when the hit can kill. Then the hit chance, and the damage part of
+    /// the text (`ActionInfo::damage`).
+    fn strike_description(&self, verb: &str, me: Entity, t: Entity, blow: Blow) -> (String, HitChance, String) {
         let hit = self.hit_chance(me, t);
         let (dmg, carapace) = self.blow_damage(me, t, blow);
+        let damage = format!("{dmg} damage{carapace}");
         let text = format!(
-            "{verb} {} at {}, distance {}, HP {}/{}, {dmg} damage{carapace}, {}.{}",
+            "{verb} {} at {}, distance {}, HP {}/{}, {damage}, {}.{}",
             self.label(t),
             self.pos(t),
             self.pos(me).distance(self.pos(t)),
@@ -2978,7 +2983,7 @@ impl Game {
             hit.describe(),
             self.kill_warning(me, t, dmg)
         );
-        (text, hit)
+        (text, hit, damage)
     }
 
     /// ` [wakes Blightling f]` when a squad unit on `to` would wake a dormant or roaming enemy in
@@ -3003,7 +3008,7 @@ impl Game {
         self.legal_actions_raw()
             .into_iter()
             .map(|a| {
-                let mut hit_chance = None;
+                let (mut hit_chance, mut damage) = (None, None);
                 let mut description = match &a {
                     Action::Move { to } => {
                         let t = self.map.get(*to).expect("tile");
@@ -3026,20 +3031,20 @@ impl Game {
                     ),
                     Action::Attack { target } => {
                         let t = self.entity_by_id(*target).expect("attack target");
-                        let (text, hit) = self.strike_description("Attack", me, t, Blow::attack(self.stats(me)));
-                        hit_chance = Some(hit.chance);
+                        let (text, hit, dmg) = self.strike_description("Attack", me, t, Blow::attack(self.stats(me)));
+                        (hit_chance, damage) = (Some(hit.chance), Some(dmg));
                         text
                     }
                     Action::Play { card: Card::Jab, target: Some(target) } => {
                         let t = self.entity_by_id(*target).expect("jab target");
-                        let (text, hit) = self.strike_description("Jab", me, t, Blow::JAB);
-                        hit_chance = Some(hit.chance);
+                        let (text, hit, dmg) = self.strike_description("Jab", me, t, Blow::JAB);
+                        (hit_chance, damage) = (Some(hit.chance), Some(dmg));
                         text
                     }
                     Action::Play { card: Card::Harpoon, target: Some(target) } => {
                         let t = self.entity_by_id(*target).expect("harpoon target");
-                        let (text, hit) = self.strike_description("Harpoon", me, t, Blow::HARPOON);
-                        hit_chance = Some(hit.chance);
+                        let (text, hit, dmg) = self.strike_description("Harpoon", me, t, Blow::HARPOON);
+                        (hit_chance, damage) = (Some(hit.chance), Some(dmg));
                         text
                     }
                     Action::Play { card: Card::Patch, target: Some(target) } => {
@@ -3083,7 +3088,7 @@ impl Game {
                         let harpoon = self.deck(me).is_some_and(|d| d.hand.contains(&Card::Harpoon))
                             && !self.foes_in_range(me, HARPOON_RANGE).is_empty();
                         if harpoon {
-                            return ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description: text, hit_chance };
+                            return ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description: text, hit_chance, damage };
                         }
                         if card.needs_later_attack() && after < Action::ATTACK_AP {
                             text += &format!(" [AP after this card: {after}; attack costs {}]", Action::ATTACK_AP);
@@ -3131,7 +3136,7 @@ impl Game {
                 if let Action::Move { to } | Action::Climb { to } | Action::Flank { to } = &a {
                     description += &self.wake_mark(*to);
                 }
-                ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance }
+                ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description, hit_chance, damage }
             })
             .collect()
     }
@@ -3836,7 +3841,7 @@ impl Game {
                 "CARAPACE: each squad hit on it (attack or jab) does {} less damage; each mutation \
                  level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
                  more; the minimum is {} damage; '(carapace -N)' in an attack is the damage that the carapace takes off; \
-                 'mutation ignores M' and 'piercer ignores P' are the carapace points that the attacker ignores, and \
+                 'mutation level ignores M' and 'piercer ignores P' are the carapace points that the attacker ignores, and \
                  'minimum {} damage' shows that the minimum applies; a harpoon (see WRECK SALVAGE) ignores the carapace. \
                  The HP of the apex does not change its carapace. So grow before you hunt: an attack ({} damage) does {} \
                  damage at mutation level {}.",
@@ -4291,7 +4296,9 @@ impl Game {
             out += &format!("  ? {hidden} more enemies out of sight ('unknown enemy' in the turn order)\n");
         }
         // Units that turn into enemies soon; no line when there are none.
-        out += &self.blight_warnings_text();
+        for line in self.blight_warning_lines() {
+            out += &format!("{line}\n");
+        }
         out += &format!(
             "SQUAD MATERIALS: {} (not used in this fight; they go to the ship when at least 1 unit extracts, a \
              DEFEAT loses them)\n",
@@ -4302,7 +4309,9 @@ impl Game {
         // Signs of hidden enemies nearby; no line when there are none.
         out += &self.signs_text();
         // When there are no signs: the nearest hidden enemy.
-        out += &self.far_sign_text();
+        if let Some(line) = self.far_sign_line() {
+            out += &format!("{line}\n");
+        }
         // Always while the apex is alive and out of sight.
         out += &self.apex_sign_text();
         // The crash sites, known from the start.
@@ -5433,7 +5442,7 @@ mod tests {
              DEFEAT when all squad units are destroyed or turned. Blightling kills are optional: they give mutation.\n"
         ));
         let apex = text.lines().find(|l| l.starts_with("APEX: ")).expect("an APEX line");
-        for part in ["the Brassback [10] (map 'A')", "within 4 hexes of it or when it is damaged", "does 1, 2, 3 damage at mutation level 0, 1, 2"] {
+        for part in ["the Brassback [10] (map 'A')", "within 4 hexes of it or when it is damaged", "does 2, 3 damage at mutation level 0, 1."] {
             assert!(apex.contains(part), "{part}: {apex}");
         }
         assert!(text.contains("\" scrub (cover: -25% to hit a unit on it)"));

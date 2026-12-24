@@ -23,9 +23,11 @@ pub struct Options {
     pub actions: Option<PathBuf>,
     /// Open the market view (after the actions).
     pub market: bool,
+    /// Render the sprite sheet and not the state. Only with `screenshot`.
+    pub sprites: bool,
 }
 
-pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--screenshot PATH]";
+pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--screenshot PATH [--sprites]]";
 
 impl Options {
     /// Parses the arguments after the program name. The default seed is 1, as in the headless mode.
@@ -42,9 +44,13 @@ impl Options {
                 "--screenshot" => opts.screenshot = Some(PathBuf::from(value()?)),
                 "--actions" => opts.actions = Some(PathBuf::from(value()?)),
                 "--market" => opts.market = true,
+                "--sprites" => opts.sprites = true,
                 "-h" | "--help" => return Err(USAGE.to_string()),
                 other => return Err(format!("unknown argument: {other}. {USAGE}")),
             }
+        }
+        if opts.sprites && opts.screenshot.is_none() {
+            return Err(format!("--sprites works only with --screenshot PATH. {USAGE}"));
         }
         Ok(opts)
     }
@@ -393,7 +399,10 @@ mod tests {
 
     #[test]
     fn options() {
-        assert_eq!(Options::parse(args("")).unwrap(), Options { seed: 1, screenshot: None, actions: None, market: false });
+        let default = Options { seed: 1, screenshot: None, actions: None, market: false, sprites: false };
+        assert_eq!(Options::parse(args("")).unwrap(), default);
+        assert!(Options::parse(args("--sprites --screenshot /tmp/bb.png")).unwrap().sprites);
+        assert!(Options::parse(args("--sprites")).unwrap_err().starts_with("--sprites works only with --screenshot PATH"));
         let o = Options::parse(args("--seed 4 --market --screenshot /tmp/bb.png --actions a.txt")).unwrap();
         assert_eq!((o.seed, o.market), (4, true));
         assert_eq!(o.screenshot, Some(PathBuf::from("/tmp/bb.png")));

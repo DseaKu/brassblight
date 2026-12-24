@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 13:31 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 13:46 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 13:31: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟢 **RUNNING**: cycle 0033, commit (since 13:46, 0 min)
 
-**Next step:** Slice 17: finish MVP 4 for human players and lower the Brassback carapace
+**Next step:** Slice 18: supply caches with run rewards, and full warnings in the window mode
 
-**This run:** started 2026-12-24 13:14, 1 cycles finished, usage $6.01 of $40, time 17 min of 8 h.  
-**Today:** usage $75.63.  
-**Subscription:** session 46% (resets 2026-12-24 17:50, threshold 85%), week 52% (resets 2026-12-29 04:00, threshold 90%). Measured 13:30.
+**This run:** started 2026-12-24 13:31, 1 cycles finished, usage $5.70 of $40, time 16 min of 8 h.  
+**Today:** usage $81.32.  
+**Subscription:** session 62% (resets 2026-12-24 17:50, threshold 85%), week 53% (resets 2026-12-29 04:00, threshold 90%). Measured 13:46.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0033 | 2026-12-24 13:31 | 16 min | ok | $3.91 (1x) | $1.25 | $0.53 | **$5.70** | Slice 18: supply caches with run rewards, and full warnings in the window mode |
 | 0032 | 2026-12-24 13:14 | 17 min | ok | $4.10 (1x) | $1.25 | $0.65 | **$6.01** | Slice 17: finish MVP 4 for human players and lower the Brassback carapace |
 | 0031 | 2026-12-24 12:52 | 22 min | ok | $7.80 (1x) | $1.36 | $0.81 | **$9.97** | Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt |
 | 0030 | 2026-12-24 08:44 | 21 min | ok | $6.78 (1x) | $1.52 | $0.79 | **$9.09** | Slice 15: mission selection with three planets and two new apex monsters |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 13:31 (local time on the dev PC). Written by the harness; do
 | 0024 | 2026-12-24 02:52 | 26 min | ok | $8.67 (1x) | $1.26 | $0.79 | **$10.72** | Slice 9: salvage wrecks, two strong cards, and three usability fixes |
 | 0023 | 2026-12-23 22:31 | 19 min | ok | $5.98 (1x) | $1.42 | $0.68 | **$8.08** | Slice 8: the apex monster "Brassback", and two extract and blight fixes |
 | 0022 | 2026-12-23 22:04 | 14 min | ok | $3.47 (1x) | $1.28 | $0.91 | **$5.66** | Slice 7: mutation levels with 1-of-3 bonuses, stronger Blightlings, late blight warning fix |
-| 0021 | 2026-12-14 19:22 | 17 min | ok | $4.34 (1x) | $1.29 | $0.34 | **$5.98** | Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 9 | $75.63 | 3 h 38 min | 10 h 43 min |
+| 2026-12-24 | 10 | $81.32 | 3 h 58 min | 10 h 43 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,14 +43,14 @@ _Updated 2026-12-24 13:31 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 11 | $68.16 | 46% | 15 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 15% | 16 min |
+| builder | claude-opus-5-6 / medium | 12 | $72.08 | 47% | 14 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 14% | 16 min |
 | builder | opus / medium | 3 | $13.83 | 9% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 11 | $7.97 | 5% | 2 min |
+| logic-lead | claude-sonnet-5-6 / high | 12 | $8.50 | 6% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 10% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 56 | $16.31 | 11% | 2 min |
-| player | not recorded (before the ledger) | 67 | $3.80 | 3% | 1 min |
+| player | haiku / low | 60 | $17.56 | 11% | 2 min |
+| player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---
 Usage values are the API-equivalent cost that Claude Code reports. With a subscription you do not pay them, but they show how fast the usage limit is used. ⚠ = the builder needed more than one attempt. Raw data: `runs/ledger.jsonl`. Limits: `[budget]` in `harness.toml`.

@@ -45,11 +45,11 @@ fn a_new_game_is_an_expedition_on_rustmoor() {
 #[test]
 fn each_planet_has_its_apex_with_its_values() {
     let table = [
-        (Planet::Rustmoor, BRASSBACK, "Brassback", (4, 1, 2, 2)),
+        (Planet::Rustmoor, BRASSBACK, "Brassback", (4, 1, 1, 2)),
         (Planet::Fumefen, SPOREMAW, "Sporemaw", (3, 2, 0, 2)),
         (Planet::Ironreach, GEARHORN, "Gearhorn", (5, 1, 3, 3)),
     ];
-    assert_eq!((BRASSBACK.hp, BRASSBACK.damage), (26, 6));
+    assert_eq!((BRASSBACK.hp, BRASSBACK.damage), (28, 6));
     // The limits of the tuning.
     assert!((28..=48).contains(&SPOREMAW.hp) && (4..=6).contains(&SPOREMAW.damage));
     assert!((28..=40).contains(&GEARHORN.hp) && (6..=7).contains(&GEARHORN.damage));
@@ -87,8 +87,8 @@ fn each_planet_has_its_apex_with_its_values() {
 fn the_rules_explain_the_carapace_and_the_range_of_the_planet() {
     let rules = |planet: Planet| Game::on_planet(1, planet, &Game::basic_squad()).apex_rules();
     let rustmoor = rules(Planet::Rustmoor);
-    assert!(rustmoor.contains("does 2 less damage") && !rustmoor.contains("RANGE:"), "{rustmoor}");
-    assert!(rustmoor.contains("does 1, 2, 3 damage at mutation level 0, 1, 2."), "{rustmoor}");
+    assert!(rustmoor.contains("does 1 less damage") && !rustmoor.contains("RANGE:"), "{rustmoor}");
+    assert!(rustmoor.contains("does 2, 3 damage at mutation level 0, 1."), "{rustmoor}");
     let ironreach = rules(Planet::Ironreach);
     assert!(ironreach.contains("does 3 less damage") && !ironreach.contains("RANGE:"), "{ironreach}");
     assert!(ironreach.contains("does 1, 1, 2, 3 damage at mutation level 0, 1, 2, 3."), "{ironreach}");
@@ -186,10 +186,15 @@ fn the_events_and_the_outcome_name_the_apex_and_give_its_parts() {
 fn the_carapace_note_also_shows_0() {
     // (planet, mutation level, note of an attack, note of a jab)
     let cases = [
-        (Planet::Rustmoor, 1, " (carapace -1, mutation ignores 1)", " (carapace -0, mutation ignores 1, minimum 1 damage)"),
-        (Planet::Rustmoor, 2, " (carapace -0, mutation ignores 2)", " (carapace -0, mutation ignores 2)"),
-        (Planet::Ironreach, 2, " (carapace -1, mutation ignores 2)", " (carapace -0, mutation ignores 2, minimum 1 damage)"),
-        (Planet::Ironreach, 3, " (carapace -0, mutation ignores 3)", " (carapace -0, mutation ignores 3)"),
+        (Planet::Rustmoor, 1, " (carapace -0, mutation level ignores 1)", " (carapace -0, mutation level ignores 1)"),
+        (Planet::Rustmoor, 2, " (carapace -0, mutation level ignores 1)", " (carapace -0, mutation level ignores 1)"),
+        (
+            Planet::Ironreach,
+            2,
+            " (carapace -1, mutation level ignores 2)",
+            " (carapace -0, mutation level ignores 2, minimum 1 damage)",
+        ),
+        (Planet::Ironreach, 3, " (carapace -0, mutation level ignores 3)", " (carapace -0, mutation level ignores 3)"),
         (Planet::Fumefen, 0, "", ""),
     ];
     for (planet, level, attack, jab) in cases {
