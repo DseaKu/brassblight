@@ -2,7 +2,7 @@
 //! mode shows) plus the events and the legal actions. No game rules here.
 
 use brassblight_core::game::turned_glyph;
-use brassblight_core::{Action, Card, Game, HitChance, Hex, apex};
+use brassblight_core::{Action, Bonus, Card, Game, HitChance, Hex, apex};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -33,9 +33,17 @@ pub struct UnitView {
     /// The personal mutation of a squad unit. `None` for enemies and in older JSON states without it.
     #[serde(default)]
     pub mutation: Option<u32>,
+    /// The bonuses that a squad unit can choose from now. `None` for enemies.
+    #[serde(default)]
+    pub mutation_offer: Option<Vec<Bonus>>,
 }
 
 impl UnitView {
+    /// True when the unit has an open mutation offer, also when it is not active.
+    pub fn has_offer(&self) -> bool {
+        self.mutation_offer.as_ref().is_some_and(|o| !o.is_empty())
+    }
+
     pub fn is_squad(&self) -> bool {
         self.faction == "squad"
     }
@@ -66,13 +74,14 @@ impl UnitView {
 
     /// The sprite id of this unit. The Brassback has no sprite yet: it uses the Blightling sprite. A
     /// turned pilot (`Turned Ada`) keeps the sprite of the pilot; the renderer adds an enemy mark.
+    /// The id decides, because a recruit has a new name but the mech of the same place.
     pub fn sprite_id(&self) -> &'static str {
         if !self.is_squad() && !self.is_turned() {
             return "blightling";
         }
-        match self.name.to_lowercase().trim_start_matches("turned ") {
-            "brask" => "brask",
-            "cog" => "cog",
+        match self.id {
+            2 => "brask",
+            3 => "cog",
             _ => "ada",
         }
     }
@@ -96,6 +105,9 @@ pub struct HitView {
     /// Lens Eye of the attacker. 0 in older JSON states without it.
     #[serde(default)]
     pub mutation: i32,
+    /// The lens upgrade of the attacker (a turned pilot keeps it). 0 in older JSON states without it.
+    #[serde(default)]
+    pub lens: i32,
 }
 
 impl HitView {
@@ -103,6 +115,7 @@ impl HitView {
     pub fn describe(&self) -> String {
         HitChance::new(self.base, self.cover, self.flank, self.height, self.distance, self.aim, self.brace)
             .with_mutation(self.mutation)
+            .with_lens(self.lens)
             .describe()
     }
 }
@@ -420,6 +433,21 @@ mod tests {
             assert_eq!(unit.label(), format!("Turned {name} [{}]", i + 1));
         }
         assert!(!View::from_game(&Game::new(1)).unit(1).unwrap().is_turned());
+    }
+
+    #[test]
+    fn a_recruit_has_the_sprite_of_the_place() {
+        let mut brask = View::from_game(&Game::new(1)).unit(2).unwrap().clone();
+        brask.name = "Tilda".to_string();
+        assert_eq!(brask.sprite_id(), "brask");
+    }
+
+    #[test]
+    fn the_hit_text_of_a_turned_pilot_has_the_lens_part() {
+        let hit = HitChance::new(75, 0, 0, 0, -10, 0, 0).with_mutation(10).with_lens(5);
+        let view: HitView = serde_json::from_value(serde_json::to_value(hit).unwrap()).unwrap();
+        assert_eq!(view.describe(), hit.describe());
+        assert!(view.describe().contains("lens +5"));
     }
 
     #[test]

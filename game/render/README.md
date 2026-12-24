@@ -1,9 +1,10 @@
 # brassblight-render
 
 The render mode of Brassblight: a window with placeholder pixel art and mouse and keyboard input,
-for human players. It shows the same game state as the text mode (the headless MCP server). All
-rules live in `brassblight-core`; this crate only draws the state and turns input into the same
-actions that the text mode uses (`move 1 0`, `attack 4`, `end_turn`, ...).
+for human players. It plays the same campaign as the text mode (the headless MCP server): the ship,
+then an expedition, then the ship again. All rules live in `brassblight-core`; this crate only draws
+the state and turns input into the same actions that the text mode uses (`analyse minerals`,
+`launch`, `move 1 0`, `attack 4`, `end_turn`, ...).
 
 ## Build and run
 
@@ -21,11 +22,36 @@ Options:
 
 | Option | Meaning |
 |---|---|
-| `--seed N` | Game seed (default 1, as in the headless mode). |
-| `--actions FILE` | Apply these actions first: one action text per line, as in the text mode. Empty lines and lines starting with `#` are skipped. The program stops with an error at the first illegal action. |
+| `--seed N` | Campaign seed (default 1, as in the headless mode). Expedition 1 uses the same seed. |
+| `--actions FILE` | Apply these actions first: one action text per line, as in the text mode. The file can have ship actions and more than one expedition. Empty lines and lines starting with `#` are skipped. The program stops with an error at the first illegal action. |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
 
-## Screen
+**Rule for the start of an actions file:** if the first action is an expedition action (for example
+`move 1 0`), the program does `launch` first. If the first action is a ship action, the program adds
+nothing. This rule is only for the first action: after the end of an expedition, the file needs its
+own `launch`. A file without actions stays on the ship.
+
+## The ship screen
+
+A normal start opens the ship screen. From top to bottom it shows:
+
+- the result of the last expedition: outcome, materials, the pilots that came back, the lost pilots
+  and the new recruits;
+- the stock of the three materials;
+- the roster: the start values, the free slots and the upgrades of each mech;
+- the actions `analyse`, `research`, `fit` and `launch`, each with its cost and its effect;
+- the result of the last input (the last line, after `>`).
+
+A legal action has `[click]` or `[key L]` and a lighter bar. An action that is not legal is grey, and
+the line below it gives the reason. A click on a grey line only shows the reason again.
+
+`fit` needs two clicks: first the upgrade, then the mech. The mech has a line below the selected
+upgrade, and its line in the roster does the same. `Esc` cancels the selection.
+
+The end of an expedition opens a result screen with the outcome and the last events. One key or one
+click then opens the ship screen. This input does nothing else.
+
+## The expedition screen
 
 - **Screen:** 1600x900 pixels, so that the radius-12 map fits left of the panel at scale 2.
 - **Map (left):** pointy-top hexes in the same axial coordinates `(q, r)` as the text mode. Each
@@ -41,7 +67,9 @@ Options:
   (enemies, only when in sight). The small label in the top-left corner is the text-mode glyph
   (`1`-`3`, `a`-`f`, `A` for the Brassback). The Brassback has no sprite yet: it uses the Blightling
   sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
-  for enemies).
+  for enemies). A recruit has the sprite of the pilot whose place it takes.
+- **Open mutation offer:** a white plus on a dark square in the top-right corner of a squad unit that
+  can choose a bonus, also when the unit is not active. The unit list shows `+ OFFER` for it.
 - **Turned pilots:** a squad unit that mutates completely becomes an enemy. It keeps the sprite of the
   pilot, but with a red tint, a red ring, a red HP bar and a red label (`X`, `Y` or `Z` for unit 1, 2
   or 3, as in the text mode). It is drawn only when the squad sees it, like other enemies.
@@ -54,25 +82,25 @@ Options:
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
   Dormant enemies and the roaming Brassback have no line.
-- **Panel (right):** round, the enemy count (remaining, the goal, out of sight) and the number of
+- **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
   extracted units (while the Brassback is alive and out of sight, the goal shows its sign: direction,
   nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
   between `>` and `<`, enemies out of sight as `?`), the active unit with AP, hand and pile sizes,
-  the units in sight (each squad unit with its mutation, for example `mut 5/15`), the squad minerals,
-  the blight counter (`Blight 2/15`: it rises by 1 each round from round 6), threats, a `Signs:` line when hidden enemies are
+  the open mutation offer of the active unit (each bonus with its key and its full effect),
+  the units in sight (each squad unit with its mutation, for example `mut 5/15`), the materials that
+  the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6), threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
   several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line when
   no sign shows, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
   `far_sign` and `blight_warnings`; the panel does not show these), a `Wrecks (W):` line with the
   content (`harpoon`, `patch` or `salvaged`) and the hex of each wreck,
-  the legal actions with the click or key that does each one (`go q r` and
-  `mutate <key>`, the choice of a mutation bonus, have no click and no key: they are text-mode
-  actions, and an `--actions` file accepts them), the last 10 events, and the result of your
-  last input. When the game is over, the panel shows VICTORY (the Brassback is dead and at least 1
-  squad unit extracted), RETREAT (extracted while the Brassback is alive; not a win) or DEFEAT.
-  The outcome event in the event list gives the materials (minerals, bio material, apex parts): carried
-  home after a VICTORY or RETREAT, lost after a DEFEAT (all squad units are destroyed or turned). The
-  render mode has no ship: it is always one expedition without upgrades.
+  the legal actions with the click or key that does each one (`go q r` has no click and no key: it
+  is a text-mode action, and an `--actions` file accepts it), up to 10 of the last events (fewer when
+  the panel is full), and the result of your last input.
+- **End:** the outcome is VICTORY (the Brassback is dead and at least 1 squad unit extracted), RETREAT
+  (extracted while the Brassback is alive; not a win) or DEFEAT (all squad units are destroyed or
+  turned). The materials (minerals, bio material, apex parts) go to the ship after a VICTORY or
+  RETREAT. A DEFEAT loses them, but the stock of the ship stays.
 - **Mutation:** the mutation of a squad unit is the blight + 2 for each of its own kills. From 12 on
   the panel shows `unstable`: Regrowth stops. From 15 on it shows `turns next`: the unit turns into an
   enemy at the start of its next turn. The blight takes no HP. The JSON state also has
@@ -83,14 +111,17 @@ Options:
 
 | Input | Action |
 |---|---|
+| Left click on a line with a lighter bar | Do this action: a ship action, or a bonus of the mutation offer. |
+| `L` | On the ship: `launch`, the start of the next expedition. |
+| `F1`, `F2`, `F3` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). Without an offer the key does nothing and the panel says why. On a Mac keyboard, hold `fn` for these keys, or click the line of the bonus. |
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex. |
 | `1` - `9` | Play the card in that hand slot. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the Brassback; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. |
 | `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
 | `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself, not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy does not count). Otherwise the key does nothing and the panel says why. |
-| `Esc` | Drop a card that waits for a target. |
+| `Esc` | Drop a card that waits for a target, or an upgrade that waits for a mech. |
 | `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the Brassback is dead: then the turn does not end by itself. |
 | `E` | End the turn. |
-| `R` | Restart with the same seed. |
+| `R`, then `R` | Restart the full campaign with the same seed. All progress is lost, so the first `R` only asks. Any other input cancels the restart and does nothing else. On the result screen, `R` opens the ship screen, as any other key does. |
 
 Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy the
 Brassback, then extract the squad at the landing zone. Blightling kills are optional: they give
@@ -102,6 +133,10 @@ mutation, and mutation levels cut through the carapace of the Brassback.
 cargo run --release -p brassblight-render -- --seed 4 --screenshot /tmp/bb.png
 cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --screenshot /tmp/bb.png
 ```
+
+The first command shows the ship screen. To see the map, use an actions file: the line `launch` alone
+shows the start of expedition 1. The PNG shows the state after the last action. After the end of an
+expedition this is the result screen; a ship action after it shows the ship screen.
 
 This mode is for the asset reviewer agents. It needs no user input and no display: it does not
 open a window (it works without `DISPLAY` or `WAYLAND_DISPLAY`, for example over SSH), renders

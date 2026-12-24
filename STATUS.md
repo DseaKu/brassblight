@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 08:25 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 08:43 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 08:25: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟢 **RUNNING**: cycle 0029, commit (since 08:43, 0 min)
 
-**Next step:** Slice 13: add the black market with new mechs and new pilots
+**Next step:** Slice 14: the black market with new mechs and new pilots, in text mode and window mode
 
-**This run:** started 2026-12-24 08:08, 1 cycles finished, usage $7.31 of $40, time 18 min of 8 h.  
-**Today:** usage $44.84.  
-**Subscription:** session 40% (resets 2026-12-24 12:50, threshold 85%), week 44% (resets 2026-12-29 04:00, threshold 90%). Measured 08:25.
+**This run:** started 2026-12-24 08:26, 1 cycles finished, usage $5.71 of $40, time 18 min of 8 h.  
+**Today:** usage $50.55.  
+**Subscription:** session 58% (resets 2026-12-24 12:50, threshold 85%), week 45% (resets 2026-12-29 04:00, threshold 90%). Measured 08:43.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0029 | 2026-12-24 08:26 | 18 min | ok | $3.81 (1x) | $1.15 | $0.76 | **$5.71** | Slice 14: the black market with new mechs and new pilots, in text mode and window mode |
 | 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
 | 0027 | 2026-12-24 07:52 | 16 min | ok | $5.52 (1x) | $0.68 | $0.57 | **$6.77** | Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go` |
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 08:25 (local time on the dev PC). Written by the harness; do
 | 0020 | 2026-12-14 14:32 | 16 min | ok | $5.20 (1x) | $0.65 | $0.33 | **$6.18** | Slice 5: safe batches, wake-tag check, clearer `go` errors, aim warning, text fixes |
 | 0019 | 2026-12-13 18:36 | 14 min | ok | $4.28 (1x) | $1.14 | $0.36 | **$5.78** | Slice 4: dormant enemies keep hands, shorter contact distance, batched `act`, compact `act` output |
 | 0018 | 2026-12-12 08:42 | 17 min | ok | $6.98 (1x) | $0.72 | $0.25 | **$7.95** | Expedition slice 3: readable signs, a short fight pace, a mutation counter and a legible hand |
-| 0017 | 2026-12-12 08:24 | 18 min | ok | $7.49 (1x) | $0.46 | $0.30 | **$8.25** | Expedition slice 2: multi-hex `go`, scouting signs, fog fixes, keep cards when no enemy is in sight |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 5 | $44.84 | 2 h 02 min | 3 h 50 min |
+| 2026-12-24 | 6 | $50.55 | 2 h 24 min | 3 h 50 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
@@ -43,13 +43,13 @@ _Updated 2026-12-24 08:25 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 7 | $45.66 | 39% | 15 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 19% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 12% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 7 | $4.97 | 4% | 2 min |
+| builder | claude-opus-5-6 / medium | 8 | $49.48 | 40% | 15 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 18% | 16 min |
+| builder | opus / medium | 3 | $13.83 | 11% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 8 | $5.72 | 5% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 12% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 1% | 2 min |
-| player | haiku / low | 40 | $11.02 | 9% | 2 min |
+| player | haiku / low | 44 | $12.17 | 10% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 3% | 1 min |
 
 ---

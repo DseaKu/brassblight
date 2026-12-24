@@ -12,16 +12,17 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::sprite::Anchor;
-use bevy::text::{TextBackgroundColor, TextBounds};
+use bevy::text::TextBackgroundColor;
 use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use bevy::winit::WinitPlugin;
-use brassblight_core::{Action, Hex};
+use brassblight_core::{Action, Game, Hex};
 use brassblight_render::input::Key;
 use brassblight_render::layout::{Layout, TILE, screen_to_world};
-use brassblight_render::panel::{Style, panel_lines};
+use brassblight_render::panel::{Click, Style};
+use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
 use brassblight_render::view::{Fog, View, legal_actions};
-use brassblight_render::{PANEL_W, SCREEN_H, SCREEN_W, map_layout, panel_area};
+use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -97,7 +98,7 @@ fn main() -> AppExit {
             return fail(&format!("{}: {e}", path.display()));
         }
     }
-    let layout = map_layout(View::from_game(&session.game).map_radius);
+    let layout = map_layout(Game::MAP_RADIUS);
 
     let mut app = App::new();
     match &opts.screenshot {
@@ -187,43 +188,59 @@ fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
 ) {
     let session = &mut session.0;
-    let hover = window.cursor_position().map(|p| screen.layout.pixel_to_hex(p.x, p.y));
-    let hover = hover.filter(|h| View::from_game(&session.game).on_map(*h));
-    session.hover = hover;
+    let cursor = window.cursor_position();
+    // The hover ring belongs to the map.
+    session.hover = cursor
+        .map(|p| screen.layout.pixel_to_hex(p.x, p.y))
+        .filter(|h| session.campaign.expedition().is_some() && Session::on_map(*h));
     if mouse.just_pressed(MouseButton::Left)
-        && let Some(h) = hover
+        && let Some(p) = cursor
     {
-        session.click(h);
+        session.click_at(p.x, p.y);
+    } else if mouse.get_just_pressed().next().is_some() {
+        session.key(Key::Other);
     }
-    let digits = [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-        KeyCode::Digit9,
-    ];
-    for (i, code) in digits.into_iter().enumerate() {
-        if keys.just_pressed(code) {
-            session.key(Key::Slot(i + 1));
-        }
-    }
-    let keymap = [
-        (KeyCode::KeyE, Key::EndTurn),
-        (KeyCode::KeyX, Key::Extract),
-        (KeyCode::KeyS, Key::Salvage),
-        (KeyCode::KeyF, Key::Repair),
-        (KeyCode::KeyR, Key::Restart),
-        (KeyCode::Escape, Key::Cancel),
-    ];
-    for (code, key) in keymap {
-        if keys.just_pressed(code) {
+    for code in keys.get_just_pressed() {
+        if let Some(key) = key_of(*code) {
             session.key(key);
         }
     }
+}
+
+/// The key of the session for a key of the keyboard. `None` for modifier keys, so that a shortcut of the
+/// system (for example a screenshot) does not count as input.
+fn key_of(code: KeyCode) -> Option<Key> {
+    Some(match code {
+        KeyCode::Digit1 => Key::Slot(1),
+        KeyCode::Digit2 => Key::Slot(2),
+        KeyCode::Digit3 => Key::Slot(3),
+        KeyCode::Digit4 => Key::Slot(4),
+        KeyCode::Digit5 => Key::Slot(5),
+        KeyCode::Digit6 => Key::Slot(6),
+        KeyCode::Digit7 => Key::Slot(7),
+        KeyCode::Digit8 => Key::Slot(8),
+        KeyCode::Digit9 => Key::Slot(9),
+        KeyCode::F1 => Key::Mutate(1),
+        KeyCode::F2 => Key::Mutate(2),
+        KeyCode::F3 => Key::Mutate(3),
+        KeyCode::KeyE => Key::EndTurn,
+        KeyCode::KeyX => Key::Extract,
+        KeyCode::KeyS => Key::Salvage,
+        KeyCode::KeyF => Key::Repair,
+        KeyCode::KeyL => Key::Launch,
+        KeyCode::KeyR => Key::Restart,
+        KeyCode::Escape => Key::Cancel,
+        KeyCode::ShiftLeft
+        | KeyCode::ShiftRight
+        | KeyCode::ControlLeft
+        | KeyCode::ControlRight
+        | KeyCode::AltLeft
+        | KeyCode::AltRight
+        | KeyCode::SuperLeft
+        | KeyCode::SuperRight
+        | KeyCode::Fn => return None,
+        _ => Key::Other,
+    })
 }
 
 /// Screenshot mode: wait a few frames, capture the offscreen image, save it and exit.
@@ -293,7 +310,8 @@ fn small_text(text: String, color: Color, size: f32, at: Vec3) -> impl Bundle {
     )
 }
 
-/// Draws the map, units, markers, threats and the panel again when the game state changed.
+/// Draws the current screen again when the state changed: the map with the panel, the ship or the
+/// result.
 fn redraw(
     mut commands: Commands,
     mut session: ResMut<SessionRes>,
@@ -309,9 +327,16 @@ fn redraw(
     for e in &drawn {
         commands.entity(e).despawn();
     }
-    let layout = &screen.layout;
+    if let Some(game) = session.campaign.expedition() {
+        draw_map(&mut commands, session, game, &screen.layout, &sprites);
+    }
+    draw_text(&mut commands, session);
+}
+
+/// Draws the map, units, markers and threats of the running expedition.
+fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &Layout, sprites: &SpriteImages) {
     let s = layout.scale;
-    let view = View::from_game(&session.game);
+    let view = View::from_game(game);
     let white = Color::WHITE;
 
     // Terrain under the fog: unseen hexes are not drawn (background); remembered hexes get a
@@ -344,7 +369,7 @@ fn redraw(
     if let Some(active) = view.active() {
         commands.spawn(hex_sprite(layout, active.pos, ring.clone(), pal('B'), 1.0));
     }
-    for a in legal_actions(&session.game) {
+    for a in legal_actions(game) {
         let (hex, key) = match a {
             Action::Move { to } if session.pending.is_none() => (to, 'T'),
             Action::Climb { to } if session.pending.is_none() => (to, 'H'),
@@ -407,35 +432,45 @@ fn redraw(
         // Top-left corner under the HP bar: the unit sprites leave it free.
         let at = world(x, y + 2 * s, 4 * s, 4 * s, 5.0);
         commands.spawn(small_text(u.glyph(), pal(if turned { 'r' } else { 'w' }), 4.0 * s as f32, at));
+        // Top-right corner: a squad unit with an open mutation offer, also when it is not active.
+        if u.has_offer() {
+            // A white plus on a dark square, so that it does not mix with the colours of the mechs.
+            let (bx, by) = (x + 10 * s, y + 2 * s);
+            commands.spawn(rect(bx, by, 7 * s, 7 * s, pal('k'), 5.0));
+            commands.spawn(rect(bx + s, by + 3 * s, 5 * s, s, pal('w'), 5.1));
+            commands.spawn(rect(bx + 3 * s, by + s, s, 5 * s, pal('w'), 5.1));
+        }
     }
+}
 
-    // The side panel.
-    let (px, py, pw, ph) = panel_area();
-    commands.spawn(rect(px, py, pw, ph, Color::srgb_u8(0x2c, 0x24, 0x28), 0.0));
-    let font = TextFont { font_size: FontSize::Px(13.0), ..default() };
-    let (tx, ty) = screen_to_world((px + 10) as f32, (py + 8) as f32, SCREEN_W as f32, SCREEN_H as f32);
-    commands
-        .spawn((
-            Text2d::new(""),
-            font.clone(),
-            TextBounds::new_horizontal((PANEL_W - 20) as f32),
+/// Draws the text rows of the current screen on their background.
+fn draw_text(commands: &mut Commands, session: &Session) {
+    let (area, rows) = screen_rows(session);
+    commands.spawn(rect(area.x, area.y, area.w, area.h, Color::srgb_u8(0x2c, 0x24, 0x28), 0.0));
+    for (i, row) in rows.into_iter().enumerate() {
+        let (x, y) = area.row_pos(i);
+        // A bar behind each line that a click can use.
+        if row.click.as_ref().is_some_and(|c| !matches!(c, Click::Locked { .. })) {
+            commands.spawn(rect(area.x + 4, y, area.w - 8, area.row_h - 1, Color::srgb_u8(0x40, 0x36, 0x3a), 0.5));
+        }
+        let color = match row.style {
+            Style::Title | Style::Accent => pal('B'),
+            Style::Heading => pal('T'),
+            Style::Normal => pal('w'),
+            Style::Dim => pal('s'),
+            Style::Good => pal('G'),
+            Style::Bad => pal('C'),
+        };
+        let (tx, ty) = screen_to_world(x as f32, y as f32, SCREEN_W as f32, SCREEN_H as f32);
+        commands.spawn((
+            Text2d::new(row.text),
+            TextFont { font_size: FontSize::Px(area.font_size), ..default() },
+            TextColor(color),
             Anchor::TOP_LEFT,
             Transform::from_xyz(tx, ty, 1.0),
             Drawn,
-        ))
-        .with_children(|p| {
-            for l in panel_lines(session) {
-                let color = match l.style {
-                    Style::Title | Style::Accent => pal('B'),
-                    Style::Heading => pal('T'),
-                    Style::Normal => pal('w'),
-                    Style::Dim => pal('s'),
-                    Style::Good => pal('G'),
-                    Style::Bad => pal('C'),
-                };
-                p.spawn((TextSpan::new(format!("{}\n", l.text)), font.clone(), TextColor(color)));
-            }
-        });
+        ));
+    }
 }
 
 /// Puts the hover ring on the hex under the mouse.

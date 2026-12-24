@@ -3,6 +3,7 @@
 
 use brassblight_core::cards::DISCARD_RANGE;
 use brassblight_core::game::REPAIR_AP;
+use brassblight_core::mutation::MUTATION_LEVELS;
 use brassblight_core::{Action, Card, Hex};
 
 /// A key the render mode reacts to.
@@ -18,10 +19,16 @@ pub enum Key {
     Salvage,
     /// `F` (field repair): the active unit restores HP to itself.
     Repair,
-    /// `R`: restart with the same seed.
+    /// `F1` to `F3`: the bonus with that number in the open mutation offer of the active unit.
+    Mutate(usize),
+    /// `L`: start the next expedition (on the ship).
+    Launch,
+    /// `R`: restart the campaign with the same seed (`Session` asks for a second `R`).
     Restart,
-    /// `Esc`: drop a card that waits for a target.
+    /// `Esc`: drop a card that waits for a target, or an upgrade that waits for a mech.
     Cancel,
+    /// Any key without a function. It closes the result screen and cancels a restart.
+    Other,
 }
 
 /// What a key press asks for.
@@ -82,7 +89,7 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
 /// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
 /// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `F`
-/// repairs only when `repair` is legal.
+/// repairs only when `repair` is legal. `F1` to `F3` take a bonus of the open offer (`offered`).
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
@@ -97,6 +104,18 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
             "Repair works only with {REPAIR_AP} AP or more, below max HP, and with no awake enemy in sight within \
              {DISCARD_RANGE} hexes."
         )),
+        Key::Mutate(n) => match n.checked_sub(1).and_then(|i| offered(legal).nth(i)) {
+            Some(action) => KeyCommand::Act(action.clone()),
+            None => KeyCommand::Nothing(match offered(legal).count() {
+                0 => format!(
+                    "The active unit has no open mutation offer. A unit gets one at mutation {}.",
+                    MUTATION_LEVELS.map(|l| l.to_string()).join(", ")
+                ),
+                count => format!("The mutation offer has no bonus {n}, only {count}."),
+            }),
+        },
+        Key::Launch => KeyCommand::Nothing("L (launch) works only on the ship. The squad is on an expedition.".to_string()),
+        Key::Other => KeyCommand::Nothing("This key has no function.".to_string()),
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,
         Key::Slot(n) => {
@@ -114,6 +133,11 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
             }
         }
     }
+}
+
+/// The `mutate` actions of the open offer, in the order of the legal actions: `F1` is the first one.
+pub fn offered(legal: &[Action]) -> impl Iterator<Item = &Action> {
+    legal.iter().filter(|a| matches!(a, Action::Mutate { .. }))
 }
 
 /// The hand slot key (1-9) of the first card of this kind in the hand.
@@ -144,8 +168,8 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
         Action::Repair => Some("key F".to_string()),
         Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
-        // Legal, but the renderer has no click or key for it yet: an actions file can do it.
-        Action::Mutate { .. } => None,
+        // The panel line of the bonus also takes a click.
+        Action::Mutate { .. } => offered(legal).position(|a| a == action).map(|i| format!("key F{}", i + 1)),
         // Never in the legal list; the renderer has no click for it.
         Action::Go { .. } => None,
     }
@@ -155,7 +179,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
 mod tests {
     use super::*;
     use crate::view::{View, legal_actions};
-    use brassblight_core::Game;
+    use brassblight_core::{Bonus, Game};
 
     fn h(q: i32, r: i32) -> Hex {
         Hex::new(q, r)
@@ -317,6 +341,82 @@ mod tests {
         assert_eq!(key_command(Key::Extract, &[], &legal), KeyCommand::Act(Action::Extract));
     }
 
+    /// Every legal action has a hint, and the input of the hint gives exactly this action.
+    fn assert_all_reachable(game: &Game) {
+        let view = View::from_game(game);
+        let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
+        let legal = legal_actions(game);
+        assert_eq!(legal.len(), game.legal_actions().len());
+        let hand = view.active().unwrap().hand().to_vec();
+        for a in &legal {
+            let hint = input_hint(a, &legal, &units, &hand).unwrap_or_else(|| panic!("no input for {a}"));
+            let (mut pending, mut done) = (None, None);
+            // `key 2`, `click (0, 1)` or `key 2, click (0, 1)`.
+            let (key, hex) = match hint.split_once("click ") {
+                Some((key, hex)) => (key.trim_end_matches(", "), Some(hex)),
+                None => (hint.as_str(), None),
+            };
+            if let Some(key) = key.strip_prefix("key ") {
+                let key = match key {
+                    "S" => Key::Salvage,
+                    "F" => Key::Repair,
+                    "X" => Key::Extract,
+                    "E" => Key::EndTurn,
+                    f if f.starts_with('F') => Key::Mutate(f[1..].parse().unwrap()),
+                    n => Key::Slot(n.parse().unwrap()),
+                };
+                match key_command(key, &hand, &legal) {
+                    KeyCommand::Act(action) => done = Some(action),
+                    KeyCommand::AwaitTarget(card) => pending = Some(card),
+                    other => panic!("{a}: {hint}: {other:?}"),
+                }
+            }
+            if let Some(hex) = hex {
+                let (q, r) = hex.trim_matches(['(', ')']).split_once(", ").unwrap();
+                done = click_action(&legal, &units, h(q.parse().unwrap(), r.parse().unwrap()), pending);
+            }
+            assert_eq!(done.as_ref(), Some(a), "{hint}");
+        }
+    }
+
+    /// Random legal actions on some seeds: each legal action on the way has a click or a key.
+    #[test]
+    fn every_legal_action_has_a_key_or_a_click() {
+        let mut offers = 0;
+        for seed in 1..=4 {
+            let mut game = Game::new(seed);
+            let mut rng = brassblight_core::Rng::new(seed);
+            for _ in 0..120 {
+                if game.outcome().is_some() {
+                    break;
+                }
+                assert_all_reachable(&game);
+                // The squad does not leave the map, so that it meets enemies.
+                let legal: Vec<Action> = legal_actions(&game).into_iter().filter(|a| *a != Action::Extract).collect();
+                offers += offered(&legal).count();
+                let pick = legal[(rng.next_u64() % legal.len() as u64) as usize].clone();
+                game.act(&pick).unwrap();
+            }
+        }
+        assert!(offers > 0, "the walks reach a mutation offer");
+    }
+
+    #[test]
+    fn mutation_keys_follow_the_order_of_the_offer() {
+        let bonus = |bonus| Action::Mutate { bonus };
+        let legal = vec![bonus(Bonus::Claw), bonus(Bonus::Eye), bonus(Bonus::Regrow), Action::EndTurn];
+        for (i, a) in legal[..3].iter().enumerate() {
+            assert_eq!(key_command(Key::Mutate(i + 1), &[], &legal), KeyCommand::Act(a.clone()));
+            assert_eq!(input_hint(a, &legal, &UNITS, &[]), Some(format!("key F{}", i + 1)));
+        }
+        // The number keys stay for the cards.
+        assert_eq!(key_command(Key::Slot(1), &[], &legal), KeyCommand::Nothing("No card in hand slot 1.".into()));
+        assert_eq!(
+            key_command(Key::Mutate(1), &[], &[Action::EndTurn]),
+            KeyCommand::Nothing("The active unit has no open mutation offer. A unit gets one at mutation 3, 6, 9.".into())
+        );
+    }
+
     /// The same mapping on real game states: every legal move, attack, extract and end_turn of
     /// the active unit can be done with a click or a key.
     #[test]
@@ -356,12 +456,10 @@ mod tests {
                     let hex = view.unit(*target).unwrap().pos;
                     assert_eq!(click_action(&legal, &units, hex, None).as_ref(), Some(a));
                 }
-                // A text-mode action: no click and no key.
-                Action::Mutate { .. } => continue,
                 _ => {}
             }
-            assert!(input_hint(a, &legal, &units, &hand).is_some(), "{a}");
         }
+        assert_all_reachable(&game);
         assert_eq!(key_command(Key::EndTurn, &hand, &legal), KeyCommand::Act(Action::EndTurn));
         assert!(legal.contains(&Action::EndTurn));
         // Away from the landing zone, X does nothing.

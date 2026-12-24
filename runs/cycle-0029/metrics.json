@@ -1,0 +1,123 @@
+{
+  "cycle": 29,
+  "sessions": [
+    {
+      "action_kinds": {
+        "analyse": 2,
+        "attack": 5,
+        "end_turn": 13,
+        "extract": 4,
+        "fit": 3,
+        "flank": 1,
+        "go": 10,
+        "launch": 2,
+        "mine": 4,
+        "move": 4,
+        "mutate": 4,
+        "play": 9,
+        "repair": 2,
+        "research": 2,
+        "salvage": 1
+      },
+      "actions": 66,
+      "agent_ok": true,
+      "agent_seconds": 90,
+      "agent_turns": 40,
+      "limit_reached": false,
+      "max_round": 10,
+      "player": 1,
+      "rejected": 5,
+      "seed": 557911536
+    },
+    {
+      "action_kinds": {
+        "analyse": 2,
+        "attack": 8,
+        "end_turn": 14,
+        "extract": 3,
+        "fit": 2,
+        "go": 18,
+        "launch": 1,
+        "mine": 3,
+        "move": 9,
+        "mutate": 8,
+        "play": 12,
+        "repair": 2,
+        "research": 2,
+        "salvage": 1
+      },
+      "actions": 85,
+      "agent_ok": true,
+      "agent_seconds": 152,
+      "agent_turns": 56,
+      "limit_reached": false,
+      "max_round": 13,
+      "player": 2,
+      "rejected": 6,
+      "seed": 212347284
+    },
+    {
+      "action_kinds": {
+        "analyse": 2,
+        "attack": 8,
+        "end_turn": 7,
+        "extract": 5,
+        "fit": 3,
+        "flank": 1,
+        "go": 11,
+        "launch": 2,
+        "mine": 1,
+        "move": 7,
+        "mutate": 2,
+        "play": 10,
+        "research": 2,
+        "salvage": 4
+      },
+      "actions": 65,
+      "agent_ok": true,
+      "agent_seconds": 120,
+      "agent_turns": 41,
+      "limit_reached": false,
+      "max_round": 7,
+      "player": 3,
+      "rejected": 5,
+      "seed": 866783039
+    },
+    {
+      "action_kinds": {
+        "analyse": 2,
+        "attack": 8,
+        "end_turn": 13,
+        "extract": 3,
+        "fit": 4,
+        "flank": 1,
+        "go": 13,
+        "launch": 2,
+        "mine": 4,
+        "move": 25,
+        "mutate": 8,
+        "play": 6,
+        "repair": 3,
+        "research": 2,
+        "salvage": 1
+      },
+      "actions": 95,
+      "agent_ok": true,
+      "agent_seconds": 133,
+      "agent_turns": 49,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 4,
+      "rejected": 6,
+      "seed": 521218787
+    }
+  ],
+  "totals": {
+    "actions": 311,
+    "agents_ok": 4,
+    "limit_reached": 0,
+    "max_round": 13,
+    "rejected_actions": 22,
+    "sessions": 4
+  }
+}

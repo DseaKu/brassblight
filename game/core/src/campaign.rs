@@ -187,6 +187,13 @@ pub struct ExpeditionReport {
     reason: String,
 }
 
+impl ExpeditionReport {
+    /// The reason of the outcome as text.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
 /// What a batch of actions looks at before an action (`Campaign::batch_stop_reason`).
 pub struct CampaignWatch {
     /// `None` on the ship.

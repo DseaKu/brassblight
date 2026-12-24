@@ -1,13 +1,15 @@
-//! The side panel as lines of text with a style each. The renderer only picks colours.
+//! The side panel of an expedition as lines of text with a style each. The renderer only picks
+//! colours.
 
-use crate::input::input_hint;
+use crate::input::{input_hint, offered};
+use crate::rows::{TextArea, cut_rows, wrap_lines};
 use crate::session::Session;
 use crate::view::{UnitView, View, legal_actions};
-use brassblight_core::Hex;
 use brassblight_core::apex::APEX_NAME;
 use brassblight_core::game::MUTATION_LIMIT;
+use brassblight_core::{Action, Hex, ShipAction, Upgrade};
 
-/// How many of the last events the panel shows.
+/// How many of the last events the panel shows at most. It shows fewer when there is no room.
 pub const EVENTS_SHOWN: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,14 +23,34 @@ pub enum Style {
     Accent,
 }
 
+/// What a click on a line does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Do this action of the expedition.
+    Act(Action),
+    /// Do this ship action.
+    Ship(ShipAction),
+    /// Select this upgrade: the next click selects the mech.
+    SelectUpgrade(Upgrade),
+    /// The action is not legal: show the reason.
+    Locked { action: String, why: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
     pub style: Style,
+    pub click: Option<Click>,
+}
+
+impl Line {
+    pub fn new(text: impl Into<String>, style: Style) -> Line {
+        Line { text: text.into(), style, click: None }
+    }
 }
 
 fn line(text: impl Into<String>, style: Style) -> Line {
-    Line { text: text.into(), style }
+    Line::new(text, style)
 }
 
 /// The `Signs:` line of hidden enemies, for example `Signs: Ada W 4-6 x2, Brask E 1-3`. `x2` and
@@ -81,25 +103,15 @@ fn mutation_text(unit: &UnitView, limit: u32) -> String {
     format!("  mut {value}/{limit}{state}")
 }
 
-/// All panel lines for the current state of `session`.
-pub fn panel_lines(session: &Session) -> Vec<Line> {
-    let game = &session.game;
+/// The panel lines of the running expedition without the events and the message. Empty on the ship.
+fn state_lines(session: &Session) -> Vec<Line> {
+    let Some(game) = session.campaign.expedition() else {
+        return Vec::new();
+    };
     let view = View::from_game(game);
     let mut out = Vec::new();
-    out.push(line(format!("BRASSBLIGHT   seed {}   round {}", view.seed, view.round), Style::Title));
-
-    if let Some(outcome) = &view.outcome {
-        let extracted = view.extracted.len();
-        let (why, style) = match outcome.as_str() {
-            "victory" => (format!("the {APEX_NAME} is destroyed and {extracted} squad unit(s) extracted."), Style::Good),
-            "retreat" => (
-                format!("{extracted} squad unit(s) extracted, but the {APEX_NAME} is alive. Not a win."),
-                Style::Bad,
-            ),
-            _ => ("All squad units are destroyed or turned.".to_string(), Style::Bad),
-        };
-        out.push(line(format!("GAME OVER: {} - {why} Press R to restart.", outcome.to_uppercase()), style));
-    }
+    let number = session.campaign.reports().len() + 1;
+    out.push(line(format!("BRASSBLIGHT   seed {}   expedition {number}   round {}", session.seed, view.round), Style::Title));
 
     out.push(line(
         format!(
@@ -132,6 +144,17 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         let hand = if hand.is_empty() { "empty".to_string() } else { hand.join("  ") };
         out.push(line(format!("Hand: {hand}{}", piles.unwrap_or_default()), Style::Normal));
     }
+    let legal = legal_actions(game);
+    let infos = game.legal_actions();
+    if offered(&legal).next().is_some() {
+        out.push(line("MUTATION OFFER (0 AP: press the key or click the line)", Style::Heading));
+        // The offer has the same order in `offered` and in `infos`.
+        let texts = infos.iter().filter(|i| i.action.starts_with("mutate "));
+        for (i, (action, info)) in offered(&legal).zip(texts).enumerate() {
+            let text = format!("key F{}  {action}: {}", i + 1, info.description);
+            out.push(Line { click: Some(Click::Act(action.clone())), ..line(text, Style::Good) });
+        }
+    }
     if let Some(card) = session.pending {
         out.push(line(format!("{}: click a highlighted unit (Esc cancels).", card.name()), Style::Accent));
     }
@@ -139,7 +162,8 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
     out.push(line("UNITS", Style::Heading));
     for u in &view.units {
         let status = if u.statuses.is_empty() { String::new() } else { format!("  {}", u.statuses.join(", ")) };
-        let mutation = mutation_text(u, view.blight.limit);
+        let offer = if u.has_offer() { " + OFFER" } else { "" };
+        let mutation = mutation_text(u, view.blight.limit) + offer;
         let text = format!(
             "{} {:<13} HP {:>2}/{:<2} AP {}/{}  {} {}{mutation}{status}",
             u.glyph(),
@@ -153,7 +177,11 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         );
         out.push(line(text, if u.is_squad() { Style::Normal } else { Style::Bad }));
     }
-    out.push(line(format!("Squad minerals: {}", view.minerals), Style::Dim));
+    let carried = game.materials();
+    out.push(line(
+        format!("Squad minerals: {}   bio material: {}   apex parts: {}", carried.minerals, carried.bio, carried.apex_parts),
+        Style::Dim,
+    ));
     if view.blight.limit > 0 {
         out.push(line(format!("Blight {}/{}", view.blight.level, view.blight.limit), Style::Dim));
     }
@@ -184,26 +212,59 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         }
     }
 
-    let legal = legal_actions(game);
     if !legal.is_empty() {
         let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
         let hand = view.active().map(|u| u.hand().to_vec()).unwrap_or_default();
-        let infos = game.legal_actions();
         out.push(line("LEGAL ACTIONS (click a hex or press a key)", Style::Heading));
-        for (action, info) in legal.iter().zip(&infos) {
+        // The offer above has the mutate actions.
+        for (action, info) in legal.iter().zip(&infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
             let hint = input_hint(action, &legal, &units, &hand).unwrap_or_else(|| "no click".to_string());
             let chance = info.hit_chance.map(|c| format!("  {c}%")).unwrap_or_default();
             out.push(line(format!("{hint:<22} {} ({} AP){chance}", info.action, info.ap_cost), Style::Normal));
         }
     }
+    out
+}
 
-    out.push(line(format!("LAST {EVENTS_SHOWN} EVENTS"), Style::Heading));
-    let events = game.events();
-    for e in &events[events.len().saturating_sub(EVENTS_SHOWN)..] {
+/// The last `count` events with a heading. Nothing for 0 events.
+fn event_lines(session: &Session, count: usize) -> Vec<Line> {
+    let events = session.campaign.expedition().map(|g| g.events()).unwrap_or_default();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![line(format!("LAST {count} EVENTS"), Style::Heading)];
+    for e in &events[events.len().saturating_sub(count)..] {
         out.push(line(format!("[{}] {}", e.round, e.text), Style::Dim));
     }
-    out.push(line(format!("> {}", session.message), Style::Accent));
     out
+}
+
+fn message_line(session: &Session) -> Line {
+    line(format!("> {}", session.message), Style::Accent)
+}
+
+/// All panel lines for the running expedition, before they are fitted into the panel.
+pub fn panel_lines(session: &Session) -> Vec<Line> {
+    let mut out = state_lines(session);
+    out.extend(event_lines(session, EVENTS_SHOWN));
+    out.push(message_line(session));
+    out
+}
+
+/// The panel lines as rows that fit in `area`: the state, as many events as there is room for, and
+/// the message.
+pub fn panel_rows(session: &Session, area: &TextArea) -> Vec<Line> {
+    let message = wrap_lines(&[message_line(session)], area.cols());
+    let max = area.max_rows().saturating_sub(message.len());
+    let mut rows = wrap_lines(&state_lines(session), area.cols());
+    let events = (0..=EVENTS_SHOWN)
+        .rev()
+        .map(|n| wrap_lines(&event_lines(session, n), area.cols()))
+        .find(|e| rows.len() + e.len() <= max);
+    rows.extend(events.unwrap_or_default());
+    cut_rows(&mut rows, max);
+    rows.extend(message);
+    rows
 }
 
 #[cfg(test)]
@@ -217,10 +278,10 @@ mod tests {
 
     #[test]
     fn panel_shows_the_state() {
-        let s = Session::new(4);
+        let s = Session::flying(4);
         let lines = panel_lines(&s);
         let t = texts(&lines);
-        assert_eq!(t[0], "BRASSBLIGHT   seed 4   round 1");
+        assert_eq!(t[0], "BRASSBLIGHT   seed 4   expedition 1   round 1");
         assert!(t.iter().any(|l| l.starts_with("Turn order: ") && l.contains(">Ada [1]<")), "{t:?}");
         assert!(t.iter().any(|l| l.starts_with("Active: Ada [1]   AP 3/3")), "{t:?}");
         assert!(t.iter().any(|l| l.starts_with("Hand: [1] ")), "{t:?}");
@@ -228,7 +289,7 @@ mod tests {
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
         // Fog: no enemy in sight at the start; the count and the turn order still show all seven.
         assert!(t.contains(&"No enemy in sight."), "{t:?}");
-        let view = View::from_game(&s.game);
+        let view = View::from_game(s.game());
         let sign = view.apex.sign.as_ref().expect("a sign of the Brassback");
         let who = &view.unit(sign.unit).unwrap().name;
         let line = format!(
@@ -243,7 +304,7 @@ mod tests {
         (dead.apex.state, dead.apex.sign) = ("dead".to_string(), None);
         assert_eq!(goal_text(&dead), "the Brassback is dead: extract at L to win");
         // Every legal action is listed with its key or click; extract with key X, end_turn with key E.
-        let n = s.game.legal_actions().len();
+        let n = s.game().legal_actions().len();
         let first = t.iter().position(|l| l.starts_with("LEGAL ACTIONS")).unwrap() + 1;
         assert!(t[first..first + n].iter().all(|l| l.starts_with("click ") || l.starts_with("key ")), "{t:?}");
         assert!(t[first + n - 2].starts_with("key X") && t[first + n - 2].contains("extract (0 AP)"), "{t:?}");
@@ -257,27 +318,27 @@ mod tests {
     #[test]
     fn panel_shows_signs() {
         // No sign at the start (enemies start beyond the sense range): no Signs line.
-        let start = Session::new(1);
-        assert!(View::from_game(&start.game).signs.is_empty());
+        let start = Session::flying(1);
+        assert!(View::from_game(start.game()).signs.is_empty());
         assert!(!texts(&panel_lines(&start)).iter().any(|l| l.starts_with("Signs: ")));
         // Ada scouts 3 hexes in one of the six directions until a sign appears.
         let with = brassblight_core::hex::DIRECTIONS
             .iter()
             .find_map(|d| {
-                let mut s = Session::new(1);
-                let go = brassblight_core::Action::Go { to: Hex::new(3 * d.q, 3 * d.r) };
-                (s.game.act(&go).is_ok() && !View::from_game(&s.game).signs.is_empty()).then_some(s)
+                let mut s = Session::flying(1);
+                let go = Action::Go { to: Hex::new(3 * d.q, 3 * d.r) };
+                (s.campaign.expedition_act(&go).is_ok() && !View::from_game(s.game()).signs.is_empty()).then_some(s)
             })
             .expect("seed 1: a sign after Ada scouts 3 hexes");
         let lines = panel_lines(&with);
         let signs = texts(&lines).into_iter().find(|l| l.starts_with("Signs: ")).expect("a Signs line").to_string();
-        let first = &View::from_game(&with.game).signs[0];
+        let first = &View::from_game(with.game()).signs[0];
         assert!(first.count >= 1);
         assert!(signs.contains(&format!(" {} {}", first.direction, first.band)), "{signs}");
         assert!(!signs.contains('('), "no positions: {signs}");
 
         // A merged sign shows its count as x2; a sign without `count` (older JSON) reads as 1.
-        let mut json = with.game.snapshot();
+        let mut json = with.game().snapshot();
         json["signs"] = serde_json::json!([
             { "unit": 1, "direction": "W", "band": "4-6", "count": 2 },
             { "unit": 1, "direction": "E", "band": "1-3" }
@@ -288,13 +349,13 @@ mod tests {
 
     #[test]
     fn panel_shows_the_wrecks() {
-        let s = Session::new(1);
+        let s = Session::flying(1);
         let lines = panel_lines(&s);
         let text = texts(&lines).into_iter().find(|l| l.starts_with("Wrecks (W): ")).expect("a Wrecks line").to_string();
-        for w in s.game.wrecks() {
+        for w in s.game().wrecks() {
             assert!(text.contains(&format!("{} {}", w.content.key(), w.pos)), "{text}");
         }
-        let mut view = View::from_game(&s.game);
+        let mut view = View::from_game(s.game());
         view.wrecks.truncate(1);
         view.wrecks[0].salvaged = true;
         assert_eq!(wrecks_line(&view).unwrap(), format!("Wrecks (W): salvaged {}", view.wrecks[0].pos));
@@ -302,20 +363,20 @@ mod tests {
 
     #[test]
     fn panel_shows_blight() {
-        let s = Session::new(4);
+        let s = Session::flying(4);
         let t = panel_lines(&s);
         let t = texts(&t);
         let minerals = t.iter().position(|l| l.starts_with("Squad minerals: ")).unwrap();
         assert_eq!(t[minerals + 1], "Blight 0/15");
-        assert_eq!(View::from_game(&s.game).blight.limit, 15);
-        assert_eq!(View::from_game(&s.game).blight.rounds_left, 19);
+        assert_eq!(View::from_game(s.game()).blight.limit, 15);
+        assert_eq!(View::from_game(s.game()).blight.rounds_left, 19);
         // An older JSON state without `rounds_left` still reads.
-        let mut json = s.game.snapshot();
+        let mut json = s.game().snapshot();
         json["blight"].as_object_mut().unwrap().remove("rounds_left");
         let view: View = serde_json::from_value(json).unwrap();
         assert_eq!((view.blight.level, view.blight.limit, view.blight.rounds_left), (0, 15, 0));
         // An older JSON state without `blight` still reads (no Blight line then).
-        let mut json = s.game.snapshot();
+        let mut json = s.game().snapshot();
         json.as_object_mut().unwrap().remove("blight");
         let view: View = serde_json::from_value(json).unwrap();
         assert_eq!((view.blight.level, view.blight.limit), (0, 0));
@@ -323,11 +384,11 @@ mod tests {
 
     #[test]
     fn panel_shows_the_mutation_of_squad_units() {
-        let s = Session::new(4);
+        let s = Session::flying(4);
         let lines = panel_lines(&s);
         let ada = texts(&lines).into_iter().find(|l| l.starts_with("1 Ada [1]")).expect("the line of Ada").to_string();
         assert!(ada.contains("  mut 0/15"), "{ada}");
-        let mut unit = View::from_game(&s.game).units[0].clone();
+        let mut unit = View::from_game(s.game()).units[0].clone();
         let mut text = |mutation: Option<u32>| {
             unit.mutation = mutation;
             mutation_text(&unit, 15)
@@ -338,23 +399,41 @@ mod tests {
         assert_eq!(text(None), "");
     }
 
+    /// The panel never has more rows or longer rows than the area, and random walks never cut the
+    /// state.
     #[test]
-    fn panel_shows_the_outcome() {
-        // All three extract at once, without kills: a retreat.
-        let mut s = Session::new(1);
-        for _ in 0..3 {
-            s.key(Key::Extract);
+    fn the_panel_fits() {
+        let area = TextArea::panel();
+        for seed in 1..=4 {
+            let mut s = Session::flying(seed);
+            let mut rng = brassblight_core::Rng::new(seed + 100);
+            for _ in 0..100 {
+                let Some(game) = s.campaign.expedition() else { break };
+                let rows = panel_rows(&s, &area);
+                assert!(rows.len() <= area.max_rows());
+                assert!(rows.iter().all(|r| r.text.chars().count() <= area.cols()), "{rows:?}");
+                assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
+                let legal: Vec<Action> = legal_actions(game).into_iter().filter(|a| *a != Action::Extract).collect();
+                let pick = &legal[(rng.next_u64() % legal.len() as u64) as usize];
+                s.apply_all(&[pick.to_string()]).unwrap();
+            }
         }
-        assert!(s.game.outcome().is_some());
+    }
+
+    #[test]
+    fn panel_marks_each_unit_with_an_offer() {
+        let mut s = Session::flying(1);
+        while s.game().round() < 8 {
+            s.key(Key::EndTurn);
+        }
+        let marks = |lines: &[Line]| texts(lines).iter().filter(|l| l.contains(" + OFFER")).count();
         let lines = panel_lines(&s);
-        let over = lines.iter().find(|l| l.text.starts_with("GAME OVER: ")).expect("a game over line");
-        assert_eq!(
-            over.text,
-            "GAME OVER: RETREAT - 3 squad unit(s) extracted, but the Brassback is alive. Not a win. Press R to restart."
-        );
-        assert_eq!(over.style, Style::Bad);
-        assert!(texts(&lines).contains(&"Enemies: 7 remain (goal: destroy the Brassback), 7 out of sight   Extracted: 3"));
-        // No legal actions and no threats when the game is over.
-        assert!(!texts(&lines).iter().any(|l| l.starts_with("LEGAL ACTIONS") || l.starts_with("THREATS")));
+        // Also the two units that are not active.
+        assert_eq!(marks(&lines), 3, "{lines:?}");
+        assert!(texts(&lines).iter().any(|l| l.starts_with("MUTATION OFFER")));
+        s.key(Key::Mutate(1));
+        let lines = panel_lines(&s);
+        assert_eq!(marks(&lines), 2, "{lines:?}");
+        assert!(!texts(&lines).iter().any(|l| l.starts_with("MUTATION OFFER")));
     }
 }

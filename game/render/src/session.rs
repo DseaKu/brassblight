@@ -1,10 +1,13 @@
-//! The render mode's session: one `Game`, the card that waits for a target, the hex under the
-//! mouse and the last message. Input goes through `click` and `key`; every change of the game goes
-//! through `Game::act`, exactly as in the text mode.
+//! The render mode's session: one `Campaign`, the card or upgrade that waits for a target, the hex
+//! under the mouse and the last message. Input goes through `click_at` and `key`; every change of the
+//! state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the text mode.
 
 use crate::input::{Key, KeyCommand, click_action, key_command};
+use crate::map_layout;
+use crate::panel::Click;
+use crate::rows::screen_rows;
 use crate::view::{View, legal_actions};
-use brassblight_core::{Action, Card, Game, Hex};
+use brassblight_core::{Action, Campaign, Card, Game, Hex, ShipAction, Upgrade};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -42,124 +45,265 @@ impl Options {
     }
 }
 
-/// Parses an actions file: one action text per line, as in the text mode (`move 1 0`,
-/// `attack 4`, `end_turn`). Empty lines and lines starting with `#` are skipped. Errors name the
-/// line number.
-pub fn parse_actions(text: &str) -> Result<Vec<Action>, String> {
+/// Parses an actions file: one action text per line, as in the text mode (`analyse minerals`,
+/// `launch`, `move 1 0`, `end_turn`). Empty lines and lines starting with `#` are skipped. Errors name
+/// the line number.
+pub fn parse_actions(text: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        out.push(Action::parse(line).map_err(|e| format!("line {}: {e}", i + 1))?);
+        let checked =
+            if ShipAction::is_ship_verb(line) { ShipAction::parse(line).map(|_| ()) } else { Action::parse(line).map(|_| ()) };
+        checked.map_err(|e| format!("line {}: {e}", i + 1))?;
+        out.push(line.to_string());
     }
     Ok(out)
 }
 
+/// What the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Ship,
+    Expedition,
+    /// The result of the expedition that ended just now. The next input opens the ship.
+    Result,
+}
+
 pub struct Session {
-    pub game: Game,
+    pub campaign: Campaign,
     pub seed: u64,
-    /// Every hex the squad has seen as rock, to draw a mined rock with its own sprite (the rules
-    /// treat it as scrub). Rocks under the fog are added when they come into sight.
+    /// Every hex the squad has seen as rock in this expedition, to draw a mined rock with its own
+    /// sprite (the rules treat it as scrub). Rocks under the fog are added when they come into sight.
     pub known_rocks: BTreeSet<Hex>,
     /// A card that waits for a target click.
     pub pending: Option<Card>,
+    /// An upgrade that waits for a click on a mech (`fit`).
+    pub selected: Option<Upgrade>,
     /// The hex under the mouse, if it is on the map.
     pub hover: Option<Hex>,
-    /// The result of the last input, shown in the panel.
+    /// The result of the last input, shown on every screen.
     pub message: String,
     /// True when the scene must be drawn again.
     pub dirty: bool,
+    /// The last expedition is over, and the player has not left its result screen.
+    show_result: bool,
+    /// The player pressed `R` once. A second `R` restarts the campaign.
+    confirm_restart: bool,
 }
 
 impl Session {
+    /// A new campaign on the ship.
     pub fn new(seed: u64) -> Session {
-        let game = Game::new(seed);
-        let known_rocks = View::from_game(&game).rocks();
         Session {
-            game,
+            campaign: Campaign::new(seed),
             seed,
-            known_rocks,
+            known_rocks: BTreeSet::new(),
             pending: None,
+            selected: None,
             hover: None,
-            message: "Click a hex or press a key. R restarts.".to_string(),
+            message: "Click a line with [click], or press L to launch. R restarts the campaign.".to_string(),
             dirty: true,
+            show_result: false,
+            confirm_restart: false,
         }
     }
 
-    /// Applies `actions` in order. Stops at the first action that fails, with its number (from 1).
-    pub fn apply_all(&mut self, actions: &[Action]) -> Result<(), String> {
-        for (i, a) in actions.iter().enumerate() {
-            let msg = self.game.act(a).map_err(|e| format!("action {} '{a}': {e}", i + 1))?;
-            self.message = msg;
-            self.remember_rocks();
+    pub fn screen(&self) -> Screen {
+        match self.campaign.expedition() {
+            Some(_) => Screen::Expedition,
+            None if self.show_result => Screen::Result,
+            None => Screen::Ship,
         }
-        self.dirty = true;
+    }
+
+    /// True for a hex of the map of an expedition.
+    pub fn on_map(hex: Hex) -> bool {
+        hex.distance(Hex::new(0, 0)) <= Game::MAP_RADIUS
+    }
+
+    /// Does the action texts in order, on the ship and in one or more expeditions. When the squad is on
+    /// the ship and the first action is an expedition action, `launch` comes first. Stops at the first
+    /// action that fails, with its number (from 1).
+    pub fn apply_all(&mut self, actions: &[String]) -> Result<(), String> {
+        let first_is_ship = actions.first().is_none_or(|a| ShipAction::is_ship_verb(a));
+        if !first_is_ship && self.campaign.expedition().is_none() {
+            self.run(|c| c.ship_act(ShipAction::Launch))?;
+        }
+        for (i, a) in actions.iter().enumerate() {
+            self.run(|c| c.act_text(a)).map_err(|e| format!("action {} '{a}': {e}", i + 1))?;
+        }
         Ok(())
     }
 
-    /// Adds the rocks in sight (or remembered) to `known_rocks`.
-    fn remember_rocks(&mut self) {
-        self.known_rocks.extend(View::from_game(&self.game).rocks());
+    /// Changes the campaign with `act`. Shows the result as the message and selects the screen.
+    fn run(&mut self, act: impl FnOnce(&mut Campaign) -> Result<String, String>) -> Result<(), String> {
+        let was_out = self.campaign.expedition().is_some();
+        let result = act(&mut self.campaign);
+        self.pending = None;
+        self.selected = None;
+        self.dirty = true;
+        match self.campaign.expedition() {
+            Some(game) => {
+                if !was_out {
+                    self.known_rocks.clear();
+                }
+                self.known_rocks.extend(View::from_game(game).rocks());
+            }
+            None => self.show_result = was_out,
+        }
+        match result {
+            Ok(text) => {
+                self.message = text;
+                Ok(())
+            }
+            Err(e) => {
+                // The last sentence of a rejection is for the text mode.
+                self.message = e.replace(" Call the actions tool for the list.", "");
+                Err(e)
+            }
+        }
     }
 
+    /// Does an action from a click or a key. The message shows a rejection.
     fn act(&mut self, action: &Action) {
-        self.pending = None;
-        self.message = match self.game.act(action) {
-            Ok(text) => text,
-            Err(e) => e,
-        };
-        self.remember_rocks();
+        let _ = self.run(|c| c.expedition_act(action));
+    }
+
+    fn ship_act(&mut self, action: ShipAction) {
+        let _ = self.run(|c| c.ship_act(action));
+    }
+
+    fn say(&mut self, message: impl Into<String>) {
+        self.message = message.into();
         self.dirty = true;
     }
 
-    fn units(&self) -> Vec<(u32, Hex)> {
-        View::from_game(&self.game).units.iter().map(|u| (u.id, u.pos)).collect()
+    /// The part of each input that comes first: any input cancels a restart that waits for the second
+    /// `R`, and any input closes the result screen. True when the input is used up.
+    fn intercept(&mut self) -> bool {
+        if self.confirm_restart {
+            self.confirm_restart = false;
+            self.say("The restart is cancelled. The campaign goes on.");
+            return true;
+        }
+        if self.show_result {
+            self.show_result = false;
+            self.say("The squad is on the ship. Press L to launch the next expedition.");
+            return true;
+        }
+        false
     }
 
-    /// A left click on `hex`.
-    pub fn click(&mut self, hex: Hex) {
-        if self.game.outcome().is_some() {
-            self.message = "The game is over. Press R to restart.".to_string();
-            self.dirty = true;
+    /// A left click on the screen point `(x, y)`: a line of text, else a hex of the map.
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        if self.intercept() {
             return;
         }
-        let legal = legal_actions(&self.game);
-        match click_action(&legal, &self.units(), hex, self.pending) {
-            Some(action) => self.act(&action),
-            None => {
-                self.message = match self.pending {
-                    Some(card) => format!("{} cannot target {hex}. Click a highlighted unit, or Esc to cancel.", card.name()),
-                    None => format!("Nothing to do at {hex}."),
-                };
-                self.dirty = true;
+        let (area, rows) = screen_rows(self);
+        if let Some(row) = area.row_at(x, y) {
+            match rows.into_iter().nth(row).and_then(|r| r.click) {
+                Some(Click::Act(action)) => self.act(&action),
+                Some(Click::Ship(action)) => self.ship_act(action),
+                Some(Click::SelectUpgrade(upgrade)) => {
+                    self.selected = Some(upgrade);
+                    self.say(format!("fit {upgrade}: click the mech (Esc cancels)."));
+                }
+                // The selection stays, so the player can click another mech.
+                Some(Click::Locked { action, why }) => self.say(format!("'{action}' is not legal now: {why}.")),
+                None => {}
             }
+            return;
+        }
+        let hex = map_layout(Game::MAP_RADIUS).pixel_to_hex(x, y);
+        if Self::on_map(hex) {
+            self.click(hex);
+        }
+    }
+
+    /// A left click on `hex` in an expedition.
+    pub fn click(&mut self, hex: Hex) {
+        let Some(game) = self.campaign.expedition() else {
+            return;
+        };
+        let units: Vec<(u32, Hex)> = View::from_game(game).units.iter().map(|u| (u.id, u.pos)).collect();
+        match click_action(&legal_actions(game), &units, hex, self.pending) {
+            Some(action) => self.act(&action),
+            None => self.say(match self.pending {
+                Some(card) => format!("{} cannot target {hex}. Click a highlighted unit, or Esc to cancel.", card.name()),
+                None => format!("Nothing to do at {hex}."),
+            }),
         }
     }
 
     /// A key press.
     pub fn key(&mut self, key: Key) {
-        let view = View::from_game(&self.game);
-        let hand = view.active().map(|u| u.hand().to_vec()).unwrap_or_default();
-        let legal = legal_actions(&self.game);
-        match key_command(key, &hand, &legal) {
+        if self.confirm_restart && key == Key::Restart {
+            *self = Session::new(self.seed);
+            self.say(format!("The campaign starts again with seed {}.", self.seed));
+            return;
+        }
+        if self.intercept() || key == Key::Other {
+            return;
+        }
+        let command = match self.campaign.expedition() {
+            Some(game) => {
+                let view = View::from_game(game);
+                key_command(key, view.active().map(|u| u.hand()).unwrap_or_default(), &legal_actions(game))
+            }
+            None => match key {
+                Key::Launch => return self.ship_act(ShipAction::Launch),
+                Key::Restart => KeyCommand::Restart,
+                Key::Cancel => KeyCommand::Cancel,
+                _ => KeyCommand::Nothing(
+                    "This key works only in an expedition. Click a line with [click], or press L to launch.".to_string(),
+                ),
+            },
+        };
+        match command {
             KeyCommand::Act(action) => self.act(&action),
             KeyCommand::AwaitTarget(card) => {
                 self.pending = Some(card);
-                self.message = format!("{}: click a highlighted unit (Esc cancels).", card.name());
+                self.say(format!("{}: click a highlighted unit (Esc cancels).", card.name()));
             }
             KeyCommand::Restart => {
-                *self = Session::new(self.seed);
-                self.message = format!("Restarted with seed {}.", self.seed);
+                self.confirm_restart = true;
+                self.say(format!(
+                    "Restart the campaign with seed {}? All progress is lost. Press R again to restart. Any other input cancels.",
+                    self.seed
+                ));
             }
             KeyCommand::Cancel => {
-                self.pending = None;
-                self.message = "Cancelled.".to_string();
+                let waits = self.pending.is_some() || self.selected.is_some();
+                (self.pending, self.selected) = (None, None);
+                self.say(if waits { "Cancelled." } else { "Nothing to cancel." });
             }
-            KeyCommand::Nothing(reason) => self.message = reason,
+            KeyCommand::Nothing(reason) => self.say(reason),
         }
-        self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+impl Session {
+    /// A session in expedition 1, without upgrades.
+    pub(crate) fn flying(seed: u64) -> Session {
+        let mut s = Session::new(seed);
+        s.key(Key::Launch);
+        s
+    }
+
+    pub(crate) fn game(&self) -> &Game {
+        self.campaign.expedition().expect("an expedition")
+    }
+
+    /// Clicks the first row with this text on its screen position.
+    fn click_row(&mut self, text: &str) {
+        let (area, rows) = screen_rows(self);
+        let row = rows.iter().position(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no row '{text}' in {rows:#?}"));
+        let (x, y) = area.row_pos(row);
+        self.click_at(x as f32 + 20.0, (y + area.row_h / 2) as f32);
     }
 }
 
@@ -169,6 +313,10 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    fn lines(text: &str) -> Vec<String> {
+        parse_actions(text).unwrap()
     }
 
     #[test]
@@ -185,35 +333,260 @@ mod tests {
 
     #[test]
     fn actions_file() {
-        let actions = parse_actions("# opening\nmove 1 -1\n\n  end_turn  \nattack 4\n").unwrap();
-        assert_eq!(actions, [Action::Move { to: Hex::new(1, -1) }, Action::EndTurn, Action::Attack { target: 4 }]);
+        let actions = lines("# opening\nanalyse minerals\nlaunch\nmove 1 -1\n\n  end_turn  \nattack 4\n");
+        assert_eq!(actions, ["analyse minerals", "launch", "move 1 -1", "end_turn", "attack 4"]);
         let err = parse_actions("end_turn\nfly 1 2\n").unwrap_err();
         assert!(err.starts_with("line 2: unknown action 'fly 1 2'"), "{err}");
+        let err = parse_actions("research wings\n").unwrap_err();
+        assert!(err.starts_with("line 1: unknown upgrade 'wings'"), "{err}");
     }
 
     #[test]
-    fn actions_file_accepts_mutate() {
-        // Everybody waits until round 8: the blight gives each unit mutation 3 and an offer.
-        let mut s = Session::new(1);
-        while s.game.round() < 8 {
-            s.key(Key::EndTurn);
+    fn apply_all_and_determinism() {
+        let actions = lines("analyse minerals\nresearch plating\nfit plating 1\nlaunch\nend_turn\nend_turn\n");
+        let run = || {
+            let mut s = Session::new(7);
+            s.apply_all(&actions).unwrap();
+            s
+        };
+        let (a, b) = (run(), run());
+        assert_eq!(a.campaign.snapshot(), b.campaign.snapshot());
+        assert_eq!(a.campaign.events(), b.campaign.events());
+        let err = Session::new(7).apply_all(&lines("launch\nattack 99")).unwrap_err();
+        assert!(err.starts_with("action 2 'attack 99': "), "{err}");
+    }
+
+    #[test]
+    fn an_actions_file_that_starts_with_an_expedition_action_launches_first() {
+        let mut short = Session::new(1);
+        short.apply_all(&lines("extract\nextract\nextract\n")).unwrap();
+        assert_eq!(short.screen(), Screen::Result);
+        let mut full = Session::new(1);
+        full.apply_all(&lines("launch\nextract\nextract\nextract\n")).unwrap();
+        assert_eq!(short.campaign.snapshot(), full.campaign.snapshot());
+        // Only at the start: later the file needs its own launch.
+        let err = Session::new(1).apply_all(&lines("extract\nextract\nextract\nend_turn")).unwrap_err();
+        assert!(err.starts_with("action 4 'end_turn': ") && err.contains("'launch'"), "{err}");
+        // More than one expedition, with ship actions between.
+        full.apply_all(&lines("analyse minerals\nlaunch\nend_turn")).unwrap();
+        assert_eq!((full.screen(), full.campaign.reports().len()), (Screen::Expedition, 1));
+        // An empty file stays on the ship.
+        let mut empty = Session::new(1);
+        empty.apply_all(&[]).unwrap();
+        assert_eq!(empty.screen(), Screen::Ship);
+    }
+
+    #[test]
+    fn a_session_starts_on_the_ship_and_launch_starts_expedition_1() {
+        let mut s = Session::new(4);
+        assert_eq!(s.screen(), Screen::Ship);
+        // Keys of the expedition do nothing on the ship.
+        let before = s.campaign.snapshot();
+        for key in [Key::EndTurn, Key::Extract, Key::Slot(1), Key::Mutate(1), Key::Other] {
+            s.key(key);
         }
-        let offer = s.game.legal_actions()[0].action.clone();
-        assert!(offer.starts_with("mutate "), "{offer}");
-        let actions = parse_actions(&format!("# take a bonus\n{offer}\nend_turn\n")).unwrap();
-        assert!(matches!(actions[0], Action::Mutate { .. }));
-        s.apply_all(&actions[..1]).unwrap();
-        assert!(s.message.contains(" mutates: "), "{}", s.message);
-        // The panel lists the action; it has no click or key.
-        s.apply_all(&actions[1..]).unwrap();
-        let lines = crate::panel::panel_lines(&s);
-        assert!(lines.iter().any(|l| l.text.starts_with("no click") && l.text.contains("mutate ")), "{lines:?}");
+        assert_eq!(s.campaign.snapshot(), before);
+        s.key(Key::Launch);
+        assert_eq!(s.screen(), Screen::Expedition);
+        assert_eq!(s.game().snapshot(), Game::new(4).snapshot());
+        assert_eq!(s.known_rocks, View::from_game(s.game()).rocks());
+        // L does nothing in an expedition. A click on the line launches too.
+        s.key(Key::Launch);
+        assert!(s.message.starts_with("L (launch) works only on the ship"), "{}", s.message);
+        let mut s = Session::new(4);
+        s.click_row("[key L] launch");
+        assert_eq!(s.screen(), Screen::Expedition);
+    }
+
+    #[test]
+    fn keys_and_clicks_fit_plating_on_ada() {
+        let mut s = Session::new(1);
+        s.click_row("[click] analyse minerals");
+        assert!(s.message.starts_with("The ship analyses minerals."), "{}", s.message);
+        s.click_row("[click] research plating");
+        s.click_row("[click] fit plating");
+        assert_eq!(s.selected, Some(Upgrade::Plating));
+        // Esc cancels the selection and pays nothing.
+        s.key(Key::Cancel);
+        assert_eq!((s.selected, s.message.as_str()), (None, "Cancelled."));
+        s.click_row("[click] fit plating");
+        s.click_row("fit plating 1");
+        assert!(s.message.starts_with("The mech of Ada [1] gets plating"), "{}", s.message);
+        assert_eq!((s.selected, s.campaign.stock().minerals), (None, 0));
+        s.key(Key::Launch);
+        let hp = |g: &Game| View::from_game(g).unit(1).unwrap().max_hp;
+        assert_eq!(hp(s.game()), hp(&Game::new(1)) + 3);
+    }
+
+    #[test]
+    fn a_click_on_the_roster_fits_the_selected_upgrade() {
+        let mut s = Session::new(1);
+        s.apply_all(&lines("analyse minerals\nresearch plating")).unwrap();
+        s.click_row("[2] Brask");
+        assert!(s.campaign.roster()[1].upgrades.is_empty(), "nothing is selected");
+        s.click_row("[click] fit plating");
+        s.click_row("[2] Brask");
+        assert_eq!(s.campaign.roster()[1].upgrades, [Upgrade::Plating]);
+    }
+
+    #[test]
+    fn a_ship_action_that_is_not_legal_shows_the_reason() {
+        let mut s = Session::new(1);
+        let before = s.campaign.snapshot();
+        s.click_row("research lens");
+        assert_eq!(s.message, "'research lens' is not legal now: it needs 'analyse bio' first.");
+        s.click_row("analyse apex");
+        assert!(s.message.contains("it costs 1 apex part, and the stock is"), "{}", s.message);
+        s.click_row("  -     fit plating");
+        assert!(s.message.contains("it needs 'research plating' first"), "{}", s.message);
+        assert_eq!((s.campaign.snapshot(), s.selected), (before, None));
+        // An illegal action of an expedition.
+        let mut s = Session::flying(1);
+        let before = s.campaign.snapshot();
+        s.key(Key::Salvage);
+        assert!(s.message.starts_with("Salvage works only on a wreck"), "{}", s.message);
+        assert_eq!(s.campaign.snapshot(), before);
+    }
+
+    /// Every legal ship action has a click on the ship screen, and the click does exactly this action.
+    /// The states are the start, each step of a build, and the return from an expedition.
+    #[test]
+    fn every_legal_ship_action_has_a_click() {
+        let script = lines(
+            "analyse minerals\nanalyse bio\nresearch plating\nresearch lens\nfit plating 1\nlaunch\nextract\nextract\nextract",
+        );
+        // The ship after `n` actions of the script.
+        let ship = |n: usize| {
+            let mut s = Session::new(1);
+            s.apply_all(&script[..n]).unwrap();
+            if s.screen() == Screen::Result {
+                s.key(Key::Other);
+            }
+            s
+        };
+        let assert_fits = |s: &Session| {
+            let (area, rows) = screen_rows(s);
+            assert!(rows.len() <= area.max_rows() && rows.iter().all(|r| r.text.chars().count() <= area.cols()));
+            assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
+        };
+        let mut clicked = BTreeSet::new();
+        for n in 0..=script.len() {
+            let s = ship(n);
+            assert_fits(&s);
+            for info in s.campaign.ship_actions().into_iter().filter(|i| i.locked.is_none()) {
+                let mut by_click = ship(n);
+                if let Ok(ShipAction::Fit(upgrade, _)) = ShipAction::parse(&info.action) {
+                    by_click.click_row(&format!("[click] fit {upgrade}"));
+                    assert_fits(&by_click);
+                    by_click.click_row(&format!("  {} ", info.action));
+                } else {
+                    by_click.click_row(&format!("] {} ", info.action));
+                }
+                let mut by_text = ship(n);
+                by_text.campaign.act_text(&info.action).unwrap();
+                assert_eq!(by_click.campaign.snapshot(), by_text.campaign.snapshot(), "{}", info.action);
+                clicked.insert(info.action);
+            }
+        }
+        for action in ["analyse bio", "research lens", "fit plating 3", "launch"] {
+            assert!(clicked.contains(action), "{action}: {clicked:?}");
+        }
+    }
+
+    #[test]
+    fn after_a_retreat_the_ship_opens_and_a_second_launch_works() {
+        for by_click in [false, true] {
+            let mut s = Session::flying(1);
+            for _ in 0..3 {
+                s.key(Key::Extract);
+            }
+            assert_eq!(s.screen(), Screen::Result);
+            let (_, rows) = screen_rows(&s);
+            assert!(rows.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT in round 1: 3 squad units")), "{rows:#?}");
+            if by_click {
+                s.click_at(800.0, 450.0);
+            } else {
+                s.key(Key::Other);
+            }
+            assert_eq!(s.screen(), Screen::Ship);
+            assert!(screen_rows(&s).1.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT")));
+            s.key(Key::Launch);
+            assert_eq!(s.screen(), Screen::Expedition);
+            assert_eq!(s.game().seed(), s.campaign.expedition_seed(2));
+            // The rocks of the first map are forgotten.
+            assert_eq!(s.known_rocks, View::from_game(s.game()).rocks());
+            assert!(screen_rows(&s).1[0].text.contains("expedition 2"));
+        }
+    }
+
+    #[test]
+    fn restart_needs_a_second_r() {
+        let mut s = Session::new(1);
+        s.apply_all(&lines("analyse minerals\nlaunch\nend_turn")).unwrap();
+        let before = s.campaign.snapshot();
+        s.key(Key::Restart);
+        assert!(s.message.starts_with("Restart the campaign with seed 1?"), "{}", s.message);
+        assert_eq!(s.campaign.snapshot(), before);
+        // Any other input only cancels: end_turn and a click do not act. Then one R asks again.
+        s.key(Key::EndTurn);
+        assert!(s.message.starts_with("The restart is cancelled."), "{}", s.message);
+        s.key(Key::Restart);
+        s.click_at(100.0, 450.0);
+        s.key(Key::Restart);
+        assert_eq!(s.campaign.snapshot(), before);
+        s.key(Key::Restart);
+        assert_eq!(s.campaign.snapshot(), Campaign::new(1).snapshot());
+        assert_eq!((s.screen(), s.message.as_str()), (Screen::Ship, "The campaign starts again with seed 1."));
+    }
+
+    #[test]
+    fn each_offered_bonus_has_a_key_and_a_click() {
+        // Everybody waits until round 8: the blight gives each unit mutation 3 and an offer.
+        let with_offer = || {
+            let mut s = Session::flying(1);
+            while s.game().round() < 8 {
+                s.key(Key::EndTurn);
+            }
+            s
+        };
+        let start = with_offer();
+        let id = View::from_game(start.game()).active().unwrap().id;
+        let offer: Vec<_> = start.game().legal_actions().into_iter().filter(|a| a.action.starts_with("mutate ")).collect();
+        assert_eq!(offer.len(), 3);
+        for (i, info) in offer.iter().enumerate() {
+            let key = info.action.trim_start_matches("mutate ");
+            // The panel shows the key and the full effect.
+            let line = format!("key F{}  {}: {}", i + 1, info.action, info.description);
+            assert!(crate::panel::panel_lines(&start).iter().any(|l| l.text == line), "{line}");
+            let (mut by_key, mut by_click) = (with_offer(), with_offer());
+            by_key.key(Key::Mutate(i + 1));
+            by_click.click_row(&format!("key F{}  ", i + 1));
+            assert_eq!(by_key.campaign.snapshot(), by_click.campaign.snapshot());
+            assert!(by_key.message.contains(" mutates: "), "{}", by_key.message);
+            let state = by_key.game().snapshot();
+            for unit in state["units"].as_array().unwrap().iter().filter(|u| u["faction"] == "squad") {
+                let expected = if unit["id"] == id { serde_json::json!([key]) } else { serde_json::json!([]) };
+                assert_eq!(unit["mutations"], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn mutation_keys_without_an_offer_do_nothing() {
+        let mut s = Session::flying(1);
+        let before = s.campaign.snapshot();
+        for n in 1..=3 {
+            s.message.clear();
+            s.key(Key::Mutate(n));
+            assert!(s.message.starts_with("The active unit has no open mutation offer."), "{}", s.message);
+        }
+        assert_eq!(s.campaign.snapshot(), before);
     }
 
     #[test]
     fn click_moves_the_active_unit() {
-        let mut s = Session::new(1);
-        let to = legal_actions(&s.game)
+        let mut s = Session::flying(1);
+        let to = legal_actions(s.game())
             .into_iter()
             .find_map(|a| match a {
                 Action::Move { to } => Some(to),
@@ -221,33 +594,31 @@ mod tests {
             })
             .expect("a move");
         s.dirty = false;
-        s.click(to);
+        // A click on the screen point of the hex.
+        let (x, y) = map_layout(Game::MAP_RADIUS).hex_center(to);
+        s.click_at(x as f32, y as f32);
         assert!(s.dirty);
         assert!(s.message.starts_with("Ada moves to "), "{}", s.message);
-        assert_eq!(View::from_game(&s.game).unit(1).unwrap().pos, to);
+        assert_eq!(View::from_game(s.game()).unit(1).unwrap().pos, to);
         // A click on a hex with nothing to do changes nothing.
-        let before = s.game.events().len();
+        let before = s.game().events().len();
         s.click(Hex::new(40, 40));
         assert_eq!(s.message, "Nothing to do at (40, 40).");
-        assert_eq!(s.game.events().len(), before);
+        assert_eq!(s.game().events().len(), before);
     }
 
     #[test]
-    fn keys_end_turn_and_restart() {
-        let mut s = Session::new(1);
+    fn key_e_ends_the_turn() {
+        let mut s = Session::flying(1);
         s.key(Key::EndTurn);
         assert!(s.message.starts_with("Ada ends the turn"), "{}", s.message);
-        assert_ne!(s.game.active_label().as_deref(), Some("Ada [1]"));
-        // Restart: the same start state as a new game with the same seed.
-        s.key(Key::Restart);
-        assert_eq!(s.game.snapshot(), Game::new(1).snapshot());
-        assert_eq!(s.message, "Restarted with seed 1.");
+        assert_ne!(s.game().active_label().as_deref(), Some("Ada [1]"));
     }
 
     #[test]
     fn card_keys() {
-        let mut s = Session::new(1);
-        let hand = View::from_game(&s.game).active().unwrap().hand().to_vec();
+        let mut s = Session::flying(1);
+        let hand = View::from_game(s.game()).active().unwrap().hand().to_vec();
         // Press the key of the first card that needs no target, if any. Aim needs an enemy in sight:
         // the message gives the reason.
         if let Some(i) = hand.iter().position(|c| !c.needs_target()) {
@@ -260,29 +631,30 @@ mod tests {
         }
         s.key(Key::Slot(9));
         assert_eq!(s.message, "No card in hand slot 9.");
+        s.pending = Some(Card::Jab);
         s.key(Key::Cancel);
         assert_eq!((s.pending, s.message.as_str()), (None, "Cancelled."));
     }
 
     #[test]
     fn key_s_salvages_a_wreck() {
-        let mut s = Session::new(1);
+        let mut s = Session::flying(1);
         s.key(Key::Salvage);
         assert!(s.message.starts_with("Salvage works only on a wreck (W)"), "{}", s.message);
         // Each squad unit walks to the first wreck; the first unit on it with AP left salvages.
-        let at = s.game.wrecks()[0].pos;
+        let at = s.game().wrecks()[0].pos;
         for _ in 0..40 {
-            if legal_actions(&s.game).contains(&Action::Salvage) {
+            if legal_actions(s.game()).contains(&Action::Salvage) {
                 break;
             }
-            if s.game.act(&Action::Go { to: at }).is_err() {
-                s.game.act(&Action::EndTurn).unwrap();
+            if s.campaign.expedition_act(&Action::Go { to: at }).is_err() {
+                s.campaign.expedition_act(&Action::EndTurn).unwrap();
             }
         }
-        let content = s.game.wrecks()[0].content;
+        let content = s.game().wrecks()[0].content;
         s.key(Key::Salvage);
         assert!(s.message.contains(&format!("salvages the wreck at {at}")), "{}", s.message);
-        let view = View::from_game(&s.game);
+        let view = View::from_game(s.game());
         assert!(view.wrecks[0].salvaged && !view.wreck_marks().contains(&at));
         let cards = format!("new cards in hand: {0}, {0}", content.key());
         assert!(s.message.contains(&cards), "{}", s.message);
@@ -290,18 +662,18 @@ mod tests {
 
     #[test]
     fn key_x_extracts_and_rocks_are_remembered() {
-        let mut s = Session::new(1);
+        let mut s = Session::flying(1);
         let start = s.known_rocks.clone();
         // Ada starts on the landing zone: X extracts her, and Cog is next.
         s.key(Key::Extract);
         assert!(s.message.starts_with("Ada extracts at (0, 0)"), "{}", s.message);
-        assert_eq!(View::from_game(&s.game).extracted, [1]);
-        assert_eq!(s.game.active_label().as_deref(), Some("Cog [3]"));
+        assert_eq!(View::from_game(s.game()).extracted, [1]);
+        assert_eq!(s.game().active_label().as_deref(), Some("Cog [3]"));
         // Cog walks out two hexes (1 AP left): rocks that come into sight are added; none is
         // forgotten.
         for _ in 0..2 {
-            let here = View::from_game(&s.game).active().unwrap().pos;
-            let to = legal_actions(&s.game).into_iter().find_map(|a| match a {
+            let here = View::from_game(s.game()).active().unwrap().pos;
+            let to = legal_actions(s.game()).into_iter().find_map(|a| match a {
                 Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0)) => Some(to),
                 _ => None,
             });
@@ -309,26 +681,13 @@ mod tests {
         }
         assert!(s.known_rocks.is_superset(&start));
         // Three hexes from (0, 0) is off the landing zone: X does nothing.
-        let view = View::from_game(&s.game);
+        let view = View::from_game(s.game());
         let cog = view.active().unwrap();
         assert_eq!((cog.id, cog.pos.distance(Hex::new(0, 0))), (3, 3));
         assert!(!view.is_landing(cog.pos));
-        let before = s.game.events().len();
+        let before = s.game().events().len();
         s.key(Key::Extract);
         assert!(s.message.starts_with("Extract works only on a landing-zone hex"), "{}", s.message);
-        assert_eq!(s.game.events().len(), before);
-    }
-
-    #[test]
-    fn apply_all_and_determinism() {
-        let actions = parse_actions("end_turn\nend_turn\n").unwrap();
-        let mut a = Session::new(7);
-        a.apply_all(&actions).unwrap();
-        let mut b = Session::new(7);
-        b.apply_all(&actions).unwrap();
-        assert_eq!(a.game.snapshot(), b.game.snapshot());
-        assert_eq!(a.game.events(), b.game.events());
-        let err = Session::new(7).apply_all(&[Action::Attack { target: 99 }]).unwrap_err();
-        assert!(err.starts_with("action 1 'attack 99': "), "{err}");
+        assert_eq!(s.game().events().len(), before);
     }
 }
