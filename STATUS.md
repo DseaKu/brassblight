@@ -1,8 +1,8 @@
 # Brassblight harness status
 
-_Updated 2026-12-24 13:30 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-24 13:31 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0032, commit (since 13:30, 0 min)
+🔴 **STOPPED** at 2026-12-24 13:31: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 17: finish MVP 4 for human players and lower the Brassback carapace
 
