@@ -349,3 +349,7 @@
 {"cache_read_tokens":785106,"cache_write_tokens":79017,"cost_usd":0.5781286000000001,"cycle":36,"effort":"high","end":1798151989,"input_tokens":30,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":18349,"role":"logic-lead","seconds":119,"session_pct":62.0,"start":1798151870,"ts":1798151989,"turns":45,"type":"agent","week_pct":61.0}
 {"cycle":36,"end":1798151989,"result":"ok","start":1798150316,"title":"Slice 21: add the escape device, record session results, and make three texts clear","ts":1798151989,"type":"cycle"}
 {"cycle":36,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798152001,"type":"run_stop"}
+{"cycle":0,"session_reset":1798167000,"session_util":0.62,"ts":1798152011,"type":"usage","week_reset":1798513200,"week_util":0.61}
+{"cycle":0,"ts":1798152027,"type":"run_start"}
+{"cycle":37,"session_reset":1798167000,"session_util":0.62,"ts":1798152029,"type":"usage","week_reset":1798513200,"week_util":0.61}
+{"cycle":37,"label":"cycle-start","message":"session usage 62% + about 45% for a cycle > threshold 85%","seconds":15091,"ts":1798152029,"type":"limit_wait"}

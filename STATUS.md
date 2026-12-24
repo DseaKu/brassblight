@@ -2,18 +2,19 @@
 
 _Updated 2026-12-24 23:40 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 23:40: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0037, session usage 62% + about 45% for a cycle > threshold 85%; waiting until 2026-12-25 03:52 (since 23:40)
 
 **Next step:** Slice 21: add the escape device, record session results, and make three texts clear
 
-**This run:** started 2026-12-24 23:11, 1 cycles finished, usage $13.25 of $40, time 29 min of 8 h.  
+**This run:** started 2026-12-24 23:40, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $115.04.  
-**Subscription:** session 62% (resets 2026-12-25 03:50, threshold 85%), week 61% (resets 2026-12-29 04:00, threshold 90%). Measured 23:39.
+**Subscription:** session 62% (resets 2026-12-25 03:50, threshold 85%), week 61% (resets 2026-12-29 04:00, threshold 90%). Measured 23:40.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0037 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0036 | 2026-12-24 23:11 | 28 min | ok | $11.43 (1x) | $1.23 | $0.58 | **$13.25** | Slice 21: add the escape device, record session results, and make three texts clear |
 | 0035 | 2026-12-24 22:52 | 20 min | ok | $7.00 (1x) | $1.20 | $0.59 | **$8.79** | Slice 20: replace the bore item with a steam trap, and make the carapace text clear |
 | 0034 | 2026-12-24 17:52 | 28 min | ok | $9.90 (1x) | $1.34 | $0.44 | **$11.68** | Slice 19: make supply caches pay off with one-use items, and clear blight texts |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 23:40 (local time on the dev PC). Written by the harness; do
 | 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
 | 0027 | 2026-12-24 07:52 | 16 min | ok | $5.52 (1x) | $0.68 | $0.57 | **$6.77** | Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go` |
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
-| 0025 | 2026-12-24 03:18 | 19 min | ok | $6.76 (1x) | $1.21 | $0.70 | **$8.67** | Slice 10: complete mutation, a local discard rule, and two safety fixes |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 13 | $115.04 | 5 h 22 min | 19 h 18 min |
+| 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |
