@@ -2,18 +2,19 @@
 
 _Updated 2026-12-24 18:20 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-24 18:20: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0035, session usage 47% + about 45% for a cycle > threshold 85%; waiting until 2026-12-24 22:52 (since 18:20)
 
 **Next step:** Slice 19: make supply caches pay off with one-use items, and clear blight texts
 
-**This run:** started 2026-12-24 13:47, 1 cycles finished, usage $11.68 of $40, time 4 h 32 min of 8 h.  
+**This run:** started 2026-12-24 18:20, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $93.00.  
-**Subscription:** session 45% (resets 2026-12-24 22:50, threshold 85%), week 56% (resets 2026-12-29 04:00, threshold 90%). Measured 18:20.
+**Subscription:** session 47% (resets 2026-12-24 22:50, threshold 85%), week 56% (resets 2026-12-29 04:00, threshold 90%). Measured 18:20.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0035 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0034 | 2026-12-24 17:52 | 28 min | ok | $9.90 (1x) | $1.34 | $0.44 | **$11.68** | Slice 19: make supply caches pay off with one-use items, and clear blight texts |
 | 0033 | 2026-12-24 13:31 | 16 min | ok | $3.91 (1x) | $1.25 | $0.53 | **$5.70** | Slice 18: supply caches with run rewards, and full warnings in the window mode |
 | 0032 | 2026-12-24 13:14 | 17 min | ok | $4.10 (1x) | $1.25 | $0.65 | **$6.01** | Slice 17: finish MVP 4 for human players and lower the Brassback carapace |
@@ -25,13 +26,12 @@ _Updated 2026-12-24 18:20 (local time on the dev PC). Written by the harness; do
 | 0026 | 2026-12-24 03:37 | 25 min | ok | $9.82 (1x) | $0.95 | $0.59 | **$11.37** | Slice 11: close MVP 2 with field repair, a later blight and clear warnings |
 | 0025 | 2026-12-24 03:18 | 19 min | ok | $6.76 (1x) | $1.21 | $0.70 | **$8.67** | Slice 10: complete mutation, a local discard rule, and two safety fixes |
 | 0024 | 2026-12-24 02:52 | 26 min | ok | $8.67 (1x) | $1.26 | $0.79 | **$10.72** | Slice 9: salvage wrecks, two strong cards, and three usability fixes |
-| 0023 | 2026-12-23 22:31 | 19 min | ok | $5.98 (1x) | $1.42 | $0.68 | **$8.08** | Slice 8: the apex monster "Brassback", and two extract and blight fixes |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-24 | 11 | $93.00 | 4 h 30 min | 14 h 47 min |
+| 2026-12-24 | 11 | $93.00 | 4 h 30 min | 19 h 18 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
 | 2026-12-13 | 1 | $5.78 | 19 min | - |

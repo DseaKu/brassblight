@@ -323,3 +323,7 @@
 {"cache_read_tokens":335076,"cache_write_tokens":65659,"cost_usd":0.4374296,"cycle":34,"effort":"high","end":1798132801,"input_tokens":18,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":14125,"role":"logic-lead","seconds":91,"session_pct":45.0,"start":1798132710,"ts":1798132801,"turns":31,"type":"agent","week_pct":56.0}
 {"cycle":34,"end":1798132801,"result":"ok","start":1798131122,"title":"Slice 19: make supply caches pay off with one-use items, and clear blight texts","ts":1798132801,"type":"cycle"}
 {"cycle":34,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798132811,"type":"run_stop"}
+{"cycle":0,"session_reset":1798149000,"session_util":0.47,"ts":1798132821,"type":"usage","week_reset":1798513200,"week_util":0.56}
+{"cycle":0,"ts":1798132844,"type":"run_start"}
+{"cycle":35,"session_reset":1798149000,"session_util":0.47,"ts":1798132847,"type":"usage","week_reset":1798513200,"week_util":0.56}
+{"cycle":35,"label":"cycle-start","message":"session usage 47% + about 45% for a cycle > threshold 85%","seconds":16273,"ts":1798132847,"type":"limit_wait"}
