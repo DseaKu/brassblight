@@ -2,7 +2,7 @@
 
 _Updated 2026-12-24 08:25 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0028, commit (since 08:25, 0 min)
+🔴 **STOPPED** at 2026-12-24 08:25: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 13: add the black market with new mechs and new pilots
 
