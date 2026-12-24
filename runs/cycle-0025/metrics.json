@@ -1,0 +1,101 @@
+{
+  "cycle": 25,
+  "sessions": [
+    {
+      "action_kinds": {
+        "attack": 7,
+        "end_turn": 15,
+        "go": 15,
+        "mine": 1,
+        "move": 8,
+        "mutate": 9,
+        "play": 9,
+        "salvage": 4
+      },
+      "actions": 68,
+      "agent_ok": true,
+      "agent_seconds": 104,
+      "agent_turns": 46,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 1,
+      "rejected": 3,
+      "seed": 540236717
+    },
+    {
+      "action_kinds": {
+        "attack": 3,
+        "end_turn": 17,
+        "extract": 1,
+        "go": 14,
+        "mine": 1,
+        "move": 5,
+        "mutate": 7,
+        "play": 8,
+        "salvage": 3
+      },
+      "actions": 59,
+      "agent_ok": true,
+      "agent_seconds": 109,
+      "agent_turns": 46,
+      "limit_reached": false,
+      "max_round": 11,
+      "player": 2,
+      "rejected": 4,
+      "seed": 194672465
+    },
+    {
+      "action_kinds": {
+        "attack": 10,
+        "end_turn": 7,
+        "extract": 1,
+        "go": 10,
+        "mine": 1,
+        "move": 9,
+        "mutate": 6,
+        "play": 25,
+        "salvage": 4
+      },
+      "actions": 73,
+      "agent_ok": true,
+      "agent_seconds": 102,
+      "agent_turns": 44,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 3,
+      "rejected": 2,
+      "seed": 849108220
+    },
+    {
+      "action_kinds": {
+        "attack": 15,
+        "climb": 1,
+        "end_turn": 11,
+        "extract": 3,
+        "flank": 2,
+        "go": 13,
+        "move": 1,
+        "mutate": 9,
+        "play": 16,
+        "salvage": 3
+      },
+      "actions": 74,
+      "agent_ok": true,
+      "agent_seconds": 113,
+      "agent_turns": 44,
+      "limit_reached": false,
+      "max_round": 12,
+      "player": 4,
+      "rejected": 2,
+      "seed": 503543968
+    }
+  ],
+  "totals": {
+    "actions": 274,
+    "agents_ok": 4,
+    "limit_reached": 0,
+    "max_round": 12,
+    "rejected_actions": 11,
+    "sessions": 4
+  }
+}

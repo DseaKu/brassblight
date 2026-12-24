@@ -130,7 +130,7 @@ impl Session {
             Some(action) => self.act(&action),
             None => {
                 self.message = match self.pending {
-                    Some(card) => format!("{} cannot target {hex}. Click a highlighted enemy, or Esc to cancel.", card.name()),
+                    Some(card) => format!("{} cannot target {hex}. Click a highlighted unit, or Esc to cancel.", card.name()),
                     None => format!("Nothing to do at {hex}."),
                 };
                 self.dirty = true;
@@ -147,7 +147,7 @@ impl Session {
             KeyCommand::Act(action) => self.act(&action),
             KeyCommand::AwaitTarget(card) => {
                 self.pending = Some(card);
-                self.message = format!("{}: click a highlighted enemy (Esc cancels).", card.name());
+                self.message = format!("{}: click a highlighted unit (Esc cancels).", card.name());
             }
             KeyCommand::Restart => {
                 *self = Session::new(self.seed);
@@ -248,15 +248,44 @@ mod tests {
     fn card_keys() {
         let mut s = Session::new(1);
         let hand = View::from_game(&s.game).active().unwrap().hand().to_vec();
-        // Press the key of the first card that needs no target, if any.
+        // Press the key of the first card that needs no target, if any. Aim needs an enemy in sight:
+        // the message gives the reason.
         if let Some(i) = hand.iter().position(|c| !c.needs_target()) {
             s.key(Key::Slot(i + 1));
-            assert!(s.message.starts_with(&format!("Ada plays {}", hand[i].name())), "{}", s.message);
+            let expected = match hand[i] {
+                Card::Aim => "aim needs an enemy in sight".to_string(),
+                card => format!("Ada plays {}", card.name()),
+            };
+            assert!(s.message.contains(&expected), "{}", s.message);
         }
         s.key(Key::Slot(9));
         assert_eq!(s.message, "No card in hand slot 9.");
         s.key(Key::Cancel);
         assert_eq!((s.pending, s.message.as_str()), (None, "Cancelled."));
+    }
+
+    #[test]
+    fn key_s_salvages_a_wreck() {
+        let mut s = Session::new(1);
+        s.key(Key::Salvage);
+        assert!(s.message.starts_with("Salvage works only on a wreck (W)"), "{}", s.message);
+        // Each squad unit walks to the first wreck; the first unit on it with AP left salvages.
+        let at = s.game.wrecks()[0].pos;
+        for _ in 0..40 {
+            if legal_actions(&s.game).contains(&Action::Salvage) {
+                break;
+            }
+            if s.game.act(&Action::Go { to: at }).is_err() {
+                s.game.act(&Action::EndTurn).unwrap();
+            }
+        }
+        let content = s.game.wrecks()[0].content;
+        s.key(Key::Salvage);
+        assert!(s.message.contains(&format!("salvages the wreck at {at}")), "{}", s.message);
+        let view = View::from_game(&s.game);
+        assert!(view.wrecks[0].salvaged && !view.wreck_marks().contains(&at));
+        let cards = format!("new cards in hand: {0}, {0}", content.key());
+        assert!(s.message.contains(&cards), "{}", s.message);
     }
 
     #[test]

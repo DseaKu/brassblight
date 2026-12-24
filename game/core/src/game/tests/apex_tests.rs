@@ -1,5 +1,5 @@
 //! Tests of slice 8: the apex monster (spawn, roaming, hunting, carapace, sign), the new goal, the
-//! extraction with 0 AP, and the `rush` and `grow` measurement.
+//! extraction with 0 AP. Also the `rush` and `grow` measurement, which uses the wrecks of slice 9.
 
 use super::*;
 use crate::apex::{
@@ -315,17 +315,58 @@ fn a_hidden_apex_position_is_not_in_the_state() {
 
 // ----- Measurement -----
 
-/// Kills of Blightlings before the squad goes to the apex.
-const RUSH: u32 = 0;
-const GROW: u32 = 2;
+/// The two scripts of the measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Script {
+    /// Goes directly to the apex.
+    Rush,
+    /// Salvages the `GROW_WRECKS` wrecks nearest to the landing zone first, then goes to the apex.
+    Grow,
+}
 
-/// Both scripts: take the first offered bonus; attack the apex when possible, else the enemy with the
-/// lowest HP (with Aim first when there is AP for it); else jab, brace; else walk (or climb) to the
-/// target. The target of all units is the apex after `first_kills` kills, before that the Blightling
-/// nearest to the squad. The script reads the position of the target directly: the signs give a player
-/// nearly the same. After the apex kill, at a blight warning or from round 17 on, the squad goes home
-/// and extracts.
-fn apex_policy(g: &Game, first_kills: u32) -> Action {
+const SCRIPTS: [Script; 2] = [Script::Rush, Script::Grow];
+const GROW_WRECKS: usize = 2;
+
+impl Script {
+    fn name(self) -> &'static str {
+        match self {
+            Script::Rush => "rush",
+            Script::Grow => "grow",
+        }
+    }
+
+    /// The wrecks that the script still wants to salvage, nearest to (0, 0) first.
+    fn open_wrecks(self, g: &Game) -> Vec<Hex> {
+        if self == Script::Rush {
+            return Vec::new();
+        }
+        let mut wrecks: Vec<Wreck> = g.wrecks().to_vec();
+        wrecks.sort_by_key(|w| (w.pos.distance(ORIGIN), w.pos));
+        wrecks.into_iter().take(GROW_WRECKS).filter(|w| !w.salvaged).map(|w| w.pos).collect()
+    }
+}
+
+/// The wreck that unit `me` walks to: each open wreck gets the nearest unit without a wreck (tie:
+/// lowest id); a unit without a wreck goes with the others to the nearest open one.
+fn wreck_target(g: &Game, me: Entity, open: &[Hex]) -> Option<Hex> {
+    let mut free: Vec<Entity> =
+        g.by_id(g.units.iter().copied().filter(|e| g.unit(*e).faction == Faction::Squad).collect());
+    for at in open {
+        let i = (0..free.len()).min_by_key(|i| g.pos(free[*i]).distance(*at))?;
+        if free.remove(i) == me {
+            return Some(*at);
+        }
+    }
+    open.iter().copied().min_by_key(|at| (at.distance(g.pos(me)), *at))
+}
+
+/// Both scripts: take the first offered bonus; salvage a wreck of the plan; play harpoon, else attack
+/// (with Aim first when there is AP for it), each on the apex when possible, else on the enemy with
+/// the lowest HP; patch a unit that misses all the HP of a patch; else jab, brace; else walk (or
+/// climb) to the target: an open wreck of the plan (`Script::open_wrecks`), then the apex. The script
+/// reads the map and the position of the apex directly: the signs give a player nearly the same. After
+/// the apex kill, at a blight warning or from round 17 on, the squad goes home and extracts.
+fn apex_policy(g: &Game, script: Script) -> Action {
     let legal = g.legal_actions_raw();
     if matches!(legal[0], Action::Mutate { .. }) {
         return legal[0].clone();
@@ -336,8 +377,25 @@ fn apex_policy(g: &Game, first_kills: u32) -> Action {
     if home && legal.contains(&Action::Extract) {
         return Action::Extract;
     }
+    let open = if home { Vec::new() } else { script.open_wrecks(g) };
+    if open.contains(&here) && legal.contains(&Action::Salvage) {
+        return Action::Salvage;
+    }
     let by_value = |id: u32| (id != APEX_ID, g.vitals(g.test_entity(id)).hp, id);
     if !home || g.apex().is_none() {
+        let card_targets = |card: Card| {
+            legal.iter().filter_map(move |a| match a {
+                Action::Play { card: c, target: Some(t) } if *c == card => Some(*t),
+                _ => None,
+            })
+        };
+        if let Some(target) = card_targets(Card::Harpoon).min_by_key(|id| by_value(*id)) {
+            return Action::Play { card: Card::Harpoon, target: Some(target) };
+        }
+        let damaged = card_targets(Card::Patch).filter(|id| g.patch_gain(g.test_entity(*id)) == PATCH_HP);
+        if let Some(target) = damaged.min_by_key(|id| (g.vitals(g.test_entity(*id)).hp, *id)) {
+            return Action::Play { card: Card::Patch, target: Some(target) };
+        }
         let attack = legal.iter().filter_map(|a| if let Action::Attack { target } = a { Some(*target) } else { None });
         if let Some(target) = attack.min_by_key(|id| by_value(*id)) {
             let aim = Action::Play { card: Card::Aim, target: None };
@@ -349,47 +407,35 @@ fn apex_policy(g: &Game, first_kills: u32) -> Action {
             return a.clone();
         }
     }
-    let targets: Vec<Hex> = if home {
-        vec![ORIGIN]
-    } else {
-        let squad: Vec<Hex> =
-            g.units.iter().filter(|e| g.unit(**e).faction == Faction::Squad).map(|e| g.pos(*e)).collect();
-        let far = |h: Hex| squad.iter().map(|s| s.distance(h)).sum::<i32>();
-        let hunt_apex = g.kills() >= first_kills;
-        g.units
-            .iter()
-            .filter(|e| g.unit(**e).faction == Faction::Enemy && g.is_apex(**e) == hunt_apex)
-            .map(|e| g.pos(*e))
-            .min_by_key(|h| (far(*h), *h))
-            .into_iter()
-            .collect()
+    let occupied: BTreeSet<Hex> = g.units.iter().map(|e| g.pos(*e)).collect();
+    let wreck = wreck_target(g, me, &open);
+    let target = match (home, wreck, g.apex()) {
+        (false, Some(at), _) => at,
+        (false, None, Some(apex)) => g.pos(apex),
+        _ => ORIGIN,
     };
     let range = g.stats(me).range as i32;
-    let in_range = !home && targets.iter().any(|t| t.distance(here) <= range && g.fog.is_visible(*t));
+    let in_range = !home && wreck.is_none() && target.distance(here) <= range && g.fog.is_visible(target);
     let brace = Action::Play { card: Card::Brace, target: None };
     if in_range {
         return if legal.contains(&brace) { brace } else { Action::EndTurn };
     }
-    let occupied: BTreeSet<Hex> = g.units.iter().map(|e| g.pos(*e)).collect();
-    ai::first_step_toward(&g.map, here, &occupied, &targets)
+    // Next to a free wreck the last step goes onto it.
+    let onto = wreck.filter(|at| at.distance(here) == 1 && !occupied.contains(at));
+    onto.or_else(|| ai::first_step_toward(&g.map, here, &occupied, &[target]))
         .map(|to| if g.map.is_high(to) && !g.map.is_high(here) { Action::Climb { to } } else { Action::Move { to } })
         .filter(|a| legal.contains(a))
         .unwrap_or(Action::EndTurn)
 }
 
-/// The result of one script on seeds 1-20.
+/// The result of one script.
 struct Measured {
     victories: u32,
     text: String,
 }
 
 /// Plays the script with these apex values on the given seeds.
-fn measure_apex(
-    seeds: std::ops::RangeInclusive<u64>,
-    first_kills: u32,
-    apex_hp: u32,
-    apex_damage: u32,
-) -> Measured {
+fn measure_apex(seeds: std::ops::RangeInclusive<u64>, script: Script, apex_hp: u32, apex_damage: u32) -> Measured {
     let (mut victories, mut retreats, mut defeats, mut deaths) = (0, 0, 0, 0);
     let mut rounds: Vec<i32> = Vec::new();
     let label = format!("{}-{}", seeds.start(), seeds.end());
@@ -403,7 +449,7 @@ fn measure_apex(
             if g.outcome().is_some() {
                 break;
             }
-            let action = apex_policy(&g, first_kills);
+            let action = apex_policy(&g, script);
             g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: {action}: {e}"));
         }
         match g.outcome().unwrap_or_else(|| panic!("seed {seed} does not end")) {
@@ -414,10 +460,10 @@ fn measure_apex(
         deaths += 3 - g.extracted.len();
         rounds.push(g.round() as i32);
     }
-    let name = if first_kills == RUSH { "rush" } else { "grow" };
     let text = format!(
-        "slice 8, {name}, apex HP {apex_hp}, damage {apex_damage}, seeds {label}: {victories} victories, {retreats} \
+        "slice 9, {}, apex HP {apex_hp}, damage {apex_damage}, seeds {label}: {victories} victories, {retreats} \
          retreats, {defeats} defeats, {deaths} squad deaths, median end round {}",
+        script.name(),
         spread(rounds).1
     );
     Measured { victories, text }
@@ -425,30 +471,34 @@ fn measure_apex(
 
 /// Growth before the hunt must pay off (run with `--nocapture` to see the numbers).
 #[test]
-fn slice8_measurements_rush_and_grow() {
-    let [rush, grow] = [RUSH, GROW].map(|kills| measure_apex(1..=20, kills,APEX_HP, APEX_DAMAGE));
+fn slice9_measurements_rush_and_grow() {
+    let [rush, grow] = SCRIPTS.map(|script| measure_apex(1..=20, script, APEX_HP, APEX_DAMAGE));
     println!("{}\n{}", rush.text, grow.text);
-    assert!((8..=16).contains(&grow.victories), "{}", grow.text);
-    assert!(rush.victories < grow.victories, "{}; {}", rush.text, grow.text);
+    assert!((10..=16).contains(&grow.victories), "{}", grow.text);
+    assert!(rush.victories <= 6 && rush.victories < grow.victories, "{}; {}", rush.text, grow.text);
 }
 
-/// The allowed apex values on seeds 1-20, to select `APEX_HP` and `APEX_DAMAGE`, then the selected
-/// values on seeds that did not help to select them.
+/// The allowed apex values on seeds 1-20, to select `APEX_HP` and `APEX_DAMAGE`.
 #[test]
 #[ignore = "a table for the balance work, no check"]
-fn slice8_tuning_table() {
+fn slice9_tuning_table() {
     std::thread::scope(|s| {
         for damage in 4..=6 {
             s.spawn(move || {
-                for hp in (18..=36).step_by(3) {
-                    let [rush, grow] = [RUSH, GROW].map(|kills| measure_apex(1..=20, kills, hp, damage).text);
+                for hp in (24..=40).step_by(2) {
+                    let [rush, grow] = SCRIPTS.map(|script| measure_apex(1..=20, script, hp, damage).text);
                     println!("{rush}\n{grow}");
                 }
             });
         }
-        s.spawn(|| {
-            let [rush, grow] = [RUSH, GROW].map(|kills| measure_apex(21..=100, kills, APEX_HP, APEX_DAMAGE).text);
-            println!("{rush}\n{grow}");
-        });
     });
+}
+
+/// The selected apex values on seeds that did not help to select them.
+#[test]
+#[ignore = "numbers for the report, no check"]
+fn slice9_other_seeds() {
+    for script in SCRIPTS {
+        println!("{}", measure_apex(21..=100, script, APEX_HP, APEX_DAMAGE).text);
+    }
 }

@@ -43,8 +43,11 @@ Options:
   sprite, so its label `A` tells it apart. The bar above a unit is its HP (green for the squad, red
   for enemies).
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
-  mine; green = a legal flank; red = an enemy you can attack (or a target of the card you picked);
-  white = the landing zone.
+  mine; green = a legal flank; red = an enemy you can attack (or an enemy target of the card you
+  picked; a squad unit that Patch can heal has a green ring); white = the landing zone.
+- **Wrecks:** a brass letter `W` on the hex of each crashed mech that is not salvaged, from the
+  start and also on hexes never seen. A unit on the hex hides the letter. The wreck has no sprite
+  yet.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance.
   Dormant enemies and the roaming Brassback have no line.
@@ -58,9 +61,10 @@ Options:
   state has `mutation`, `mutation_level`, `mutations` and `mutation_offer` for each squad unit and
   `rounds_left`, the rounds until the shared blight limit), threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
-  several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line after
-  the first kill, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
-  `far_sign` and `blight_warnings`; the panel does not show these),
+  several hidden enemies share one sign; never a hex; the text mode also has a `FAR SIGN` line when
+  no sign shows, `BLIGHT WARNING` lines and a `LANDING ZONE` line, and the JSON state has
+  `far_sign` and `blight_warnings`; the panel does not show these), a `Wrecks (W):` line with the
+  content (`harpoon`, `patch` or `salvaged`) and the hex of each wreck,
   the legal actions with the click or key that does each one (`go q r` and
   `mutate <key>`, the choice of a mutation bonus, have no click and no key: they are text-mode
   actions, and an `--actions` file accepts them), the last 10 events, and the result of your
@@ -74,7 +78,8 @@ Options:
 | Input | Action |
 |---|---|
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex. |
-| `1` - `9` | Play the card in that hand slot. A card that needs a target (Jab) waits for a click on a highlighted enemy. |
+| `1` - `9` | Play the card in that hand slot. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the Brassback), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. |
+| `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
 | `Esc` | Drop a card that waits for a target. |
 | `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the Brassback is dead: then the turn does not end by itself. |
 | `E` | End the turn. |

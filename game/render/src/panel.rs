@@ -45,6 +45,14 @@ pub fn signs_line(view: &View) -> Option<String> {
     (!signs.is_empty()).then(|| format!("Signs: {}", signs.join(", ")))
 }
 
+/// The `Wrecks:` line, for example `Wrecks (W): harpoon (5, -2), patch (-3, 7), salvaged (0, 6)`.
+/// `None` without wrecks.
+pub fn wrecks_line(view: &View) -> Option<String> {
+    let wrecks: Vec<String> =
+        view.wrecks.iter().map(|w| format!("{} {}", if w.salvaged { "salvaged" } else { w.content.key() }, w.pos)).collect();
+    (!wrecks.is_empty()).then(|| format!("Wrecks (W): {}", wrecks.join(", ")))
+}
+
 /// The goal, with the apex sign while the Brassback is alive and out of sight, for example `goal:
 /// destroy the Brassback, NE of Cog 10-12`.
 fn goal_text(view: &View) -> String {
@@ -110,7 +118,7 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         out.push(line(format!("Hand: {hand}{}", piles.unwrap_or_default()), Style::Normal));
     }
     if let Some(card) = session.pending {
-        out.push(line(format!("{}: click a highlighted enemy (Esc cancels).", card.name()), Style::Accent));
+        out.push(line(format!("{}: click a highlighted unit (Esc cancels).", card.name()), Style::Accent));
     }
 
     out.push(line("UNITS", Style::Heading));
@@ -154,6 +162,9 @@ pub fn panel_lines(session: &Session) -> Vec<Line> {
         }
         if let Some(text) = signs_line(&view) {
             out.push(line(text, Style::Accent));
+        }
+        if let Some(text) = wrecks_line(&view) {
+            out.push(line(text, Style::Normal));
         }
     }
 
@@ -257,6 +268,20 @@ mod tests {
         ]);
         let view: View = serde_json::from_value(json).unwrap();
         assert_eq!(signs_line(&view).unwrap(), "Signs: Ada W 4-6 x2, Ada E 1-3");
+    }
+
+    #[test]
+    fn panel_shows_the_wrecks() {
+        let s = Session::new(1);
+        let lines = panel_lines(&s);
+        let text = texts(&lines).into_iter().find(|l| l.starts_with("Wrecks (W): ")).expect("a Wrecks line").to_string();
+        for w in s.game.wrecks() {
+            assert!(text.contains(&format!("{} {}", w.content.key(), w.pos)), "{text}");
+        }
+        let mut view = View::from_game(&s.game);
+        view.wrecks.truncate(1);
+        view.wrecks[0].salvaged = true;
+        assert_eq!(wrecks_line(&view).unwrap(), format!("Wrecks (W): salvaged {}", view.wrecks[0].pos));
     }
 
     #[test]

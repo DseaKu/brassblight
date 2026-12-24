@@ -1,95 +1,94 @@
-# Next step: Slice 9: salvage wrecks, two strong cards, and three usability fixes
+# Next step: Slice 10: complete mutation, a local discard rule, and two safety fixes
 
 ## Why
-- **The walk has no targets.** All 4 players report boring walks. p4 finds 2 of 6 Blightlings and no Brassback in 14 rounds.
-- **Pillar 2 does not work well.** p1 wins in round 12 and meets no Blightling. The p1 log has no Blightling event after the start. The mutation comes from time and from the apex kill.
-- **The squad that goes directly to the apex wins too often.** In slice 8, `rush` wins 8 of 20 games, and 24 of 80 games.
-- **The design has points of interest and run rewards (3.2).** The game has none.
-- **The squad gets no lead before the first kill.** `far_sign` returns nothing while `kills == 0`. p1 sees no lead to a Blightling.
-- **`play aim` is a trap.**
-  - p1 (round 3) and p2 (round 1) play it with no enemy near.
-  - p4 (round 5) plays it with the last AP. The log shows that Ada then discards the second `aim`.
-- **The mutation text is confusing.** It shows `13/12` and `14/12` (p2, p4).
+- **MVP 2 is not complete.** Design 3.4 says that a pilot with too much mutation becomes an enemy. The game only removes 1 HP per turn.
+- **The mutation danger is weak (pillar 3).**
+  - p3: Ada reaches mutation 13, loses 1 HP, and wins.
+  - p4 wins and extracts all 3 units. The blight does no damage to them.
+- **A far enemy removes the salvaged cards (pillar 2).** The discard rule uses the sight of the full squad.
+  - p3 log: Brask salvages 2 `patch` cards and discards them in the same turn. Blightling c is about 13 hexes away.
+  - p2 log: Ada discards 2 new `harpoon` cards. The awake Blightling d is about 11 hexes away.
+  - All 4 players report lost cards. Some of these losses are near a fight and are correct.
+- **Bug: a batch can give an action to the wrong unit.** p2 sends `go 1 -5; salvage` for Ada. Ada uses all AP. The game then tries `salvage` for Cog. On a wreck, Cog loses the hand.
+- **Bug: the Brassback starts to hunt without an event.** In the p3 log, it moves 3 hexes as a hunter. No event tells the player that it starts to hunt.
 
 ## Tasks
-1. **Add wrecks** (new module `game/core/src/wreck.rs`). They are crashed mechs of an earlier expedition.
-   - Put 3 wrecks on each map, at distance 5 to 8 from (0, 0).
-   - Keep a distance of 6 or more between wrecks. Ignore this rule only if no hex agrees with it.
-   - Each wreck hex is passable, is not a ridge, and has no unit at the start.
-   - A path without climbs connects each wreck to (0, 0).
-   - Two wrecks contain `harpoon`. One wreck contains `patch`.
-   - Use a separate `Rng` from the seed. Do not change maps, spawns, the apex, decks, offers or attack rolls.
-2. **Show the wrecks from the start.** The squad knows the crash sites.
-   - Add a text line, for example `WRECKS: (5, -2) harpoon, 5 hexes E of Ada [1]; ...`. Use the nearest squad unit.
-   - Add a JSON array `wrecks` with `pos`, `content` and `salvaged`.
-   - The text map shows `W` for a wreck that is not salvaged. A unit in sight hides the `W`.
-3. **Let `go` walk to a wreck** (`go_path` in `game.rs`):
-   - `go q r` accepts a wreck that is not salvaged, also on an unseen hex.
-   - For this target only, the path search treats unseen hexes as open.
-   - The search must not read the terrain of unseen hexes.
-   - The walk stops when the next step is not possible, as it does now.
-   - Do not change `go_search` for the blight warnings or for other targets.
-4. **Add the action `salvage`** (1 AP):
-   - It is legal for a squad unit on a wreck that is not salvaged.
-   - The unit discards its hand. It then takes 2 new cards of the wreck content into its hand.
-   - The 2 cards stay in the deck of the unit for the run.
-   - The current hand rules apply to these cards.
-   - Log the unit, the hex, the new cards and the discarded cards.
-5. **Add two cards** (`cards.rs`):
-   - `play harpoon <id>` (1 AP): attack an enemy in sight within 3 hexes. It does 4 damage and ignores the carapace. It uses the normal hit chance.
-   - `play patch <id>` (1 AP): give 4 HP to this unit or to an adjacent squad unit. The limit is the max HP. It is legal only if the target has less than max HP.
-   - Each card has a clear rejection reason.
-6. **Fix `play aim`:**
-   - It is legal only if the unit has 2 AP or more, and an enemy is in sight.
-   - The rejection reason says which condition fails. The card stays in the hand.
-7. **Show the FAR SIGN before the first kill.** Remove the `kills` condition in `far_sign`. Update the rules text and its test.
-8. **Fix the mutation text** (`mutation_text`):
-   - Above 12, show for example `mutation 14 (limit 12, level 3: loses 1 HP per turn)`.
-   - If the unit has Regrowth and is at the limit, add `Regrowth is off`.
-9. **Update the texts and the render mode:**
-   - Update the rules text, the legend, the MCP instructions and the tool descriptions.
-   - In `game/render`, mark each wreck with an existing sprite or with the glyph `W`.
-   - A human player must be able to use `salvage`, `harpoon` and `patch`.
+1. **Fix the batch** (`act_batch` in `game/headless/src/main.rs`):
+   - After a turn that ends without `end_turn`, stop before `salvage` and before `extract`.
+   - Use the same stop text as for `play`.
+   - Do not change the behavior of `go`, `move` and `attack`.
+2. **Always log the start of the apex hunt** (`wake_seen` in `game.rs`):
+   - If the squad does not see the Brassback, log `The Brassback starts hunting.`
+   - This text gives no position.
+   - A batch also stops for this event.
+   - Do not change the wake events of Blightlings.
+3. **Make the discard rule local** (`hand_fate`):
+   - Add `DISCARD_RANGE = 6`.
+   - A unit discards its hand only if an awake enemy in sight is 6 hexes or less from this unit.
+   - "Sight" stays the sight of the full squad.
+   - Apply the same distance to the check at the start of the turn.
+   - Update the keep reason, the HAND NOTE and the other NOTE texts that use this rule.
+   - `salvage` still discards the hand.
+4. **Replace the blight damage with complete mutation:**
+   - `MUTATION_LIMIT` stays 12. At 12 or more, a unit is `unstable`. Regrowth stops, as it does now.
+   - Remove `BLIGHT_BURN`.
+   - Add `TURN_LIMIT = 15`. The blight now rises to `TURN_LIMIT`, not to 12.
+   - A squad unit with mutation `TURN_LIMIT` or more turns at the start of its own turn.
+   - A kill during a turn does not turn the unit immediately.
+   - Keep the mutation offers at 3, 6 and 9.
+5. **Add the turned pilot:**
+   - The unit changes to the enemy faction. It is awake. It stays on its hex.
+   - It keeps its id, HP, max HP, damage, range, speed, AP and mutation bonuses. It has no cards.
+   - Its label is `Turned Ada [1]`. Its map glyph is `X`, `Y` or `Z` for id 1, 2 or 3.
+   - It uses the normal enemy AI. It acts in the same turn in which it turns.
+   - The squad can attack it. A kill of it counts as a normal kill.
+   - It gives no sight to the squad. THREATS and SIGNS treat it as an enemy.
+   - For the result, the squad loses this unit. Use the current VICTORY, RETREAT and DEFEAT rules.
+   - Always log the change with the unit name and the hex.
+6. **Update the warnings and texts:**
+   - The BLIGHT line shows `BLIGHT x/15`.
+   - The blight warning says in which round a unit turns. It also says the distance to the landing zone, as now.
+   - The mutation text shows, for example, `mutation 13 (unstable, turns at 15, level 3)`.
+   - Update JSON, the rules text, the legend, the MCP instructions and the tool descriptions.
+7. **Update the render mode** (`game/render`):
+   - Draw a turned pilot with its sprite and a clear enemy mark.
+   - Show the new mutation and blight values.
    - Update `game/render/README.md`.
-10. **Balance the apex with the new advantages.** Change the scripts in `apex_tests.rs`:
-    - `rush` goes directly to the Brassback.
-    - `grow` salvages the 2 nearest wrecks first, then goes to the Brassback.
-    - Both scripts fight, use legal cards, take the first offered bonus and then extract.
-    - Target for seeds 1..20: `grow` wins 10 to 16 games. `rush` wins 6 games or fewer, and fewer than `grow`.
-    - You can set `APEX_HP` from 24 to 40 and `APEX_DAMAGE` from 4 to 6.
+8. **Check the balance** (`apex_tests.rs`):
+   - Keep the `rush` and `grow` scripts.
+   - Target for seeds 1..20: `grow` wins 10 to 16 games. `rush` wins 6 games or fewer, and fewer than `grow`.
+   - If necessary, set `APEX_HP` from 24 to 40, `APEX_DAMAGE` from 4 to 6, or `TURN_LIMIT` from 14 to 16.
+   - Change the slice label in the measurement text.
 
 ## Acceptance criteria
 - The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - Core tests that the builder must add:
-  - Seeds 1..20 give 3 wrecks that obey all placement rules. The same seed gives the same wrecks.
-  - For seeds 1..5, the map, the unit spawns and the start hands do not change.
-  - `salvage` gives 2 cards and discards the old hand. A second `salvage` on the same hex fails.
-  - `salvage` fails away from a wreck and at 0 AP.
-  - `harpoon` does 4 damage to the Brassback at mutation level 0. It fails at distance 4.
-  - `patch` works on the unit and on an adjacent squad unit, and stops at max HP.
-  - `patch` fails on an enemy, at distance 2 and on a unit with full HP.
-  - `go` to an unseen wreck works. `go` to another unseen hex still fails.
-  - A change of terrain on an unseen hex does not change the first planned path to a wreck.
-  - `play aim` fails at 1 AP, and fails with no enemy in sight.
-  - The FAR SIGN shows with 0 kills.
-  - The mutation text above 12 does not contain `/12`.
+  - A unit 7 hexes from the only awake enemy in sight keeps its hand. A unit 6 hexes away discards it.
+  - A unit that salvages far from all awake enemies keeps the 2 new cards.
+  - A Brassback that starts to hunt out of sight logs the event without a position.
+  - A unit at mutation 12 to 14 loses no HP from the blight.
+  - A unit at 15 turns at the start of its turn. A unit that gets to 15 with a kill turns only at its next turn.
+  - A unit with 0 kills turns when the blight is 15.
+  - A turned pilot keeps its HP and attacks a squad unit in range.
+  - A kill of a turned pilot adds 2 mutation to the attacker.
+  - If all units turn, the result is DEFEAT. If one unit extracted before, use RETREAT or VICTORY.
+  - A turned pilot out of sight is not in UNITS, on the map or in the JSON.
+  - The same seed and actions give the same result with a turned pilot.
 - Headless tests:
-  - `observe` shows the wrecks as text and JSON.
-  - `act` accepts `salvage`, `play harpoon <id>` and `play patch <id>`.
+  - `salvage` and `extract` in a batch do not run after an automatic turn change.
+  - `go ...; extract` for the same unit still runs.
 - Write these numbers in the commit message, for each script:
-  - Victories, retreats, defeats, squad deaths and the median end round.
+  - Victories, retreats, defeats, squad deaths, turned pilots and the median end round.
   - Give the numbers for seeds 1..20 and seeds 21..100. Select values with seeds 1..20 only.
-- If you cannot reach the target, report the best values and the reason.
+- If you cannot get to the target, report the best values and the reason.
 
 ## Out of scope
-- More wreck types, more cards, one-use items and perks.
-- A pilot that mutates completely and becomes an enemy. This stays for a later step.
-- A use for minerals.
-- Changes to Blightling stats, blight constants, mutation levels, bonuses, the discard rule and hit chance values.
-- Changes to the batch rules. `go` for the next unit after a turn change is intended.
-- Two reports that the logs do not support as bugs:
-  - p1: the Brassback comes near because of its own roam move, not because of `mine`.
-  - p3: the Blightling wakes after its turn in that round, so it moves in the next round.
+- Changes to harpoon, patch, jab, brace or aim. This includes the `play aim` rule.
+- New cards, wrecks, perks, one-use items or a use for minerals.
+- Changes to Blightling stats, hit chance values, mutation bonuses or offer levels.
+- Changes to other batch stop rules. A dormant enemy that comes into sight does not stop a batch.
+- A wake event for a Blightling that is out of sight (p1). The rules hide it.
+- The climb text in THREATS (p2). It describes only the attack plan.
 - New sprites, sound, menus and save games.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

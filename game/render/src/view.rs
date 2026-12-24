@@ -168,6 +168,15 @@ pub struct ApexView {
     pub sign: Option<SignView>,
 }
 
+/// A crashed mech. The squad knows its hex and content from the start, also on an unseen hex.
+#[derive(Clone, Debug, Deserialize)]
+pub struct WreckView {
+    pub pos: Hex,
+    /// The card that `salvage` gives.
+    pub content: Card,
+    pub salvaged: bool,
+}
+
 impl TileView {
     pub fn hex(&self) -> Hex {
         Hex::new(self.q, self.r)
@@ -207,6 +216,9 @@ pub struct View {
     pub threats: Vec<ThreatView>,
     /// Signs of hidden enemies nearby (no positions).
     pub signs: Vec<SignView>,
+    /// Empty when the JSON has no `wrecks` (older states).
+    #[serde(default)]
+    pub wrecks: Vec<WreckView>,
     pub map_radius: i32,
     pub tiles: Vec<TileView>,
 }
@@ -254,6 +266,12 @@ impl View {
     /// True on a landing-zone hex.
     pub fn is_landing(&self, h: Hex) -> bool {
         self.tile(h).is_some_and(|t| t.landing)
+    }
+
+    /// The hexes that show the glyph `W`, as in the text mode: each wreck that is not salvaged, also
+    /// on an unseen hex, without a unit in sight on it.
+    pub fn wreck_marks(&self) -> Vec<Hex> {
+        self.wrecks.iter().filter(|w| !w.salvaged && self.unit_at(w.pos).is_none()).map(|w| w.pos).collect()
     }
 
     /// The hexes known to be rock (seen or remembered).
@@ -373,6 +391,26 @@ mod tests {
         assert_eq!((unit.glyph(), unit.label(), unit.sprite_id()), ("A".into(), "Brassback [10]".into(), "blightling"));
         (unit.id, unit.name) = (4, "Blightling a".into());
         assert_eq!(unit.glyph(), "a");
+    }
+
+    #[test]
+    fn wrecks_have_a_mark_until_salvaged() {
+        let game = Game::new(1);
+        let mut view = View::from_game(&game);
+        let hexes: Vec<Hex> = game.wrecks().iter().map(|w| w.pos).collect();
+        assert_eq!(hexes.len(), 3);
+        assert_eq!(view.wreck_marks(), hexes, "also on unseen hexes");
+        assert!(hexes.iter().any(|h| view.fog(*h) == Fog::Unseen));
+        assert!(view.wrecks.iter().zip(game.wrecks()).all(|(v, w)| v.content == w.content));
+        // A unit on the wreck hides the mark; a salvaged wreck has none.
+        view.units[0].pos = hexes[0];
+        view.wrecks[1].salvaged = true;
+        assert_eq!(view.wreck_marks(), [hexes[2]]);
+        // An older JSON state without `wrecks` still reads.
+        let mut json = game.snapshot();
+        json.as_object_mut().unwrap().remove("wrecks");
+        let view: View = serde_json::from_value(json).unwrap();
+        assert!(view.wreck_marks().is_empty());
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod map;
 pub mod mutation;
 pub mod rng;
 pub mod vision;
+pub mod wreck;
 
 pub use apex::{ApexSign, ApexState};
 pub use cards::{Card, Deck};
@@ -18,3 +19,4 @@ pub use map::{HexMap, Terrain};
 pub use mutation::Bonus;
 pub use rng::Rng;
 pub use vision::{Sight, VISION_RANGE};
+pub use wreck::Wreck;

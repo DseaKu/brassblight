@@ -12,6 +12,8 @@ pub enum Key {
     EndTurn,
     /// `X`: extract the active unit (on the landing zone).
     Extract,
+    /// `S`: salvage the wreck under the active unit.
+    Salvage,
     /// `R`: restart with the same seed.
     Restart,
     /// `Esc`: drop a card that waits for a target.
@@ -75,12 +77,16 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
 /// What a key press does, given the active unit's hand and the legal actions. Card keys use the
 /// hand slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
-/// legal. `X` extracts only when `extract` is legal.
+/// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal.
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
         Key::Extract if legal.contains(&Action::Extract) => KeyCommand::Act(Action::Extract),
         Key::Extract => KeyCommand::Nothing("Extract works only on a landing-zone hex (L), for a squad unit.".to_string()),
+        Key::Salvage if legal.contains(&Action::Salvage) => KeyCommand::Act(Action::Salvage),
+        Key::Salvage => {
+            KeyCommand::Nothing("Salvage works only on a wreck (W) that is not salvaged, with 1 AP or more.".to_string())
+        }
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,
         Key::Slot(n) => {
@@ -124,6 +130,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
             let (_, hex) = units.iter().find(|(id, _)| id == t)?;
             clicked(*hex, Some(*card)).then(|| format!("key {n}, click {hex}"))
         }
+        Action::Salvage => Some("key S".to_string()),
         Action::Extract => Some("key X".to_string()),
         Action::EndTurn => Some("key E".to_string()),
         // Legal, but the renderer has no click or key for it yet: an actions file can do it.
@@ -210,6 +217,35 @@ mod tests {
         assert_eq!(key_command(Key::Slot(2), &hand, &legal), KeyCommand::AwaitTarget(Card::Jab));
         assert_eq!(key_command(Key::Slot(3), &hand, &legal), KeyCommand::Nothing("No card in hand slot 3.".into()));
         assert_eq!(key_command(Key::Slot(0), &hand, &legal), KeyCommand::Nothing("No card in hand slot 0.".into()));
+    }
+
+    #[test]
+    fn salvage_harpoon_and_patch_have_keys_and_clicks() {
+        let hand = [Card::Harpoon, Card::Patch];
+        let harpoon = Action::Play { card: Card::Harpoon, target: Some(4) };
+        let patch_self = Action::Play { card: Card::Patch, target: Some(1) };
+        let patch_other = Action::Play { card: Card::Patch, target: Some(2) };
+        let legal = vec![
+            Action::Attack { target: 4 },
+            harpoon.clone(),
+            patch_self.clone(),
+            patch_other.clone(),
+            Action::Salvage,
+            Action::EndTurn,
+        ];
+        assert_eq!(key_command(Key::Salvage, &hand, &legal), KeyCommand::Act(Action::Salvage));
+        assert!(matches!(key_command(Key::Salvage, &hand, &[Action::EndTurn]), KeyCommand::Nothing(_)));
+        assert_eq!(key_command(Key::Slot(1), &hand, &legal), KeyCommand::AwaitTarget(Card::Harpoon));
+        assert_eq!(key_command(Key::Slot(2), &hand, &legal), KeyCommand::AwaitTarget(Card::Patch));
+        assert_eq!(click_action(&legal, &UNITS, h(2, -1), Some(Card::Harpoon)), Some(harpoon.clone()));
+        // Patch: a click on the unit itself or on the adjacent squad unit; not on an enemy.
+        assert_eq!(click_action(&legal, &UNITS, h(0, 0), Some(Card::Patch)), Some(patch_self.clone()));
+        assert_eq!(click_action(&legal, &UNITS, h(1, 0), Some(Card::Patch)), Some(patch_other));
+        assert_eq!(click_action(&legal, &UNITS, h(2, -1), Some(Card::Patch)), None);
+        let hint = |a: &Action| input_hint(a, &legal, &UNITS, &hand);
+        assert_eq!(hint(&Action::Salvage).as_deref(), Some("key S"));
+        assert_eq!(hint(&harpoon).as_deref(), Some("key 1, click (2, -1)"));
+        assert_eq!(hint(&patch_self).as_deref(), Some("key 2, click (0, 0)"));
     }
 
     #[test]

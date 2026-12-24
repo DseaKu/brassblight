@@ -1,9 +1,13 @@
 //! Cards: extra actions that cost AP (design §3.3). Each squad unit has its own deck with a
 //! draw pile, a hand and a discard pile. Enemies have no deck.
 //!
-//! - **Aim:** the unit's next attack or jab in this turn gets `AIM_BONUS` to hit.
+//! - **Aim:** the unit's next attack, jab or harpoon in this turn gets `AIM_BONUS` to hit. Legal only
+//!   with `AIM_MIN_AP` AP or more and an enemy in sight.
 //! - **Brace:** attacks on the unit get `BRACE_MODIFIER` to hit until its next turn starts.
 //! - **Jab:** an attack on an adjacent enemy for `JAB_DAMAGE`, with the normal hit chance.
+//! - **Harpoon** (only from a wreck): an attack on an enemy in sight within `HARPOON_RANGE` hexes for
+//!   `HARPOON_DAMAGE`, with the normal hit chance. It ignores the carapace of the apex.
+//! - **Patch** (only from a wreck): `PATCH_HP` HP for the unit itself or an adjacent squad unit.
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
@@ -24,6 +28,14 @@ pub const AIM_BONUS: i32 = 20;
 pub const BRACE_MODIFIER: i32 = -20;
 /// Damage of a Jab.
 pub const JAB_DAMAGE: u32 = 1;
+/// Damage of a Harpoon hit, also on the apex.
+pub const HARPOON_DAMAGE: u32 = 4;
+/// The farthest hex distance of a Harpoon.
+pub const HARPOON_RANGE: u32 = 3;
+/// HP that a Patch gives, up to the max HP of the target.
+pub const PATCH_HP: u32 = 4;
+/// The AP a unit needs to play Aim: 1 for the card and at least 1 for a jab or harpoon after it.
+pub const AIM_MIN_AP: u32 = 2;
 /// A unit draws up to this many cards at the start of its turn.
 pub const HAND_SIZE: usize = 2;
 /// AP cost of every card.
@@ -42,6 +54,8 @@ pub enum Card {
     Aim,
     Brace,
     Jab,
+    Harpoon,
+    Patch,
 }
 
 /// Starting deck of Ada [1]: aim x3, jab x2, brace x1.
@@ -53,7 +67,7 @@ pub const COG_DECK: [Card; 6] = [Card::Aim, Card::Aim, Card::Jab, Card::Jab, Car
 
 impl Card {
     /// All card kinds, in enum order.
-    pub const ALL: [Card; 3] = [Card::Aim, Card::Brace, Card::Jab];
+    pub const ALL: [Card; 5] = [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch];
 
     /// The text key, as in `play aim`.
     pub fn key(self) -> &'static str {
@@ -61,6 +75,8 @@ impl Card {
             Card::Aim => "aim",
             Card::Brace => "brace",
             Card::Jab => "jab",
+            Card::Harpoon => "harpoon",
+            Card::Patch => "patch",
         }
     }
 
@@ -70,6 +86,8 @@ impl Card {
             Card::Aim => "Aim",
             Card::Brace => "Brace",
             Card::Jab => "Jab",
+            Card::Harpoon => "Harpoon",
+            Card::Patch => "Patch",
         }
     }
 
@@ -77,13 +95,13 @@ impl Card {
         CARD_AP
     }
 
-    /// Jab needs a target unit id; Aim and Brace take no target.
+    /// Jab, Harpoon and Patch need a target unit id; Aim and Brace take no target.
     pub fn needs_target(self) -> bool {
-        matches!(self, Card::Jab)
+        matches!(self, Card::Jab | Card::Harpoon | Card::Patch)
     }
 
-    /// True for a card whose effect needs a later attack or jab of the unit in the same turn
-    /// (Aim). Brace and Jab do not.
+    /// True for a card whose effect needs a later attack, jab or harpoon of the unit in the same
+    /// turn (Aim). The other cards do not.
     pub fn needs_later_attack(self) -> bool {
         matches!(self, Card::Aim)
     }
@@ -92,14 +110,23 @@ impl Card {
     pub fn rules_text(self) -> String {
         let cost = self.ap_cost();
         match self {
-            Card::Aim => {
-                format!("aim ({cost} AP): +{AIM_BONUS} to hit on the next attack or jab of this unit in this turn.")
-            }
+            Card::Aim => format!(
+                "aim ({cost} AP): +{AIM_BONUS} to hit on the next attack, jab or harpoon of this unit in this turn; \
+                 only with {AIM_MIN_AP} AP or more and an enemy in sight."
+            ),
             Card::Brace => {
                 format!("brace ({cost} AP): attacks on this unit get {BRACE_MODIFIER} to hit until its next turn starts.")
             }
             Card::Jab => format!(
                 "jab <unit id> ({cost} AP): attack an adjacent enemy for {JAB_DAMAGE} damage with the normal hit chance."
+            ),
+            Card::Harpoon => format!(
+                "harpoon <unit id> ({cost} AP, only from a wreck): attack an enemy in sight within {HARPOON_RANGE} \
+                 hexes for {HARPOON_DAMAGE} damage with the normal hit chance; it ignores the carapace."
+            ),
+            Card::Patch => format!(
+                "patch <unit id> ({cost} AP, only from a wreck): {PATCH_HP:+} HP, up to max HP, for this unit or an \
+                 adjacent squad unit with less than max HP."
             ),
         }
     }
@@ -108,7 +135,7 @@ impl Card {
         Card::ALL.into_iter().find(|c| c.key() == key)
     }
 
-    /// `aim, brace, jab`
+    /// `aim, brace, jab, harpoon, patch`
     pub fn all_keys() -> String {
         Card::ALL.map(Card::key).join(", ")
     }
@@ -135,7 +162,8 @@ pub struct Deck {
     pub draw: Vec<Card>,
     pub hand: Vec<Card>,
     pub discard: Vec<Card>,
-    /// Aim was played: the next attack or jab of this unit gets `AIM_BONUS`. Ends with the turn.
+    /// Aim was played: the next attack, jab or harpoon of this unit gets `AIM_BONUS`. Ends with the
+    /// turn.
     pub aimed: bool,
     /// Brace was played: attacks on this unit get `BRACE_MODIFIER`. Ends when its next turn starts.
     pub braced: bool,
@@ -235,7 +263,9 @@ mod tests {
             assert!(!c.rules_text().contains('\n'));
         }
         assert_eq!(Card::from_key("fly"), None);
-        assert_eq!(Card::all_keys(), "aim, brace, jab");
+        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch");
+        assert!(Card::Harpoon.rules_text().contains("within 3 hexes for 4 damage"));
+        assert!(Card::Patch.rules_text().contains("+4 HP, up to max HP"));
         assert!(Card::Aim.rules_text().contains("+20 to hit"));
         assert!(Card::Brace.rules_text().contains("-20 to hit"));
         assert!(Card::Jab.rules_text().contains("1 damage"));

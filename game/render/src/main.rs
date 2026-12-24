@@ -214,6 +214,7 @@ fn read_input(
     let keymap = [
         (KeyCode::KeyE, Key::EndTurn),
         (KeyCode::KeyX, Key::Extract),
+        (KeyCode::KeyS, Key::Salvage),
         (KeyCode::KeyR, Key::Restart),
         (KeyCode::Escape, Key::Cancel),
     ];
@@ -331,6 +332,13 @@ fn redraw(
         }
     }
 
+    // Wrecks that are not salvaged: the text-mode glyph (no sprite yet), also on unseen hexes.
+    for h in view.wreck_marks() {
+        let (x, y) = layout.hex_top_left(h);
+        let size = layout.sprite_size();
+        commands.spawn(small_text("W".to_string(), pal('B'), 8.0 * s as f32, world(x, y, size, size, 1.8)));
+    }
+
     // Markers for the legal actions of the active unit, and the active unit itself.
     if let Some(active) = view.active() {
         commands.spawn(hex_sprite(layout, active.pos, ring.clone(), pal('B'), 1.0));
@@ -346,7 +354,8 @@ fn redraw(
                 None => continue,
             },
             Action::Play { card, target: Some(t) } if session.pending == Some(card) => match view.unit(t) {
-                Some(u) => (u.pos, 'r'),
+                // Red for an enemy, green for a squad unit (patch).
+                Some(u) => (u.pos, if u.is_squad() { 'G' } else { 'r' }),
                 None => continue,
             },
             _ => continue,

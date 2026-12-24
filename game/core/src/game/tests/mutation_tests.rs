@@ -366,7 +366,18 @@ fn state_and_rules_show_the_mutation() {
     g.test_set_blight(5);
     assert!(line(&g, 3).contains("mutation 9/12 (level 3, highest level)"), "{}", line(&g, 3));
     g.test_set_blight(9);
-    assert!(line(&g, 3).contains("mutation 13/12 (level 3, at the limit: loses 1 HP per turn)"), "{}", line(&g, 3));
+    assert!(line(&g, 3).contains("mutation 13 (limit 12, level 3: loses 1 HP per turn)"), "{}", line(&g, 3));
+    assert!(!line(&g, 3).contains("/12"), "{}", line(&g, 3));
+    // Exactly at the limit. Regrowth is off at the limit and above.
+    g.test_set_blight(8);
+    assert!(line(&g, 3).contains("mutation 12/12 (level 3, at the limit: loses 1 HP per turn)"), "{}", line(&g, 3));
+    state_mut(&mut g, 3).bonuses = vec![Bonus::Regrow];
+    assert!(line(&g, 3).contains("at the limit: loses 1 HP per turn; Regrowth is off)"), "{}", line(&g, 3));
+    g.test_set_blight(10);
+    let text = line(&g, 3);
+    assert!(text.contains("mutation 14 (limit 12, level 3: loses 1 HP per turn; Regrowth is off)"), "{text}");
+    g.test_set_blight(5);
+    assert!(!line(&g, 3).contains("Regrowth is off"), "{}", line(&g, 3));
     // Enemies have no mutation.
     g.test_place(4, Hex::new(-5, 0));
     assert!(json(&g, 4)["mutation"].is_null() && json(&g, 4)["mutation_offer"].is_null());

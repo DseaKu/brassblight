@@ -4,17 +4,22 @@
 //! onto a free hex next to an enemy that another squad unit already stands next to), attack within
 //! the attacker's range with a hit chance (cover, flanking, height, distance, aim, brace), cards
 //! (see `cards`), personal mutation with bonuses to choose (see `mutation`), end turn, death,
-//! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), and the
-//! outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
+//! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
+//! that the squad can salvage for strong cards (see `wreck`), and the outcome (victory, retreat or
+//! defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_CARAPACE, APEX_GLYPH, APEX_ID, APEX_NAME, Apex, ApexSign, ApexState};
-use crate::cards::{self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, JAB_DAMAGE, card_keys};
+use crate::cards::{
+    self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, Deck, HAND_SIZE, HARPOON_DAMAGE, HARPOON_RANGE,
+    JAB_DAMAGE, PATCH_HP, card_keys,
+};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
 use crate::rng::Rng;
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
+use crate::wreck::{self, SALVAGE_CARDS, WRECK_GLYPH, Wreck};
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -208,15 +213,18 @@ pub enum Action {
     Flank { to: Hex },
     /// Attack an enemy at hex distance `1..=range` of the attacker.
     Attack { target: u32 },
-    /// Play a card from the hand. Only Jab takes a `target` (a unit id).
+    /// Play a card from the hand. Jab, Harpoon and Patch take a `target` (a unit id).
     Play { card: Card, target: Option<u32> },
+    /// Squad only, on a wreck that is not salvaged: discard the hand and take the cards of the wreck.
+    Salvage,
     /// Squad only: choose this bonus from the unit's open mutation offer (0 AP).
     Mutate { bonus: Bonus },
     /// Squad only, on a landing-zone hex: the unit leaves the map for good (0 AP).
     Extract,
     EndTurn,
-    /// Squad only: repeated `move` along the shortest known free path toward a known hex, up to
-    /// the unit's AP (`MOVE_AP` per step). Never listed in the legal actions; see `Game::act`.
+    /// Squad only: repeated `move` along the shortest known free path toward a known hex, or toward
+    /// a wreck that is not salvaged (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
+    /// per step). Never listed in the legal actions; see `Game::act`.
     Go { to: Hex },
 }
 
@@ -226,6 +234,7 @@ impl Action {
     pub const MINE_AP: u32 = 1;
     pub const FLANK_AP: u32 = 1;
     pub const ATTACK_AP: u32 = 2;
+    pub const SALVAGE_AP: u32 = 1;
     pub const EXTRACT_AP: u32 = 0;
     pub const MUTATE_AP: u32 = 0;
 
@@ -237,6 +246,7 @@ impl Action {
             Action::Flank { .. } => Self::FLANK_AP,
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
+            Action::Salvage => Self::SALVAGE_AP,
             Action::Mutate { .. } => Self::MUTATE_AP,
             Action::Extract => Self::EXTRACT_AP,
             Action::EndTurn => 0,
@@ -246,13 +256,14 @@ impl Action {
     }
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
-    /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `mutate <key>`,
-    /// `extract` or `end_turn`.
+    /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
+    /// `play patch <unit id>`, `salvage`, `mutate <key>`, `extract` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
-        let play_help = "Use 'play aim', 'play brace' or 'play jab <unit id>', e.g. 'play jab 4'.";
+        let play_help = "Use 'play aim', 'play brace', 'play jab <unit id>', 'play harpoon <unit id>' or \
+                         'play patch <unit id>', e.g. 'play jab 4'.";
         let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
         let mine_help = "Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.";
         let flank_help = "Use 'flank <q> <r>' with the absolute coordinates of a free hex 2 steps away next to an \
@@ -266,6 +277,8 @@ impl Action {
             ["end_turn"] => Ok(Action::EndTurn),
             ["extract"] => Ok(Action::Extract),
             ["extract", ..] => Err(format!("'{s}': extract takes no arguments. Use 'extract' on a landing-zone hex (L).")),
+            ["salvage"] => Ok(Action::Salvage),
+            ["salvage", ..] => Err(format!("'{s}': salvage takes no arguments. Use 'salvage' on a wreck ({WRECK_GLYPH}).")),
             ["mutate", key] => Bonus::from_key(key).map(|bonus| Action::Mutate { bonus }).ok_or_else(|| {
                 format!("unknown bonus '{key}'. Valid keys: {}. Use 'mutate <key>', e.g. 'mutate hide'.", Bonus::all_keys())
             }),
@@ -304,10 +317,10 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, mutate, extract, \
-                 end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', \
-                 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'mutate hide', 'extract' or 'end_turn', or \
-                 'go 3 -2' to walk toward a known hex."
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, mutate, \
+                 extract, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
+                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'mutate hide', 'extract' \
+                 or 'end_turn', or 'go 3 -2' to walk toward a known hex or a wreck."
             )),
         }
     }
@@ -323,6 +336,7 @@ impl fmt::Display for Action {
             Action::Attack { target } => write!(f, "attack {target}"),
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
+            Action::Salvage => write!(f, "salvage"),
             Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
             Action::EndTurn => write!(f, "end_turn"),
@@ -338,8 +352,8 @@ pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 A
 
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
-const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex, \
-                       e.g. 'go 3 -2'.";
+const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex or of a \
+                       wreck, e.g. 'go 3 -2'.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -356,9 +370,8 @@ pub struct Sign {
     pub count: u32,
 }
 
-/// The far sign (the FAR SIGN line): after the first kill, when the squad senses no normal sign, one
-/// squad unit senses the nearest hidden enemy. Like `Sign` it never holds the position, the id or
-/// the state of the enemy.
+/// The far sign (the FAR SIGN line): when the squad senses no normal sign, one squad unit senses the
+/// nearest hidden enemy. Like `Sign` it never holds the position, the id or the state of the enemy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FarSign {
     /// Id of the squad unit that is nearest to the hidden enemy.
@@ -402,6 +415,24 @@ pub struct BatchWatch {
     kills: u32,
 }
 
+/// The strength of an attack, jab or harpoon before the target takes something off.
+#[derive(Clone, Copy, Debug)]
+struct Blow {
+    damage: u32,
+    /// True when the blow ignores the carapace of the apex (harpoon).
+    pierce: bool,
+}
+
+impl Blow {
+    const JAB: Blow = Blow { damage: JAB_DAMAGE, pierce: false };
+    const HARPOON: Blow = Blow { damage: HARPOON_DAMAGE, pierce: true };
+
+    /// The basic attack of a unit with these stats.
+    fn attack(stats: Stats) -> Blow {
+        Blow { damage: stats.damage, pierce: false }
+    }
+}
+
 /// What happens to the unplayed hand of a squad unit at the end of its turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HandFate {
@@ -432,6 +463,11 @@ pub const MUTATION_PER_ROUND_AFTER: u32 = 3;
 /// (blight plus own kills, `Game::mutation`) is this or more loses `BLIGHT_BURN` HP at the start of
 /// each of its turns.
 pub const MUTATION_LIMIT: u32 = 12;
+/// `12/12` for a mutation `value`; above the limit `14 (limit 12)`, so it never looks like a fraction.
+fn mutation_of_limit(value: u32) -> String {
+    if value > MUTATION_LIMIT { format!("{value} (limit {MUTATION_LIMIT})") } else { format!("{value}/{MUTATION_LIMIT}") }
+}
+
 /// HP a squad unit loses at the start of its turn while its mutation is at `MUTATION_LIMIT`.
 pub const BLIGHT_BURN: u32 = 1;
 
@@ -452,8 +488,7 @@ pub struct ActionInfo {
     pub action: String,
     pub ap_cost: u32,
     pub description: String,
-    /// Hit chance in percent for attacks and jabs. `None` for moves, climbs, mines, flanks, aim,
-    /// brace and `end_turn`.
+    /// Hit chance in percent for attacks, jabs and harpoons. `None` for all other actions.
     pub hit_chance: Option<u32>,
 }
 
@@ -605,6 +640,8 @@ struct Snapshot {
     far_sign: Option<FarSign>,
     /// Squad units that the blight kills soon or before they reach the landing zone, by id.
     blight_warnings: Vec<BlightWarning>,
+    /// All wrecks, salvaged or not, sorted by hex. The squad knows them from the start.
+    wrecks: Vec<Wreck>,
     map_radius: i32,
     vision_range: i32,
     alert_range: i32,
@@ -642,6 +679,8 @@ pub struct Game {
     fog: Fog,
     /// The landing-zone hexes (`Game::landing_zone`).
     landing: BTreeSet<Hex>,
+    /// The wrecks, sorted by hex (`wreck::place` with its own rng).
+    wrecks: Vec<Wreck>,
     /// Enemies destroyed so far.
     kills: u32,
     /// Extracted squad units (id, name), in the order they left.
@@ -765,6 +804,10 @@ impl Game {
         world.entity_mut(apex).insert((Dormant, Apex::default()));
         units.push(apex);
 
+        // The wrecks use their own rng too. No unit stands on one at the start.
+        let taken: BTreeSet<Hex> = units.iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
+        let wrecks = wreck::place(&map, &taken, &mut wreck::wreck_rng(seed));
+
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
         for (e, (_, _, _, _, cards)) in units.iter().zip(squad) {
@@ -790,6 +833,7 @@ impl Game {
             minerals: 0,
             fog: Fog::default(),
             landing: Self::landing_zone(),
+            wrecks,
             kills: 0,
             extracted: Vec::new(),
             blight: 0,
@@ -1020,17 +1064,24 @@ impl Game {
         self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
     }
 
-    /// `mutation 5/12 (level 1, next at 6)`, for the UNITS line of a squad unit. Empty for enemies.
+    /// `mutation 5/12 (level 1, next at 6)`, for the UNITS line of a squad unit. Above the limit:
+    /// `mutation 14 (limit 12, level 3: loses 1 HP per turn)`. At or above the limit a unit with
+    /// Regrowth also gets `; Regrowth is off`. Empty for enemies.
     fn mutation_text(&self, e: Entity) -> String {
         let Some(value) = self.mutation(e) else {
             return String::new();
         };
+        let level = mutation::level_for(value);
+        let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
+        if value > MUTATION_LIMIT {
+            return format!("mutation {value} (limit {MUTATION_LIMIT}, level {level}: loses {BLIGHT_BURN} HP per turn{off})");
+        }
         let next = match mutation::next_level_at(value) {
             Some(at) => format!("next at {at}"),
-            None if value >= MUTATION_LIMIT => format!("at the limit: loses {BLIGHT_BURN} HP per turn"),
+            None if value == MUTATION_LIMIT => format!("at the limit: loses {BLIGHT_BURN} HP per turn{off}"),
             None => "highest level".to_string(),
         };
-        format!("mutation {value}/{MUTATION_LIMIT} (level {}, {next})", mutation::level_for(value))
+        format!("mutation {value}/{MUTATION_LIMIT} (level {level}, {next})")
     }
 
     /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
@@ -1057,7 +1108,7 @@ impl Game {
         };
         m.kills += 1;
         let (name, value) = (self.unit(e).name.clone(), self.mutation(e).unwrap_or(0));
-        self.log(format!("{name} gets {KILL_MUTATION:+} mutation for the kill: mutation {value}/{MUTATION_LIMIT}."));
+        self.log(format!("{name} gets {KILL_MUTATION:+} mutation for the kill: mutation {}.", mutation_of_limit(value)));
         self.update_mutation_level(e);
     }
 
@@ -1143,6 +1194,15 @@ impl Game {
             n @ 1.. if self.is_apex(target) => format!(" (carapace -{n})"),
             _ => String::new(),
         }
+    }
+
+    /// The damage of a hit with `blow` by `attacker` on `target`, and the note about the carapace:
+    /// `carapace_note`, or ` (ignores the carapace)` for a piercing blow on the apex.
+    fn blow_damage(&self, attacker: Entity, target: Entity, blow: Blow) -> (u32, String) {
+        if blow.pierce && self.is_apex(target) {
+            return (blow.damage, " (ignores the carapace)".to_string());
+        }
+        (self.damage_on(attacker, target, blow.damage), self.carapace_note(attacker, target, blow.damage))
     }
 
     /// `BLIGHT 8/12 (rises each round; a unit loses 1 HP per turn when its mutation is 12: blight + 2
@@ -1475,7 +1535,6 @@ impl Game {
     }
 
     /// True when at least one living enemy (dormant or awake) stands on a visible hex.
-    #[cfg(test)]
     fn enemy_in_sight(&self) -> bool {
         self.units.iter().any(|e| self.unit(*e).faction == Faction::Enemy && self.in_sight(*e))
     }
@@ -1802,16 +1861,60 @@ impl Game {
                     reasons.push(format!("{name} has {ap} AP, a card needs {}", card.ap_cost()));
                 }
                 match (card, target) {
-                    (Card::Jab, None) => reasons.push("jab needs a target: 'play jab <unit id>'".to_string()),
+                    (Card::Jab | Card::Harpoon | Card::Patch, None) => {
+                        reasons.push(format!("{card} needs a target: 'play {card} <unit id>'"));
+                    }
+                    (Card::Harpoon, Some(t)) => match self.target_problem(t, HARPOON_RANGE) {
+                        Err(alone) => return alone,
+                        Ok(Some(_)) => {
+                            let t = self.entity_by_id(t).expect("a unit in sight");
+                            let d = here.distance(self.pos(t));
+                            reasons.push(format!(
+                                "{} is out of range of the harpoon (distance {d}, harpoon range {HARPOON_RANGE})",
+                                self.label(t)
+                            ));
+                        }
+                        Ok(None) => {}
+                    },
+                    (Card::Patch, Some(t)) => match self.patch_problems(e, t) {
+                        Err(alone) => return alone,
+                        Ok(problems) => reasons.extend(problems),
+                    },
                     (Card::Jab, Some(t)) => match self.target_problem(t, Self::JAB_RANGE) {
                         Err(alone) => return alone,
                         Ok(Some(problem)) => reasons.push(problem),
                         Ok(None) => {}
                     },
                     (_, Some(_)) => reasons.push(format!("{card} takes no target: use 'play {card}'")),
-                    (Card::Aim, None) if deck.aimed => reasons.push(format!("{name} is already aimed")),
+                    (Card::Aim, None) => {
+                        if deck.aimed {
+                            reasons.push(format!("{name} is already aimed"));
+                        }
+                        if (card.ap_cost()..AIM_MIN_AP).contains(&ap) {
+                            reasons.push(format!(
+                                "{name} has {ap} AP, aim needs {AIM_MIN_AP} or more: it ends with the turn, so AP for an \
+                                 attack, jab or harpoon must be left after it"
+                            ));
+                        }
+                        if !self.enemy_in_sight() {
+                            reasons.push("aim needs an enemy in sight".to_string());
+                        }
+                    }
                     (Card::Brace, None) if deck.braced => reasons.push(format!("{name} is already braced")),
                     _ => {}
+                }
+            }
+            Action::Salvage => {
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot salvage");
+                }
+                if ap < Action::SALVAGE_AP {
+                    reasons.push(format!("{name} has {ap} AP, a salvage needs {}", Action::SALVAGE_AP));
+                }
+                match self.wreck_at(here) {
+                    Some(w) if w.salvaged => reasons.push(format!("the wreck at {here} is already salvaged")),
+                    Some(_) => {}
+                    None => reasons.push(format!("{name} at {here} is not on a wreck (see the WRECKS line)")),
                 }
             }
             Action::Mutate { bonus } => {
@@ -1877,6 +1980,111 @@ impl Game {
         }))
     }
 
+    /// Checks unit id `target` as the target of a patch by squad unit `e`. `Err` for a problem that
+    /// makes other checks meaningless (unknown id or an enemy out of sight, an enemy), else the list
+    /// of problems: too far away, full HP. Empty when the target is fine.
+    fn patch_problems(&self, e: Entity, target: u32) -> Result<Vec<String>, String> {
+        let Some(t) = self.entity_by_id(target).filter(|t| self.in_sight(*t)) else {
+            return Err(format!("no living unit in sight has id {target}"));
+        };
+        let label = self.label(t);
+        if self.unit(t).faction != self.unit(e).faction {
+            return Err(format!("{label} is an enemy: patch works only on squad units"));
+        }
+        let mut problems = Vec::new();
+        let d = self.pos(e).distance(self.pos(t));
+        if d > 1 {
+            problems.push(format!("{label} is not adjacent (distance {d})"));
+        }
+        let (hp, max_hp) = (self.vitals(t).hp, self.stats(t).max_hp);
+        if hp >= max_hp {
+            problems.push(format!("{label} has full HP ({hp}/{max_hp})"));
+        }
+        Ok(problems)
+    }
+
+    /// Ids of the legal patch targets of squad unit `e`, sorted: `e` itself and adjacent squad units
+    /// with less than max HP.
+    fn patch_targets(&self, e: Entity) -> Vec<u32> {
+        self.by_id(self.units.clone())
+            .into_iter()
+            .map(|t| self.unit(t).id)
+            .filter(|id| self.patch_problems(e, *id).is_ok_and(|p| p.is_empty()))
+            .collect()
+    }
+
+    /// The HP that a patch gives unit `t` now.
+    fn patch_gain(&self, t: Entity) -> u32 {
+        PATCH_HP.min(self.stats(t).max_hp.saturating_sub(self.vitals(t).hp))
+    }
+
+    /// The wrecks, salvaged or not, sorted by hex.
+    pub fn wrecks(&self) -> &[Wreck] {
+        &self.wrecks
+    }
+
+    /// The wreck on hex `h`, salvaged or not.
+    fn wreck_at(&self, h: Hex) -> Option<&Wreck> {
+        self.wrecks.iter().find(|w| w.pos == h)
+    }
+
+    /// True when a wreck that is not salvaged is on hex `h`.
+    fn is_open_wreck(&self, h: Hex) -> bool {
+        self.wreck_at(h).is_some_and(|w| !w.salvaged)
+    }
+
+    /// `WRECKS: (5, -2) harpoon, 5 hexes E of Ada [1]; (-3, 7) salvaged` with a newline: each wreck
+    /// with its content, and the distance and direction from the nearest squad unit (tie: lowest id).
+    /// Empty when the game is over.
+    fn wrecks_text(&self) -> String {
+        if self.wrecks.is_empty() || self.outcome.is_some() {
+            return String::new();
+        }
+        let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
+        let parts: Vec<String> = self
+            .wrecks
+            .iter()
+            .map(|w| {
+                if w.salvaged {
+                    return format!("{} salvaged", w.pos);
+                }
+                let head = format!("{} {}", w.pos, w.content);
+                let Some(near) = squad.iter().copied().min_by_key(|e| self.pos(*e).distance(w.pos)) else {
+                    return head;
+                };
+                let (from, who) = (self.pos(near), self.label(near));
+                match (from.distance(w.pos), vision::direction(from, w.pos)) {
+                    (d @ 1.., Some(direction)) => {
+                        format!("{head}, {d} {} {direction} of {who}", if d == 1 { "hex" } else { "hexes" })
+                    }
+                    _ => format!("{head}, {who} stands on it"),
+                }
+            })
+            .collect();
+        format!("WRECKS: {}\n", parts.join("; "))
+    }
+
+    /// The active squad unit salvages the wreck under it: its hand goes to the discard pile, then it
+    /// takes `SALVAGE_CARDS` cards of the wreck content into the hand. No randomness.
+    fn salvage(&mut self) -> String {
+        let e = self.active_unit();
+        let (name, here) = (self.unit(e).name.clone(), self.pos(e));
+        let wreck = self.wrecks.iter_mut().find(|w| w.pos == here).expect("a legal salvage has a wreck");
+        wreck.salvaged = true;
+        let new = [wreck.content; SALVAGE_CARDS];
+        let mut deck = self.deck_mut(e);
+        let old = deck.discard_hand();
+        deck.hand.extend_from_slice(&new);
+        let ap = self.spend_ap(e, Action::SALVAGE_AP);
+        let old = if old.is_empty() { "no cards".to_string() } else { card_keys(&old) };
+        let msg = format!(
+            "{name} salvages the wreck at {here}: new cards in hand: {}; discarded: {old}. AP left: {ap}.",
+            card_keys(&new)
+        );
+        self.log(msg.clone());
+        msg
+    }
+
     /// `None` when hex `h` is in sight. Otherwise the only thing a rejection may say about it:
     /// `(q, r) has not been seen yet` (unseen) or `(q, r) is not in sight now` (remembered). Never
     /// its terrain or a unit on it.
@@ -1891,8 +2099,9 @@ impl Game {
     /// The hexes a `go` of the active squad unit to `to` steps on, in order (`to` last), or why
     /// there is no such walk. The path is the shortest one found by a breadth-first search in
     /// `Hex::neighbors` order (ties are deterministic) over known hexes (visible or remembered)
-    /// that are passable, not a ridge, and not taken by a unit in sight. Only known things are
-    /// named in the reason.
+    /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is a wreck that is
+    /// not salvaged, it may be unseen, and the search treats every unseen hex as open (it never reads
+    /// the terrain of an unseen hex). Only known things are named in the reason.
     fn go_path(&self, to: Hex) -> Result<Vec<Hex>, String> {
         let e = self.active_unit();
         let name = &self.unit(e).name;
@@ -1904,7 +2113,9 @@ impl Game {
         if self.unit(e).faction != Faction::Squad {
             return Err(format!("{name} cannot go"));
         }
-        if self.fog.sight(to) == Sight::Unseen {
+        let wreck = self.is_open_wreck(to);
+        let unseen = self.fog.sight(to) == Sight::Unseen;
+        if unseen && !wreck {
             return Err(format!("{to} has not been seen yet: go walks only toward a known (visible or remembered) hex"));
         }
         if to == here {
@@ -1914,16 +2125,16 @@ impl Game {
             return Err(format!("{name} has {ap} AP, each step of a go needs {}", Action::MOVE_AP));
         }
         // The terrain of a known hex is known (remembered hexes keep the terrain last seen).
-        if !terrain.passable() {
+        if !unseen && !terrain.passable() {
             return Err(format!("{to} is rock"));
         }
-        if terrain.is_high() {
+        if !unseen && terrain.is_high() {
             return Err(format!("{to} is a ridge: go does not climb; walk next to it, then 'climb {} {}'", to.q, to.r));
         }
         if let Some(other) = self.unit_at(to).filter(|u| *u != e && self.in_sight(*u)) {
             return Err(format!("{to} is occupied by {}", self.label(other)));
         }
-        let reached = self.go_reachable();
+        let reached = self.go_search_with(e, wreck);
         if !reached.contains_key(&to) {
             return Err(self.go_blocked_reason(to));
         }
@@ -1941,23 +2152,27 @@ impl Game {
         Ok(path)
     }
 
-    /// Why `go` finds no path to the known, free hex `to`. Each check lifts one kind of block of
-    /// the `go` search; the first check that opens a path gives the reason: units in sight,
+    /// Why `go` finds no path to the free hex `to` (known, or a wreck: then unseen hexes are open).
+    /// Each check lifts one kind of block of the `go` search; the first check that opens a path gives the reason: units in sight,
     /// ridges, hexes not seen yet, then rock. With no single reason the general text.
     /// Uses only what the squad knows (known terrain, units in sight). One short sentence.
     fn go_blocked_reason(&self, to: Hex) -> String {
         let e = self.active_unit();
-        let known = |h: Hex| self.fog.sight(h) != Sight::Unseen;
-        let terrain_ok = |h: Hex| self.map.is_passable(h) && !self.map.is_high(h);
+        let wreck = self.is_open_wreck(to);
+        let seen = |h: Hex| self.fog.sight(h) != Sight::Unseen;
+        let known = |h: Hex| wreck || seen(h);
+        // The terrain checks pass on unseen hexes, so they never read hidden terrain.
+        let no_rock = |h: Hex| !seen(h) || self.map.is_passable(h);
+        let no_ridge = |h: Hex| !seen(h) || !self.map.is_high(h);
         let no_unit = |h: Hex| self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none();
         let reaches = |open: &dyn Fn(Hex) -> bool| self.map.bfs(self.pos(e), open).contains_key(&to);
-        if reaches(&|h| known(h) && terrain_ok(h)) {
+        if reaches(&|h| known(h) && no_rock(h) && no_ridge(h)) {
             format!("units in sight block every known route to {to}")
-        } else if reaches(&|h| known(h) && self.map.is_passable(h) && no_unit(h)) {
+        } else if reaches(&|h| known(h) && no_rock(h) && no_unit(h)) {
             format!("ridges block every known route to {to}; go does not climb")
-        } else if reaches(&|h| (!known(h) || terrain_ok(h)) && no_unit(h)) {
+        } else if reaches(&|h| no_rock(h) && no_ridge(h) && no_unit(h)) {
             format!("no known route to {to}: the way passes hexes not seen yet; scout first")
-        } else if reaches(&|h| known(h) && !self.map.is_high(h) && no_unit(h)) {
+        } else if reaches(&|h| known(h) && no_ridge(h) && no_unit(h)) {
             format!("rock blocks every known route to {to}; mine a rock or pick another hex")
         } else {
             format!(
@@ -1969,17 +2184,26 @@ impl Game {
     /// The breadth-first search of `go` from the active unit (`HexMap::bfs`): it steps only onto
     /// known hexes (visible or remembered) that are passable, not a ridge, and not taken by a unit
     /// in sight. For each reached hex: the number of steps and the hex it was reached from.
+    #[cfg(test)]
     fn go_reachable(&self) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
         self.go_search(self.active_unit())
     }
 
-    /// The `go` search (`go_reachable`) from unit `e`, whether it is active or not.
+    /// The `go` search over known hexes from unit `e`, whether it is active or not.
     fn go_search(&self, e: Entity) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
-        let open = |h: Hex| {
-            self.fog.sight(h) != Sight::Unseen
-                && self.map.is_passable(h)
-                && !self.map.is_high(h)
-                && self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none()
+        self.go_search_with(e, false)
+    }
+
+    /// The `go` search from unit `e`. With `through_unseen` (the way to a wreck) every unseen hex is
+    /// open, whatever its terrain is: the terrain of an unseen hex is never read.
+    fn go_search_with(&self, e: Entity, through_unseen: bool) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
+        let open = |h: Hex| match self.fog.sight(h) {
+            Sight::Unseen => through_unseen,
+            _ => {
+                self.map.is_passable(h)
+                    && !self.map.is_high(h)
+                    && self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none()
+            }
         };
         self.map.bfs(self.pos(e), open)
     }
@@ -2110,12 +2334,12 @@ impl Game {
         format!("SIGNS: {}\n", parts.join("; "))
     }
 
-    /// The far sign: after the first kill, when no normal sign exists for the whole squad
+    /// The far sign: when no normal sign exists for the whole squad
     /// (`signs`), the squad unit and the hidden Blightling that are nearest to each other (tie: lowest
     /// unit id, then lowest enemy id). `None` otherwise, and when the game is over. Recomputed from
     /// the current state; no randomness.
     pub(crate) fn far_sign(&self) -> Option<FarSign> {
-        if self.outcome.is_some() || self.kills == 0 || !self.signs().is_empty() {
+        if self.outcome.is_some() || !self.signs().is_empty() {
             return None;
         }
         let of = |faction: Faction| self.units.iter().copied().filter(move |e| self.unit(*e).faction == faction);
@@ -2231,10 +2455,11 @@ impl Game {
 
     /// Legal actions of the active unit (squad or enemy), in this order: mutations (squad only, the
     /// open offer), moves, climbs, mines
-    /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab
-    /// by target id), `extract` (squad only, on the landing zone), `end_turn`. Moves, climbs and
-    /// mines follow `Hex::neighbors` order. Squad attacks and jabs need an enemy in sight. Flanks go
-    /// through the flanked enemies by id and, for each, through its `Hex::neighbors` in order; each
+    /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab,
+    /// harpoon and patch, each by target id), `salvage` (squad only, on a wreck that is not salvaged),
+    /// `extract` (squad only, on the landing zone), `end_turn`. Aim needs `AIM_MIN_AP` AP and an enemy
+    /// in sight. Moves, climbs and mines follow `Hex::neighbors` order. Squad attacks, jabs and
+    /// harpoons need an enemy in sight. Flanks go through the flanked enemies by id and, for each, through its `Hex::neighbors` in order; each
     /// destination is listed once. Empty when the game is over.
     ///
     /// A move goes to an adjacent passable free hex, but onto a ridge only from another ridge.
@@ -2298,17 +2523,28 @@ impl Game {
                 if !deck.hand.contains(&card) || ap < card.ap_cost() {
                     continue;
                 }
-                match card {
-                    Card::Aim if !deck.aimed => out.push(Action::Play { card, target: None }),
-                    Card::Brace if !deck.braced => out.push(Action::Play { card, target: None }),
-                    Card::Jab => out.extend(
-                        self.foes_in_range(e, Self::JAB_RANGE)
-                            .into_iter()
-                            .map(|t| Action::Play { card, target: Some(t) }),
-                    ),
-                    _ => {}
-                }
+                let targets = match card {
+                    Card::Aim => {
+                        if !deck.aimed && ap >= AIM_MIN_AP && self.enemy_in_sight() {
+                            out.push(Action::Play { card, target: None });
+                        }
+                        continue;
+                    }
+                    Card::Brace => {
+                        if !deck.braced {
+                            out.push(Action::Play { card, target: None });
+                        }
+                        continue;
+                    }
+                    Card::Jab => self.foes_in_range(e, Self::JAB_RANGE),
+                    Card::Harpoon => self.foes_in_range(e, HARPOON_RANGE),
+                    Card::Patch => self.patch_targets(e),
+                };
+                out.extend(targets.into_iter().map(|t| Action::Play { card, target: Some(t) }));
             }
+        }
+        if ap >= Action::SALVAGE_AP && self.unit(e).faction == Faction::Squad && self.is_open_wreck(here) {
+            out.push(Action::Salvage);
         }
         // Only squad units extract, and only from the landing zone.
         if self.unit(e).faction == Faction::Squad && self.is_landing(here) {
@@ -2319,17 +2555,16 @@ impl Game {
     }
 
     /// `Attack Blightling a [4] at (-1, 3), distance 3, HP 12/12, 3 damage, 55% to hit (base 75, distance -20).`
-    fn strike_description(&self, verb: &str, me: Entity, t: Entity, dmg: u32) -> (String, HitChance) {
+    fn strike_description(&self, verb: &str, me: Entity, t: Entity, blow: Blow) -> (String, HitChance) {
         let hit = self.hit_chance(me, t);
+        let (dmg, carapace) = self.blow_damage(me, t, blow);
         let text = format!(
-            "{verb} {} at {}, distance {}, HP {}/{}, {} damage{}, {}.",
+            "{verb} {} at {}, distance {}, HP {}/{}, {dmg} damage{carapace}, {}.",
             self.label(t),
             self.pos(t),
             self.pos(me).distance(self.pos(t)),
             self.vitals(t).hp,
             self.stats(t).max_hp,
-            self.damage_on(me, t, dmg),
-            self.carapace_note(me, t, dmg),
             hit.describe()
         );
         (text, hit)
@@ -2379,21 +2614,57 @@ impl Game {
                     ),
                     Action::Attack { target } => {
                         let t = self.entity_by_id(*target).expect("attack target");
-                        let (text, hit) = self.strike_description("Attack", me, t, self.stats(me).damage);
+                        let (text, hit) = self.strike_description("Attack", me, t, Blow::attack(self.stats(me)));
                         hit_chance = Some(hit.chance);
                         text
                     }
                     Action::Play { card: Card::Jab, target: Some(target) } => {
                         let t = self.entity_by_id(*target).expect("jab target");
-                        let (text, hit) = self.strike_description("Jab", me, t, JAB_DAMAGE);
+                        let (text, hit) = self.strike_description("Jab", me, t, Blow::JAB);
                         hit_chance = Some(hit.chance);
                         text
+                    }
+                    Action::Play { card: Card::Harpoon, target: Some(target) } => {
+                        let t = self.entity_by_id(*target).expect("harpoon target");
+                        let (text, hit) = self.strike_description("Harpoon", me, t, Blow::HARPOON);
+                        hit_chance = Some(hit.chance);
+                        text
+                    }
+                    Action::Play { card: Card::Patch, target: Some(target) } => {
+                        let t = self.entity_by_id(*target).expect("patch target");
+                        format!(
+                            "Patch {}: {:+} HP (HP {}/{} now).",
+                            self.label(t),
+                            self.patch_gain(t),
+                            self.vitals(t).hp,
+                            self.stats(t).max_hp
+                        )
+                    }
+                    Action::Salvage => {
+                        let content = self.wreck_at(self.pos(me)).expect("a legal salvage has a wreck").content;
+                        let hand = self.deck(me).map(|d| d.hand.as_slice()).unwrap_or_default();
+                        let old = if hand.is_empty() {
+                            String::new()
+                        } else {
+                            format!("discard the hand ({}), then ", card_keys(hand))
+                        };
+                        format!(
+                            "Salvage the wreck: {old}take {} into the hand. The new cards stay in the deck of this unit \
+                             for the run.",
+                            card_keys(&[content; SALVAGE_CARDS])
+                        )
                     }
                     Action::Play { card, .. } => {
                         let mut text = card.rules_text();
                         // A card for a later attack (aim) warns when the AP after it cannot pay
-                        // for an attack, else when no enemy in sight is in range from here.
+                        // for an attack, else when no enemy in sight is in range from here. A harpoon
+                        // in the hand with a target needs no warning.
                         let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
+                        let harpoon = self.deck(me).is_some_and(|d| d.hand.contains(&Card::Harpoon))
+                            && !self.foes_in_range(me, HARPOON_RANGE).is_empty();
+                        if harpoon {
+                            return ActionInfo { action: a.to_string(), ap_cost: a.ap_cost(), description: text, hit_chance };
+                        }
                         if card.needs_later_attack() && after < Action::ATTACK_AP {
                             text += &format!(" [AP after this card: {after}; attack costs {}]", Action::ATTACK_AP);
                         } else if card.needs_later_attack() && self.foes_in_range(me, self.stats(me).range).is_empty() {
@@ -2471,7 +2742,14 @@ impl Game {
                     Card::Jab if self.foes_in_range(me, Self::JAB_RANGE).is_empty() => {
                         Some("jab needs an adjacent enemy".to_string())
                     }
+                    Card::Harpoon if self.foes_in_range(me, HARPOON_RANGE).is_empty() => {
+                        Some(format!("harpoon needs an enemy within {HARPOON_RANGE} hexes"))
+                    }
+                    Card::Patch if self.patch_targets(me).is_empty() => {
+                        Some("patch needs this unit or an adjacent squad unit with less than max HP".to_string())
+                    }
                     Card::Aim if deck.aimed => Some("aim is already active".to_string()),
+                    Card::Aim if ap < AIM_MIN_AP => Some(format!("aim needs {AIM_MIN_AP} AP")),
                     Card::Brace if deck.braced => Some("brace is already active".to_string()),
                     _ if ap < card.ap_cost() => Some(format!("{card} costs {} AP", card.ap_cost())),
                     _ => None,
@@ -2497,7 +2775,8 @@ impl Game {
         if (1..Action::ATTACK_AP).contains(&ap) {
             let mut line = format!("NOTE: {ap} AP left; an attack costs {}.", Action::ATTACK_AP);
             let mut by_cost: std::collections::BTreeMap<u32, Vec<&str>> = std::collections::BTreeMap::new();
-            for card in &deck.hand {
+            // Aim is left out: it is not legal with so few AP.
+            for card in deck.hand.iter().filter(|c| **c != Card::Aim || ap >= AIM_MIN_AP) {
                 let keys = by_cost.entry(card.ap_cost()).or_default();
                 if card.ap_cost() <= ap && !keys.contains(&card.key()) {
                     keys.push(card.key());
@@ -2505,7 +2784,7 @@ impl Game {
             }
             by_cost.retain(|_, keys| !keys.is_empty());
             if by_cost.is_empty() {
-                line += &format!(" No card in hand costs {ap} AP or less.");
+                line += &format!(" No card in hand works with {ap} AP.");
             }
             for (cost, keys) in by_cost {
                 line += &format!(" Cards that cost {cost} AP: {}.", keys.join(", "));
@@ -2765,8 +3044,7 @@ impl Game {
             }
             Action::Attack { target } => {
                 let t = self.entity_by_id(target).expect("attack target");
-                let dmg = self.stats(e).damage;
-                self.strike(e, t, "attacks", dmg, action.ap_cost())
+                self.strike(e, t, "attacks", Blow::attack(self.stats(e)), action.ap_cost())
             }
             Action::Play { card, target } => {
                 let discarded = self.deck_mut(e).discard_from_hand(card);
@@ -2774,13 +3052,32 @@ impl Game {
                 match card {
                     Card::Jab => {
                         let t = self.entity_by_id(target.expect("jab target")).expect("jab target");
-                        self.strike(e, t, "jabs", JAB_DAMAGE, card.ap_cost())
+                        self.strike(e, t, "jabs", Blow::JAB, card.ap_cost())
+                    }
+                    Card::Harpoon => {
+                        let t = self.entity_by_id(target.expect("harpoon target")).expect("harpoon target");
+                        self.strike(e, t, "harpoons", Blow::HARPOON, card.ap_cost())
+                    }
+                    Card::Patch => {
+                        let t = self.entity_by_id(target.expect("patch target")).expect("patch target");
+                        let gain = self.patch_gain(t);
+                        self.world.get_mut::<Vitals>(t).expect("vitals").hp += gain;
+                        let ap = self.spend_ap(e, card.ap_cost());
+                        let msg = format!(
+                            "{name} plays Patch on {}: {gain:+} HP. {} HP {}/{}. AP left: {ap}.",
+                            self.label(t),
+                            self.unit(t).name,
+                            self.vitals(t).hp,
+                            self.stats(t).max_hp
+                        );
+                        self.log(msg.clone());
+                        msg
                     }
                     Card::Aim => {
                         self.deck_mut(e).aimed = true;
                         let ap = self.spend_ap(e, card.ap_cost());
                         let msg = format!(
-                            "{name} plays Aim: {AIM_BONUS:+} to hit on the next attack or jab of {name} this turn. AP left: {ap}."
+                            "{name} plays Aim: {AIM_BONUS:+} to hit on the next attack, jab or harpoon of {name} this turn. AP left: {ap}."
                         );
                         self.log(msg.clone());
                         msg
@@ -2796,6 +3093,7 @@ impl Game {
                     }
                 }
             }
+            Action::Salvage => self.salvage(),
             Action::Mutate { bonus } => self.mutate(bonus),
             Action::Extract => self.extract(),
             Action::EndTurn => self.end_turn(),
@@ -2803,11 +3101,11 @@ impl Game {
         }
     }
 
-    /// An attack or jab by `e` on `t` for `dmg` damage (less on a unit with Scale Plates and on the
-    /// apex, see `damage_on`) that costs `cost` AP, hit or miss.
+    /// An attack, jab or harpoon by `e` on `t` with `blow` (less damage on a unit with Scale Plates
+    /// and on the apex, see `blow_damage`) that costs `cost` AP, hit or miss.
     /// Uses up an Aim of `e`. Logs and returns the event, for example
     /// `Ada jabs Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 1 damage. Blightling a HP 11/12. AP left: 0.`
-    fn strike(&mut self, e: Entity, t: Entity, verb: &str, dmg: u32, cost: u32) -> String {
+    fn strike(&mut self, e: Entity, t: Entity, verb: &str, blow: Blow, cost: u32) -> String {
         let name = self.unit(e).name.clone();
         let hit = self.hit_chance(e, t);
         if let Some(mut deck) = self.world.get_mut::<Deck>(e) {
@@ -2822,8 +3120,7 @@ impl Game {
             self.log(msg.clone());
             return msg;
         }
-        let carapace = self.carapace_note(e, t, dmg);
-        let dmg = self.damage_on(e, t, dmg);
+        let (dmg, carapace) = self.blow_damage(e, t, blow);
         let hp = self.damage(t, dmg);
         let max_hp = self.stats(t).max_hp;
         let msg = format!("{head}, HIT for {dmg} damage{carapace}. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
@@ -3034,7 +3331,7 @@ impl Game {
              NW (q, r-1), W (q-1, r), SW (q-1, r+1), SE (q, r+1); a hex on the border of two sectors counts for \
              the next sector counter-clockwise (E, NE, NW, W, SW, SE, E); hidden enemies with the same unit, direction and band \
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
-             means no hidden enemy within {SENSE_RANGE} hexes. After the first kill, if no sign shows, a far sign \
+             means no hidden enemy within {SENSE_RANGE} hexes. If no sign shows, a far sign \
              shows the nearest hidden enemy. These signs never show the {APEX_NAME}: it has its own APEX SIGN line.\n",
             Self::ALERT_RANGE
         )
@@ -3048,9 +3345,9 @@ impl Game {
              (0, 0) and does not attack; it does not count as an awake enemy for the card discard. It starts to hunt when \
              a squad unit comes within {} hexes of it or when it is damaged, and then it hunts the squad for the rest of \
              the game. CARAPACE: each squad hit on it (attack or jab) does {APEX_CARAPACE} less damage; each mutation \
-             level of the attacker ignores 1 point of the carapace; the minimum is {} damage. So grow before you hunt: \
-             an attack ({} damage) does {} damage at mutation level 0, 1, 2. While it is alive and out of sight, the \
-             APEX SIGN line gives its direction (sectors as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ \
+             level of the attacker ignores 1 point of the carapace; the minimum is {} damage; a harpoon (see \
+             WRECK SALVAGE) ignores the carapace. So grow before you hunt: an attack ({} damage) does {} damage at mutation level \
+             0, 1, 2. While it is alive and out of sight, the APEX SIGN line gives its direction (sectors as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ \
              hexes) from the nearest squad unit.\n",
             apex::APEX_HP,
             apex::APEX_DAMAGE,
@@ -3062,6 +3359,24 @@ impl Game {
             apex::MIN_APEX_HIT,
             Self::SQUAD_DAMAGE,
             [0, 1, 2].map(|level| apex::hit_damage(Self::SQUAD_DAMAGE, level).to_string()).join(", ")
+        )
+    }
+
+    /// `WRECK SALVAGE: ...`: the wrecks and the salvage action, built from the constants.
+    fn wreck_rules() -> String {
+        format!(
+            "WRECK SALVAGE: {} crashed mechs of an earlier expedition lie {} to {} hexes from (0, 0) (map \
+             '{WRECK_GLYPH}'); the squad knows the crash sites. The WRECKS line shows each one from the start: its hex, \
+             its content, and the distance and direction from the nearest squad unit. 'go q r' accepts the hex of a \
+             wreck that is not salvaged, also when the hex is unseen: the walk then treats unseen hexes \
+             as free and stops when the next step is not possible (then send it again: it finds a new way). On the \
+             wreck, 'salvage' ({} AP, squad only, one time for each wreck): the unit discards its hand and takes {SALVAGE_CARDS} new cards of the content into its hand; they \
+             stay in its deck for the run. harpoon = {HARPOON_DAMAGE} damage within {HARPOON_RANGE} hexes, and it ignores \
+             the carapace of the {APEX_NAME}; patch = {PATCH_HP:+} HP.\n",
+            wreck::WRECK_CONTENTS.len(),
+            wreck::WRECK_MIN_DISTANCE,
+            wreck::WRECK_MAX_DISTANCE,
+            Action::SALVAGE_AP
         )
     }
 
@@ -3188,6 +3503,7 @@ impl Game {
             signs: self.signs(),
             far_sign: self.far_sign(),
             blight_warnings: self.blight_warnings(),
+            wrecks: self.wrecks.clone(),
             map_radius: self.map.radius,
             vision_range: VISION_RANGE,
             alert_range: Self::ALERT_RANGE,
@@ -3214,11 +3530,15 @@ impl Game {
         }
     }
 
-    /// The text-map glyph of hex `h`: a unit in sight, else `L` on the landing zone, else the
-    /// terrain (full glyph when visible, remembered glyph when remembered), else a space (unseen).
+    /// The text-map glyph of hex `h`: a unit in sight, else `W` on a wreck that is not salvaged (also
+    /// on an unseen hex), else `L` on the landing zone, else the terrain (full glyph when visible,
+    /// remembered glyph when remembered), else a space (unseen).
     fn map_glyph(&self, h: Hex) -> char {
         if let Some(e) = self.unit_at(h).filter(|e| self.in_sight(*e)) {
             return self.glyph(e);
+        }
+        if self.is_open_wreck(h) {
+            return WRECK_GLYPH;
         }
         if self.is_landing(h) {
             return 'L';
@@ -3282,7 +3602,8 @@ impl Game {
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
-             into sight or wakes; not in the actions list); climb = {} AP onto an adjacent free ridge ({}); \
+             into sight or wakes; not in the actions list; it also accepts a wreck, see WRECK SALVAGE); \
+             climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
              hexes (through a free hex; no rock or ridge on the way or at the end) onto a free hex next to an enemy \
@@ -3295,6 +3616,7 @@ impl Game {
              enemy came into sight or woke during the turn); \
              'piles: draw X, discard Y' in the first line = size of the active unit's piles; hands are topped up \
              to {HAND_SIZE} at the start of the unit's turn; \
+             salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
              mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
@@ -3312,6 +3634,7 @@ impl Game {
             Action::ATTACK_AP,
             cards::CARD_AP,
             Action::ATTACK_AP,
+            Action::SALVAGE_AP,
             Action::MUTATE_AP,
             Action::EXTRACT_AP
         );
@@ -3321,6 +3644,7 @@ impl Game {
         out += &format!("CARDS: {} {DECK_CYCLE_TEXT}\n", card_rules.join(" "));
         out += &Self::vision_rules();
         out += &Self::apex_rules();
+        out += &Self::wreck_rules();
         out += &Self::blight_rules();
         out += &format!(
             "Goal: destroy the {APEX_NAME}, then extract every living squad unit at the landing zone (L) with \
@@ -3402,10 +3726,12 @@ impl Game {
         out += &self.threats_text();
         // Signs of hidden enemies nearby; no line when there are none.
         out += &self.signs_text();
-        // After the first kill, when there are no signs: the nearest hidden enemy.
+        // When there are no signs: the nearest hidden enemy.
         out += &self.far_sign_text();
         // Always while the apex is alive and out of sight.
         out += &self.apex_sign_text();
+        // The crash sites, known from the start.
+        out += &self.wrecks_text();
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
                 the first glyph of a row is the first q listed)\n";
@@ -3413,7 +3739,8 @@ impl Game {
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
              b = id 5, ... f = id 9)   {APEX_GLYPH} the {APEX_NAME} (id {APEX_ID})   L landing zone (plain; extract \
-             here); the UNITS list shows the terrain under each unit\n"
+             here)   {WRECK_GLYPH} wreck, not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH}); the \
+             UNITS list shows the terrain under each unit\n"
         );
         out += &format!(
             "Fog: remembered hexes (seen before, not in sight now; units there are not shown): {} plain   {} scrub   \
@@ -3758,6 +4085,7 @@ impl Game {
             minerals: self.minerals,
             fog: self.fog.clone(),
             landing: self.landing.clone(),
+            wrecks: self.wrecks.clone(),
             kills: self.kills,
             extracted: self.extracted.clone(),
             blight: self.blight,
@@ -3777,6 +4105,9 @@ mod tests {
 
     /// Slice 8: the apex monster, extract at 0 AP, the new goal.
     mod apex_tests;
+
+    /// Slice 9: wrecks, `salvage`, harpoon, patch, the limits of aim.
+    mod wreck_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -5081,7 +5412,20 @@ mod tests {
 
     #[test]
     fn parse_roundtrip() {
-        for s in ["move 1 -1", "climb 1 -1", "attack 4", "end_turn", "play aim", "play brace", "play jab 4", "extract"] {
+        let texts = [
+            "move 1 -1",
+            "climb 1 -1",
+            "attack 4",
+            "end_turn",
+            "play aim",
+            "play brace",
+            "play jab 4",
+            "play harpoon 10",
+            "play patch 2",
+            "salvage",
+            "extract",
+        ];
+        for s in texts {
             assert_eq!(Action::parse(s).unwrap().to_string(), s);
         }
         assert_eq!(Action::parse("move (1, -1)").unwrap(), Action::Move { to: Hex::new(1, -1) });
@@ -5093,7 +5437,7 @@ mod tests {
         assert!(Action::parse("attack a").is_err());
         for s in ["fly 1 2", "fly 1 1"] {
             let err = Action::parse(s).unwrap_err();
-            assert!(err.contains("move, climb, mine, flank, go, attack, play, mutate, extract, end_turn"), "{err}");
+            assert!(err.contains("move, climb, mine, flank, go, attack, play, salvage, mutate, extract, end_turn"), "{err}");
             assert!(err.contains("'climb 1 -1'"), "{err}");
             assert!(err.contains("'mine 1 -1'"), "{err}");
         }
@@ -5290,7 +5634,7 @@ mod tests {
         assert_eq!(info.description, Card::Aim.rules_text());
 
         let msg = g.test_act("play aim");
-        assert_eq!(msg, "Ada plays Aim: +20 to hit on the next attack or jab of Ada this turn. AP left: 2.");
+        assert_eq!(msg, "Ada plays Aim: +20 to hit on the next attack, jab or harpoon of Ada this turn. AP left: 2.");
         assert_eq!(g.test_event_texts().last(), Some(&msg.as_str()));
         assert_eq!(g.vitals(ada).ap, 2);
         let hit = g.hit_chance(ada, a);
@@ -5829,8 +6173,9 @@ mod tests {
             Action::Flank { .. } => 3,
             Action::Attack { .. } => 4,
             Action::Play { .. } => 5,
-            Action::Extract => 6,
-            Action::EndTurn => 7,
+            Action::Salvage => 6,
+            Action::Extract => 7,
+            Action::EndTurn => 8,
             Action::Mutate { .. } => unreachable!("no unit has an offer in round 1"),
             Action::Go { .. } => unreachable!("go is never listed"),
         };
@@ -6834,7 +7179,8 @@ mod tests {
 
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
-        assert!(err.contains("Valid verbs: move, climb, mine, flank, go, attack, play, mutate, extract, end_turn."), "{err}");
+        let verbs = "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, mutate, extract, end_turn.";
+        assert!(err.contains(verbs), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
 
@@ -7177,16 +7523,17 @@ mod tests {
         assert_eq!(lines[header], THREATS_HEADER);
         assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
 
-        // Right after SQUAD MINERALS: the header, one line per enemy by id, the SIGNS line of the
-        // hidden enemies (if any), a blank line, MAP.
+        // Right after SQUAD MINERALS: the header, one line per enemy by id, the SIGNS or FAR SIGN line
+        // of the hidden enemies, the WRECKS line, a blank line, MAP.
         let minerals = lines.iter().position(|l| l.starts_with("SQUAD MINERALS:")).expect("SQUAD MINERALS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(minerals < header && header < map, "{text}");
         assert_eq!(header, minerals + 1, "{text}");
         assert_eq!(lines[header + 1..header + 4], [a_line, b_line, c_line], "{text}");
-        let signs = if g.signs().is_empty() { 0 } else { 1 };
-        assert!(lines[header + 4..header + 4 + signs].iter().all(|l| l.starts_with("SIGNS: ")), "{text}");
-        assert_eq!(lines[header + 4 + signs..map], [""], "{text}");
+        let sign = if g.signs().is_empty() { "FAR SIGN: " } else { "SIGNS: " };
+        assert!(lines[header + 4].starts_with(sign), "{text}");
+        assert!(lines[header + 5].starts_with("WRECKS: "), "{text}");
+        assert_eq!(lines[header + 6..map], [""], "{text}");
 
         // JSON: one entry per living enemy, by id.
         let snap = g.snapshot();
@@ -7477,7 +7824,12 @@ mod tests {
                 if g.outcome().is_none() {
                     let now = g.active_unit();
                     assert_eq!(g.unit(now).faction, Faction::Squad, "seed {seed}");
-                    assert!(g.vitals(now).ap > 0, "seed {seed}: {} has 0 AP after '{action}'", g.test_name(now));
+                    // Exception: a unit that came to the landing zone can still extract.
+                    assert!(
+                        g.vitals(now).ap > 0 || g.may_extract_at_zero_ap(),
+                        "seed {seed}: {} has 0 AP after '{action}'",
+                        g.test_name(now)
+                    );
                 }
                 let ended = format!("{name} ends the turn (all AP used).");
                 if action != Action::EndTurn && g.events()[first..].iter().any(|e| e.text == ended) {
@@ -7895,15 +8247,14 @@ mod tests {
     fn hand_is_kept_while_no_enemy_is_in_sight() {
         use Card::{Aim, Brace, Jab};
         let mut g = open_game();
-        g.test_set_piles(1, &[Jab, Brace, Aim, Aim], &[Aim, Jab], &[]);
-        g.test_act("play aim");
+        g.test_set_piles(1, &[Jab, Brace, Aim, Aim], &[Brace, Jab], &[]);
+        g.test_act("play brace");
         let first = g.events().len();
         g.test_act("end_turn");
         let texts = &g.test_event_texts()[first..];
         assert_eq!(texts[..2], ["Ada ends the turn (2 AP unused, lost).", "Ada keeps the unplayed hand (no awake enemy in sight): jab."]);
         assert!(!texts.iter().any(|t| t.contains("discards")), "{texts:?}");
-        let d = g.test_deck(1);
-        assert_eq!((d.hand.as_slice(), d.aimed), ([Jab].as_slice(), false), "aim still ends with the turn");
+        assert_eq!(g.test_deck(1).hand, [Jab]);
         // Next turn: the kept card stays, one card tops the hand up to HAND_SIZE.
         while active_name(&g) != "Ada" {
             g.test_act("end_turn");
@@ -8231,12 +8582,14 @@ mod tests {
         let notes = g.action_notes();
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[0].starts_with("HAND NOTE: "), "{notes:?}");
-        assert_eq!(notes[1], "NOTE: 1 AP left; an attack costs 2. Cards that cost 1 AP: jab, aim.");
+        // Aim is not legal with 1 AP: the NOTE does not list it, and the HAND NOTE says why.
+        assert!(notes[0].contains("aim needs 2 AP"), "{notes:?}");
+        assert_eq!(notes[1], "NOTE: 1 AP left; an attack costs 2. Cards that cost 1 AP: jab.");
         assert_eq!(Action::ATTACK_AP, 2);
         assert!(Card::ALL.iter().all(|c| c.ap_cost() == cards::CARD_AP));
         // No cards: the line says so.
         g.test_set_hand(1, &[]);
-        assert_eq!(g.action_notes(), ["NOTE: 1 AP left; an attack costs 2. No card in hand costs 1 AP or less."]);
+        assert_eq!(g.action_notes(), ["NOTE: 1 AP left; an attack costs 2. No card in hand works with 1 AP."]);
     }
 
     #[test]
@@ -8258,7 +8611,7 @@ mod tests {
         assert_eq!(
             notes,
             [
-                "NOTE: 1 AP left; an attack costs 2. Cards that cost 1 AP: aim. Ending the turn now keeps the hand (an \
+                "NOTE: 1 AP left; an attack costs 2. No card in hand works with 1 AP. Ending the turn now keeps the hand (an \
                  enemy came into sight during the turn)."
             ]
         );
@@ -8512,15 +8865,26 @@ mod tests {
         g.test_act("go -1 0");
         let (full, compact) = (g.render_text(), g.render_text_compact());
         assert!(compact.contains("\nSIGNS: "), "{compact}");
-        let rules =
-            ["RULES:", "HIT CHANCE:", "CARDS:", "VISION:", "DORMANT:", "SENSING:", "APEX:", "BLIGHT:", "MUTATION:", "Goal:"];
+        let rules = [
+            "RULES:",
+            "HIT CHANCE:",
+            "CARDS:",
+            "VISION:",
+            "DORMANT:",
+            "SENSING:",
+            "APEX:",
+            "WRECK SALVAGE:",
+            "BLIGHT:",
+            "MUTATION:",
+            "Goal:",
+        ];
         for prefix in rules {
             assert!(full.lines().any(|l| l.starts_with(prefix)), "{prefix} in full");
             assert!(!compact.lines().any(|l| l.starts_with(prefix)), "{prefix} in compact");
         }
         assert_eq!(compact.lines().next(), full.lines().next());
         assert!(compact.starts_with("ROUND 1 | active unit: "), "{compact}");
-        for part in ["\nENEMIES: ", "\nUNITS (", "\nTHREATS (", "\nMAP (", "\n  r=  0 | ", "\nTurn order "] {
+        for part in ["\nENEMIES: ", "\nUNITS (", "\nTHREATS (", "\nWRECKS: ", "\nMAP (", "\n  r=  0 | ", "\nTurn order "] {
             assert!(compact.contains(part) && full.contains(part), "{part}");
         }
         assert!(compact.ends_with("\nRules: call observe.\n"), "{compact}");
@@ -8767,6 +9131,7 @@ mod tests {
     #[test]
     fn aim_warns_when_too_few_ap_are_left_for_an_attack() {
         let mut g = open_game();
+        g.test_place(4, Hex::new(-4, 0));
         g.test_set_hand(1, &[Card::Aim, Card::Brace]);
         let warning = format!("[AP after this card: 1; attack costs {}]", Action::ATTACK_AP);
         // 2 AP: aim leaves 1 AP, too few for an attack.
@@ -8778,9 +9143,9 @@ mod tests {
         g.test_set_ap(1, 3);
         assert!(!info_for(&g, "play aim").description.contains("[AP after"));
         assert!(!info_for(&g, "play brace").description.contains("[AP after"));
-        // 1 AP: aim leaves 0 AP.
+        // 1 AP: aim is not legal.
         g.test_set_ap(1, 1);
-        assert!(info_for(&g, "play aim").description.contains("[AP after this card: 0; attack costs 2]"));
+        assert!(!action_texts(&g).contains(&"play aim".to_string()));
         assert!(!info_for(&g, "play brace").description.contains("[AP after"));
         assert!(Card::Aim.needs_later_attack() && !Card::Brace.needs_later_attack() && !Card::Jab.needs_later_attack());
     }
@@ -9011,13 +9376,13 @@ mod tests {
     }
 
     #[test]
-    fn far_sign_needs_a_kill_and_no_normal_sign() {
-        // 0 kills and no normal sign: no far sign.
-        let g = open_game();
-        assert_eq!(g.far_sign(), None);
-        assert!(lines_with(&g, "FAR SIGN").is_empty());
-        let snap = g.snapshot();
-        assert!(snap["far_sign"].is_null() && snap.as_object().unwrap().contains_key("far_sign"));
+    fn far_sign_needs_no_kill_and_no_normal_sign() {
+        // 0 kills and no normal sign: the far sign shows.
+        let mut g = open_game();
+        g.test_place(5, Hex::new(-8, 0));
+        assert_eq!(g.kills(), 0);
+        assert_eq!(g.far_sign(), Some(FarSign { unit: 1, direction: "W", band: "7-9" }));
+        assert_eq!(lines_with(&g, "FAR SIGN"), ["FAR SIGN: Ada [1] senses a trace to the W, 7-9 hexes away"]);
 
         // One kill: the nearest hidden enemy. Blightling b is 8 hexes west of Ada (9 from Cog).
         let mut g = open_game_after_a_kill();
@@ -9075,8 +9440,9 @@ mod tests {
             assert!(!line.contains(leak) && !json.contains(leak), "{leak}: {line} {json}");
         }
         // The rule is in the text.
-        let rule = "After the first kill, if no sign shows, a far sign shows the nearest hidden enemy.";
-        assert!(lines_with(&g, "SENSING: ")[0].contains(rule));
+        let rule = "If no sign shows, a far sign shows the nearest hidden enemy.";
+        let sensing = lines_with(&g, "SENSING: ").remove(0);
+        assert!(sensing.contains(rule) && !sensing.contains("first kill"), "{sensing}");
     }
 
     /// `open_game` at the blight limit in round 16: Ada is active, Cog and Brask are still to act.
@@ -9225,19 +9591,19 @@ mod tests {
         let aim = |g: &Game| info_for(g, "play aim").description;
         let mut g = open_game();
         g.test_set_hand(1, &[Card::Aim, Card::Brace]);
-        // No enemy in sight: the note, on aim only.
-        assert!(aim(&g).ends_with(note), "{}", aim(&g));
-        assert!(!info_for(&g, "play brace").description.contains("[no target"));
-        // In sight at distance 5, but Ada's range is 4: still the note.
+        // No enemy in sight: aim is not legal.
+        assert!(!action_texts(&g).contains(&"play aim".to_string()));
+        // In sight at distance 5, but Ada's range is 4: the note, on aim only.
         g.test_place(4, Hex::new(-5, 0));
-        assert!(g.in_sight(g.test_entity(4)) && aim(&g).ends_with(note));
+        assert!(g.in_sight(g.test_entity(4)) && aim(&g).ends_with(note), "{}", aim(&g));
+        assert!(!info_for(&g, "play brace").description.contains("[no target"));
         // Awake or dormant in range: no note.
         g.test_place(4, Hex::new(-4, 0));
         assert!(!g.is_dormant(g.test_entity(4)) && !aim(&g).contains('['), "{}", aim(&g));
         g.test_set_dormant(4);
         assert!(!aim(&g).contains('['), "{}", aim(&g));
         // 1 AP left after the card and no target: the AP warning only.
-        g.test_place(4, Hex::new(-7, 0));
+        g.test_place(4, Hex::new(-5, 0));
         g.test_set_ap(1, 2);
         assert!(aim(&g).ends_with("[AP after this card: 1; attack costs 2]"), "{}", aim(&g));
         assert!(!aim(&g).contains("[no target"));

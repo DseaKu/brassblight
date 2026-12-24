@@ -21,8 +21,8 @@ pub const APEX_NAME: &str = "Brassback";
 pub const APEX_ID: u32 = 10;
 /// The glyph on the map, in the text mode and in the render mode.
 pub const APEX_GLYPH: char = 'A';
-pub const APEX_HP: u32 = 24;
-pub const APEX_DAMAGE: u32 = 4;
+pub const APEX_HP: u32 = 26;
+pub const APEX_DAMAGE: u32 = 5;
 pub const APEX_SPEED: u32 = 4;
 pub const APEX_AP: u32 = 3;
 pub const APEX_RANGE: u32 = 1;

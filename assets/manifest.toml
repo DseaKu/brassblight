@@ -15,6 +15,12 @@ size = "16x16"
 status = "needs-sprite"
 
 [[asset]]
+id = "wreck"
+description = "Wreck: a crashed squad mech of an earlier expedition, broken brass plates and a bent leg on the ground, no living pilot (text-mode glyph W). Squad units salvage it for cards, so it must read as a point of interest and not as a living unit or as rock. It lies on top of a terrain tile. Until it has a sprite, the renderer draws the letter W."
+size = "16x16"
+status = "needs-sprite"
+
+[[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"
