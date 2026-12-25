@@ -433,3 +433,6 @@
 {"cache_read_tokens":1116326,"cache_write_tokens":98277,"cost_usd":0.7107525999999998,"cycle":43,"effort":"high","end":1798238015,"input_tokens":36,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":20594,"role":"logic-lead","seconds":131,"session_pct":85.0,"start":1798237883,"ts":1798238015,"turns":64,"type":"agent","week_pct":79.0}
 {"cycle":43,"end":1798238015,"result":"ok","start":1798236089,"title":"Slice 24: apex tracks, so that the squad can follow the apex","ts":1798238015,"type":"cycle"}
 {"cycle":43,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798238030,"type":"run_stop"}
+{"cycle":0,"ts":1798238075,"type":"run_start"}
+{"cycle":44,"session_reset":1798250400,"session_util":0.85,"ts":1798238077,"type":"usage","week_reset":1798513200,"week_util":0.79}
+{"cycle":44,"label":"cycle-start","message":"session usage 85% >= threshold 85%","seconds":12443,"ts":1798238077,"type":"limit_wait"}
