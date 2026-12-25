@@ -1,74 +1,74 @@
-# Next step: Slice 24: add apex tracks, and make three texts clear
+# Next step: UI 1: a larger window, a radial menu, a short HUD and a log that opens and closes
 
 ## Why
-- **Tracks are an open part of the design.** §3.2 says: "Knowledge of its location is valuable (tracks, signs, sensors)."
-  - The build has signs and the seismograph.
-  - A search of `game/` shows no apex tracks.
-- **Pillar 1 says "track and kill".** At this time, the squad cannot follow the apex. It gets only a direction and a distance band.
-- **Many rounds are empty.**
-  - In `runs/cycle-0039/sessions/p4/log.jsonl`, lines 74–89, expedition 2 has almost only movement and `end_turn`.
-  - p4 sees the same APEX SIGN from round 3 to round 5.
-  - p1, p2 and p3 also report long walks with few choices.
-- **The level-up text looks like a bonus.** p2 and p4 report this.
-  - The event shows `(its hits now ignore 1 carapace point)` before the player chooses a bonus.
-  - See p2 log, lines 15 and 19.
-- **The aim note is not clear.** p1 and p4 do not know if the card is lost.
-- **The "keeps the hand" reason is hard to read.** See p2 report, problem 4, and p2 log, line 30.
-- **Balance stays as it is.** p2 and p3 win on Rustmoor. p1 and p4 end with RETREAT.
-- **The logs do not support two claims from p2. Do not act on them.**
-  - `HAND NOTE` is already part of the `act` result, through the legal actions list.
-  - The batch stop did not cause the death of Brask. The turn of Brask ended before the stop (p2 log, line 64).
+- **The owner asks for this step.** The owner played the window mode after cycle 0039. The game rules are good for now. The next goal is a UI that is easy to control.
+- **The owner gives these UI goals. They also apply to later UI steps:**
+  1. The game feels like a regular XCOM game, but from the top.
+  2. The game is easy to control. The mouse alone is sufficient. There are few key bindings.
+  3. A click on a tile opens a radial menu with all available actions for this tile. The UI uses the radial menu a lot.
+  4. A log like in Baldur's Gate 3 opens and closes. The player can check there what happened.
+  5. The art style stays as it is. The style comes later.
+  6. The window is larger.
+- **The window is too small.** `main.rs` uses `with_scale_factor_override(1.0)`, 1600x900 pixels and `resizable: false`. On the owner's screen (3024x1964 pixels, scale factor 2), the window has only 800x450 points.
+- **The panel is a wall of text.** It has approximately 40 rows. The player must read it to find the keys.
+- **Slice 24 (apex tracks) is postponed, not cancelled.** Its text is in commit `759161c`, file `next-steps.md`.
+
+## Priority
+Do the parts in the order A to F. The gate must pass at the end. If the step is too large, complete the parts in this order and report clearly which parts are open. Do not leave a part half done.
 
 ## Tasks
 
-### A. Text fixes (do these first)
-1. **Level effect** (`game.rs`, near line 1575): use `(level effect, not a bonus: its hits now ignore 1 carapace point)`. Keep the plural form for 2 or more points.
-2. **Aim note:** replace `aim ends with this turn` with `attack in this turn, or aim has no effect`.
-3. **Keep reason:** replace `at the start of the turn` with `when this turn started`. Change all places that show this reason.
+### A. Larger window (`game/render/src/main.rs`, `lib.rs`, `layout.rs`)
+1. Remove the scale factor override and the fixed size. The window opens maximized, and the player can resize it. The minimum size is 1280x720 points.
+2. Calculate the layout from the current window size. Do not use the constants `SCREEN_W` and `SCREEN_H` for the positions.
+3. The map uses the full window behind the HUD. Its scale is the largest whole number at which the whole map fits between the HUD bars.
+4. Text and buttons use the scale factor of the screen. They have the same size in points on each screen.
+5. Mouse positions are correct at scale factor 1 and 2, and after a resize.
+6. `--screenshot` uses 1920x1080 pixels at scale factor 1. Add `--size WxH` to change this size.
+7. The ship screen, the market view and the result screen also use the larger window. Their text becomes larger, and each row stays visible. Do not change their content in this step.
 
-### B. Apex tracks (new module `game/core/src/track.rs`)
-4. A track has three values:
-   - The hex.
-   - The direction of the next apex step (use `vision::direction`).
-   - The round. Round 0 means "before the landing".
-5. **Old trail at launch:**
-   - Make a shortest passable path from a start hex to the apex spawn hex.
-   - The start hex is 3–4 hexes from (0, 0).
-   - If some of these hexes are visible at the start, select only from them.
-   - Put a track on each hex of the path, but not on the apex spawn hex.
-6. Use a separate random stream for the trail. For the same seed, the map, units, items, apex moves and attack rolls do not change.
-7. **New tracks:** each apex step puts a track on the hex that the apex leaves. This applies to roaming and hunting. A new track replaces the old track on the same hex.
-8. **Squad knowledge:**
-   - The squad learns a track when its hex is visible.
-   - The squad keeps the last known data when the hex is not visible.
-   - Do not show data that the squad does not know.
-9. **Event:** log one line in these two cases only:
-   - The squad finds its first track.
-   - The squad finds a track that is newer than all known tracks.
+### B. Radial menu (new module `game/render/src/radial.rs`)
+8. A left click on a hex opens a radial menu at this hex. The menu shows all actions that the active unit can do now for this hex:
+   - **Free hex:** `move`, `go`, `climb`, `flank`, `mine`, `leap`, `trap`.
+   - **Enemy:** `attack` and each card with this enemy as a target. Show the hit chance and the damage.
+   - **Other squad unit:** each card or item with this unit as a target.
+   - **Active unit:** `search`, `salvage`, `absorb`, `repair`, `extract`, `escape`, the cards and items without a target, and `end turn`.
+9. Each entry shows a short name and its AP cost. The mouse on an entry shows the full description and its warning (`ActionInfo::warning`).
+10. Take the entries from the legal actions of the core. Do not calculate a rule again in `render`. For `go`, the core can get a read-only function for the path and the AP cost.
+11. The menu opens also when only one action is available.
+12. If no action is available, show a short text at the hex with the reason, for example `Out of range`.
+13. A click on an entry does the action and closes the menu. A click outside the menu, a right click or `Esc` closes it without an action.
+14. The menu stays fully in the window at the edges of the map. Entries do not overlap, also with 10 entries.
+15. **Fast control:** a right click on a hex, with no open menu, does the default action: `attack` on an enemy, else `move` or `go`. If the default action has a warning, open the radial menu and do not do the action.
 
-   Example: `The squad finds tracks of the Brassback at (2, -3): it went NE, before the landing.`
+### C. Short HUD in place of the panel (new module `game/render/src/hud.rs`)
+16. **Top bar:** the turn order as a row of unit sprites with the active unit marked, the round, the goal with the apex sign, and the blight counter.
+17. **Left side:** one small card for each squad unit with its sprite, name, HP bar, AP, mutation and `turns in N`. A click on a card shows the position of this unit on the map.
+18. **Bottom bar:** the active unit with its HP and AP points, its cards and one-use items as buttons, and the buttons `End turn`, `Log` and `Details`.
+    - A click on a card without a target plays it.
+    - A click on a card with a target marks the legal targets. A click on a target plays it. `Esc` or a right click cancels.
+19. **Mutation offer:** 3 buttons with the name and the full effect. They do not hide the active unit.
+20. **Warnings:** a `BLIGHT WARNING`, a `(lethal)` threat and the return hint show in a clear colour below the top bar. They show only when they apply.
+21. **`Details`:** this button opens and closes the current text panel on the right. The panel is closed at the start. It keeps its full content, so no information is lost.
+22. **Tooltip:** the mouse on a hex shows the terrain and its effect, the content (cache, wreck, pod, trap) and the unit with its values. For an enemy, show also its next attack from THREATS.
+23. The HUD and the open menus take the click. A click on them never goes to the map below.
 
-   Do not log this line when the apex is in sight. Do not add a new batch stop.
-10. **Text:** add a `TRACKS:` line with a maximum of 3 known tracks.
-    - Put the newest round first.
-    - For the same round, put the hex farthest from (0, 0) first.
-    - Use these ages: `before the landing`, `this round`, `1 round ago`, `N rounds ago`.
-    - Add `(+N more known)` when there are more tracks.
-11. **Map:** show `:` for a known track on plain terrain, if no other glyph uses the hex. Other terrain keeps its glyph.
-12. **JSON:** add a list `tracks` with all known tracks (`pos`, `direction`, `round`).
-13. After the apex dies, remove the `TRACKS:` line and the map marks.
-14. Update the rules text, the `INSTRUCTIONS` string and the tool descriptions. Say that tracks show where the apex went.
+### D. Log (new module `game/render/src/log_view.rs`)
+24. The button `Log` opens and closes a log panel on the right. The log is closed at the start. Only one of `Log` and `Details` is open at a time.
+25. The log shows all events of this expedition, not only the last 10. The newest event is at the bottom. The mouse wheel scrolls.
+26. Each round has a heading. Use colours for squad actions, enemy actions, damage, and warnings.
+27. An attack entry shows the hit chance, the roll and the damage, as the event text does now.
+28. When the log is closed, the last 3 events show for a short time above the bottom bar.
+29. Add the events of the enemy turns to the log in their correct order.
 
-### C. Results
-15. Add two values to the expedition report (`report.rs`) and to the `game_over` log entry:
-    - `tracks_found`: the number of known track hexes.
-    - `apex_seen_round`: the first round with the apex in sight, or `null`.
+### E. Few key bindings
+30. The player can do each action of an expedition, the ship, the market and the restart with the mouse only.
+31. The UI does not show key names, except `Esc`. The current keys can stay in the code as an option.
+32. Add a small menu button in the top bar. It opens a radial menu or a list with `Restart` and `Close`. `Restart` needs a confirmation.
 
-### D. Window mode and assets
-16. Add a sprite `tracks` in `game/sprites`. Show the direction of the track in the window, for example with a small arrow or a turned sprite.
-17. Add the manifest entry. Do not set the status to `approved`.
-18. Add a `Tracks (:):` line to the panel with the 2 newest tracks. All lines stay visible. Do not make the font smaller.
-19. Update `game/render/README.md`.
+### F. Screenshots and README
+33. Add screenshot options: `--menu Q,R` opens the radial menu at a hex, `--log` opens the log, and `--details` opens the details.
+34. Update `game/render/README.md`. Add a section `UI goals of the owner` with the 6 goals from `Why`.
 
 ## Acceptance criteria
 - The gate passes:
@@ -76,37 +76,36 @@
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test --workspace`
 - Do not run `cargo fmt`.
-- The four tool names stay `observe`, `actions`, `act`, `log`.
-- `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- You can change old test expectations only for the new texts, fields, glyph and lines.
-- **Core tests to add:**
-  - For seeds 1–20 on all planets, the old trail is connected and passable.
-  - For the same seeds, the trail starts 3–4 hexes from (0, 0) and ends next to the apex spawn hex.
-  - Each track direction agrees with the next step of the path.
-  - A roaming step and a hunting step each leave a track with the current round.
-  - An unknown track is not in the text or in the JSON.
-  - A remembered track keeps its old data until the hex is visible again.
-  - The event shows for the first track and for a newer track, but not for an older track.
-  - The `TRACKS:` line has the correct order and a maximum of 3 entries.
-  - `:` shows only on plain terrain without another glyph.
-  - `apex_seen_round` is `null` if the squad never sees the apex.
-  - Two runs with the same seed and actions give the same result.
-  - The three new texts from part A.
-- **Headless tests to add:**
-  - The `act` result shows the `TRACKS:` line.
-  - The `game_over` entry has `tracks_found` and `apex_seen_round`.
-- **Render tests to add:**
-  - The panel shows the `Tracks` line.
-  - A known track hex gets the sprite. An unknown track hex does not.
-- Measure seeds 1–20 on all planets. Report how many starts show a track in round 1.
-- Make one screenshot of a map with tracks. Report what you see.
+- The four tool names stay `observe`, `actions`, `act`, `log`. The text mode does not change.
+- No rule and no game value changes. `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change.
+- You can change old render tests only for the new layout and the new input.
+- **Render tests to add** (plain functions, no window necessary):
+  - The layout fits at 1280x720, 1920x1080 and 3024x1800 pixels. HUD parts do not overlap.
+  - A click position gives the correct hex at scale factor 1 and 2.
+  - In random games, each legal action is available with the mouse: from a radial menu, a card button, an offer button or `End turn`.
+  - The radial menu has the correct entries for a free hex, an enemy, a squad unit, the active unit and a cache hex.
+  - 1 to 12 entries do not overlap, and the menu stays in the window at each corner.
+  - A right click attacks an enemy in range, moves to a free hex, and opens the menu if the action has a warning.
+  - A click on the HUD does not give a map action.
+  - The log contains all events of an expedition in the correct order.
+  - `Log` and `Details` are never open together.
+- **Screenshots:** make these at 1920x1080 and look at each one:
+  - the start of an expedition
+  - a radial menu on a far hex
+  - a radial menu on an enemy next to a squad unit
+  - the open log
+  - the ship screen
+
+  Report what you see. Correct overlaps and text that is cut.
 
 ## Out of scope
-- Changes to apex movement, apex AI, apex values or the APEX SIGN rules.
-- Changes to the seismograph.
-- Changes to Blightling, squad, pod, cache, wreck, trap, market or blight values.
-- Changes to the hand size, the keep rule, the decks or the mutation rules.
-- Tracks of Blightlings.
-- New research, cards, enemy types, saved games, animations and sound.
-- A shorter `observe` output.
+- New art, sprites, animations and sound. Simple shapes in the current colours are sufficient.
+- A new content or order of the ship screen and the market view. This is the next UI step.
+- Zoom and scroll of the map, a help screen and saved games.
+- Changes to rules, values, AI, cards, enemies or research.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
+
+## Note for the lead agent
+- The owner wants more UI steps after this one. The proposed next step is **UI 2**: the ship screen and the market with separate areas and radial menus. Then comes **UI 3**: a help screen, tips in the first expedition, and simple animations.
+- The player agents use only the text mode, so their reports say nothing about the UI. Use the build report and the UI goals of the owner.
+- Do not plan slice 24 before UI 2 and UI 3, unless a serious bug needs a correction first.
