@@ -2,7 +2,7 @@
 
 _Updated 2026-12-25 23:33 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0043, commit (since 23:33, 0 min)
+🔴 **STOPPED** at 2026-12-25 23:33: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 24: apex tracks, so that the squad can follow the apex
 
