@@ -2,11 +2,11 @@
 
 _Updated 2026-12-25 04:43 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0038, commit (since 04:43, 0 min)
+🔴 **STOPPED** at 2026-12-25 04:43: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 23: add blight pods as a chosen source of mutation, and fix four small problems
 
-**This run:** started 2026-12-25 04:17, 1 cycles finished, usage $10.09 of $40, time 26 min of 8 h.  
+**This run:** started 2026-12-25 04:17, 1 cycles finished, usage $10.09 of $40, time 27 min of 8 h.  
 **Today:** usage $20.56.  
 **Subscription:** session 58% (resets 2026-12-25 08:50, threshold 85%), week 66% (resets 2026-12-29 04:00, threshold 90%). Measured 04:43.
 
