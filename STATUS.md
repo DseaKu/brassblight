@@ -2,7 +2,7 @@
 
 _Updated 2026-12-25 23:00 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0042, commit (since 23:00, 0 min)
+🔴 **STOPPED** at 2026-12-25 23:00: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** UI 3: animations for moves and attacks, a help screen, tips, and four clear texts
 
