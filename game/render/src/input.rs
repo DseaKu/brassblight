@@ -35,8 +35,8 @@ pub enum Key {
     Planet,
     /// `R`: restart the campaign with the same seed (`Session` asks for a second `R`).
     Restart,
-    /// `Esc`: drop a card that waits for a target, or a choice that waits for a mech. Without one it closes
-    /// the market view.
+    /// `Esc`: close a radial menu, or drop a card that waits for a target. Without them it closes the log, then the
+    /// market view.
     Cancel,
     /// Any key without a function. It closes the result screen and cancels a restart.
     Other,

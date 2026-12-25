@@ -4,6 +4,7 @@ use super::*;
 use crate::frame::Frame;
 use crate::input::{Key, hex_of};
 use crate::paint::Shape;
+use crate::radial::EntryAction;
 use crate::rows::CHAR_W;
 use crate::session::Grab;
 use brassblight_core::{Campaign, Rng};
@@ -54,7 +55,8 @@ fn open_menu(s: &Session) -> (radial::Menu, radial::Ring) {
 /// Clicks the entry with `action` in the open menu.
 fn click_entry(s: &mut Session, action: &Action) {
     let (menu, ring) = open_menu(s);
-    let i = menu.entries.iter().position(|e| e.action == *action).unwrap_or_else(|| panic!("no entry {action}: {menu:?}"));
+    let wanted = EntryAction::Game(action.clone());
+    let i = menu.entries.iter().position(|e| e.action == wanted).unwrap_or_else(|| panic!("no entry {action}: {menu:?}"));
     s.click_rect(ring.boxes[i]);
 }
 
@@ -70,8 +72,8 @@ fn pick(game: &Game, rng: &mut Rng) -> Action {
 
 /// All parts are in the window and do not overlap, each button is in a part and does not overlap another button, and
 /// each text is in a part and does not overlap another text.
-fn check_places(s: &Session) {
-    let hud = build(s).expect("an expedition");
+pub(crate) fn check_places(s: &Session) {
+    let hud = build(s);
     for (i, (name, r)) in hud.parts.iter().enumerate() {
         assert!(r.w > 0 && r.h > 0 && s.frame.rect().contains(r), "{name} {r:?} {:?}", s.frame);
         for (other, o) in &hud.parts[..i] {
@@ -100,7 +102,7 @@ fn check_places(s: &Session) {
 }
 
 fn count_parts(s: &Session, wanted: &str) -> usize {
-    build(s).unwrap().parts.iter().filter(|(name, _)| *name == wanted).count()
+    build(s).parts.iter().filter(|(name, _)| *name == wanted).count()
 }
 
 #[test]
@@ -229,7 +231,8 @@ fn check_each_legal_action(seeds: &[u64], least: [usize; 4]) {
                 s.click_at(x, y);
                 let (menu, ring) = open_menu(&s);
                 for action in legal.iter().filter(|a| place(a) == Some(hex)) {
-                    let i = menu.entries.iter().position(|e| e.action == *action).unwrap_or_else(|| panic!("{action}"));
+                    let wanted = EntryAction::Game(action.clone());
+                    let i = menu.entries.iter().position(|e| e.action == wanted).unwrap_or_else(|| panic!("{action}"));
                     let b = ring.boxes[i];
                     // `hit` uses the same function.
                     assert_eq!(ring.entry_at(b.x as f32 + 3.0, b.y as f32 + 3.0), Some(i), "{action}");
@@ -237,7 +240,7 @@ fn check_each_legal_action(seeds: &[u64], least: [usize; 4]) {
                 s.key(Key::Cancel);
                 assert_eq!(s.menu, None);
             }
-            let hud = build(&s).unwrap();
+            let hud = build(&s);
             for bonus in offered(&legal) {
                 assert!(hud.widgets.iter().any(|w| w.button == Button::Bonus(bonus.clone())), "{bonus}");
                 bonuses += 1;
@@ -379,7 +382,7 @@ fn check_clicks_on_the_hud(frame: Frame) {
         s.panel = panel;
         let before = s.campaign.snapshot();
         let mut blocked = 0;
-        for (name, r) in build(&s).unwrap().parts {
+        for (name, r) in build(&s).parts {
             for i in 0..40 {
                 let (x, y) = ((r.x + r.w * (i % 8) / 8) as f32 + 1.0, (r.y + r.h * (i / 8) / 5) as f32 + 1.0);
                 let found = hit(&s, x, y);
@@ -417,13 +420,13 @@ fn log_and_details_are_never_open_together_and_the_wheel_scrolls() {
     s.set_frame(frames()[0]);
     s.click_button(&Button::Log);
     let shown = |s: &Session| {
-        let rows = build(s).unwrap().panel.unwrap().rows;
+        let rows = build(s).panel.unwrap().rows;
         rows.iter().map(|r| r.text.trim().to_string()).collect::<Vec<_>>().join(" ")
     };
     let last_event = s.game().events().last().unwrap().text.clone();
     let newest = shown(&s);
     assert!(newest.ends_with(&last_event), "{newest}");
-    let area = build(&s).unwrap().panel.unwrap().rect;
+    let area = build(&s).panel.unwrap().rect;
     let on_panel = s.point_of(area);
     let map = s.map_layout();
     // The wheel scrolls only with the mouse on the panel, and it does not change the map then.
@@ -470,7 +473,7 @@ fn the_last_events_show_for_a_short_time() {
 
 /// The rows of the box with the last events and the note.
 fn message_rows(s: &Session) -> Vec<String> {
-    let hud = build(s).unwrap();
+    let hud = build(s);
     let Some((_, area)) = hud.parts.iter().find(|(name, _)| *name == "last events") else { return Vec::new() };
     let inside = hud.paints.iter().filter(|p| area.has(p.rect.x as f32, p.rect.y as f32));
     let text = |p: &Paint| if let Shape::Text { text, .. } = &p.shape { Some(text.trim().to_string()) } else { None };
@@ -644,7 +647,7 @@ fn a_click_on_a_unit_card_centers_the_camera() {
 #[test]
 fn an_enemy_out_of_the_window_has_an_arrow() {
     let arrows = |s: &Session| -> BTreeSet<u32> {
-        let hud = build(s).unwrap();
+        let hud = build(s);
         hud.widgets.iter().filter_map(|w| if let Button::Arrow(id) = w.button { Some(id) } else { None }).collect()
     };
     let (mut outside, mut inside) = (0, 0);
@@ -709,7 +712,7 @@ fn a_grey_card_has_one_name_for_its_reason() {
     for _ in 0..12 {
         let hand = view(&s).active().unwrap().playable();
         for (i, card) in hand.into_iter().enumerate() {
-            let hud = build(&s).unwrap();
+            let hud = build(&s);
             let tip = &hud.widgets.iter().find(|w| w.button == Button::Card(i)).unwrap().tip;
             let why = card_problem(s.game(), card);
             let hint = tip.iter().find(|(text, _)| text.starts_with("Not now: "));
@@ -776,7 +779,7 @@ fn a_click_on_a_unit_card_marks_the_unit_on_the_map() {
 
 /// The squad card on the left with this unit.
 fn hud_card(s: &Session, id: u32) -> Rect {
-    let hud = build(s).unwrap();
+    let hud = build(s);
     let left = s.frame.left_column();
     hud.widgets.iter().find(|w| w.button == Button::Unit(id) && left.contains(&w.rect)).expect("a card").rect
 }
@@ -828,12 +831,10 @@ fn the_ui_names_no_key_other_than_esc() {
                 texts.push(text);
             }
         }
-        if let Some((_, rows)) = crate::rows::screen_rows(s) {
-            texts.extend(rows.into_iter().map(|r| r.text));
-        } else {
+        if s.campaign.expedition().is_some() {
             texts.extend(crate::panel::panel_lines(s).into_iter().map(|l| l.text));
-            texts.extend(build(s).unwrap().widgets.into_iter().flat_map(|w| w.tip).map(|(t, _)| t));
         }
+        texts.extend(build(s).widgets.into_iter().flat_map(|w| w.tip).map(|(t, _)| t));
         for t in texts {
             let t = t.to_lowercase();
             assert!(!t.contains("[key") && !t.contains("key ") && !t.contains("press "), "{t}");

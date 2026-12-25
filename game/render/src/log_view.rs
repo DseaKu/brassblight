@@ -1,5 +1,5 @@
-//! The log of an expedition: all events in their order, with a heading for each round and a colour for each kind of
-//! event. The events of the enemy turns are in the event list of the core already.
+//! The log of an expedition or, on the ship, of the campaign: all events in their order, with a heading for each round
+//! and for the time on the ship, and a colour for each kind of event. The events of the enemy turns are in the event list of the core already.
 
 use crate::panel::{Line, Style};
 use crate::rows::{TextArea, wrap_lines};
@@ -39,14 +39,18 @@ pub fn event_style(text: &str, squad: &[String]) -> Style {
     }
 }
 
-/// All events as lines, the newest one last. Each round has a heading.
+/// All events as lines, the newest one last. Each round and each time on the ship has a heading.
 pub fn log_lines(events: &[Event], squad: &[String]) -> Vec<Line> {
     let mut out = Vec::new();
-    let mut round = None;
+    let mut part = None;
     for e in events {
-        if round != Some(e.round) {
-            round = Some(e.round);
-            let heading = if e.round == 0 { "--- LANDING ---".to_string() } else { format!("--- ROUND {} ---", e.round) };
+        if part != Some((e.ship, e.round)) {
+            part = Some((e.ship, e.round));
+            let heading = match (e.ship, e.round) {
+                (true, _) => "--- SHIP ---".to_string(),
+                (false, 0) => "--- LANDING ---".to_string(),
+                (false, round) => format!("--- ROUND {round} ---"),
+            };
             out.push(Line::new(heading, Style::Heading));
         }
         out.push(Line::new(e.text.clone(), event_style(&e.text, squad)));
@@ -54,14 +58,19 @@ pub fn log_lines(events: &[Event], squad: &[String]) -> Vec<Line> {
     out
 }
 
-/// The names of the squad of this expedition.
+/// The names of the squad, and of the squads of the expeditions before.
 pub fn squad_names(session: &Session) -> Vec<String> {
-    session.campaign.roster().iter().map(|m| m.name.clone()).collect()
+    let before = session.campaign.reports().iter().flat_map(|r| &r.units).map(|u| u.name.clone());
+    let mut out: Vec<String> = session.campaign.roster().iter().map(|m| m.name.clone()).chain(before).collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
-/// The rows of the log of the running expedition with the width of `area`.
+/// The rows of the log with the width of `area`: the events of the running expedition, or on the ship all events of
+/// the campaign.
 pub fn log_rows(session: &Session, area: &TextArea) -> Vec<Line> {
-    let events = session.campaign.expedition().map(|g| g.events()).unwrap_or_default();
+    let events = session.campaign.expedition().map_or(session.campaign.events(), |g| g.events());
     wrap_lines(&log_lines(events, &squad_names(session)), area.cols())
 }
 

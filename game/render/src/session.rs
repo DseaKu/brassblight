@@ -1,20 +1,19 @@
-//! The render mode's session: one `Campaign`, the card or choice that waits for a target, the open
+//! The render mode's session: one `Campaign`, the card that waits for a target, the open
 //! view, menu and panel, what is under the mouse and the last message. Input goes through `click_at`,
 //! `right_click_at`, `wheel` and `key`; every change of the state goes through `Campaign::ship_act` and
 //! `Campaign::expedition_act`, exactly as in the text mode.
 
+use crate::areas::{Tile, ship_frame};
 use crate::camera::Camera;
 use crate::frame::Frame;
 use crate::hud::{self, Button, Hit};
 use crate::input::{Key, KeyCommand, key_command, slot_of, target_action, target_prompt, wrong_target};
 use crate::layout::Layout;
-use crate::panel::Click;
-use crate::radial;
-use crate::rows::screen_rows;
-use crate::view::{View, legal_actions};
-use brassblight_core::{Action, Campaign, Card, Game, Hex, Model, Pilot, ShipAction, Upgrade};
+use crate::radial::{self, EntryAction};
+use crate::ship::{not_now, tile_menu, ui_message};
+use crate::view::{View, legal_actions, squad_sprite};
+use brassblight_core::{Action, Campaign, Card, Game, Hex, ShipAction};
 use std::collections::BTreeSet;
-use std::fmt;
 use std::path::PathBuf;
 
 /// Command-line options.
@@ -35,6 +34,8 @@ pub struct Options {
     pub size: Option<(i32, i32)>,
     /// Open the radial menu of this hex (after the actions).
     pub menu: Option<Hex>,
+    /// Open the radial menu of this tile of the ship or of the market (after the actions).
+    pub ship_menu: Option<Tile>,
     /// Open this panel (after the actions).
     pub panel: Option<Panel>,
     /// Show the full map: the smallest scale.
@@ -42,7 +43,7 @@ pub struct Options {
 }
 
 pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--card KEY] [--menu Q,R] \
-                         [--log | --details] [--overview] [--screenshot PATH [--size WxH] [--sprites]]";
+                         [--ship-menu KEY] [--log | --details] [--overview] [--screenshot PATH [--size WxH] [--sprites]]";
 
 /// Two whole numbers with `sep` between them, for example `3,-2`.
 fn pair(text: &str, sep: char) -> Option<(i32, i32)> {
@@ -82,6 +83,12 @@ impl Options {
                     let v = value()?;
                     let hex = pair(&v, ',').map(|(q, r)| Hex::new(q, r));
                     opts.menu = Some(hex.ok_or_else(|| format!("--menu needs a hex Q,R, not '{v}'. {USAGE}"))?);
+                }
+                "--ship-menu" => {
+                    let v = value()?;
+                    let keys = "mech1, mech2, mech3, analysis, research, a model key or a pilot key";
+                    let bad = || format!("--ship-menu needs {keys}, not '{v}'. {USAGE}");
+                    opts.ship_menu = Some(Tile::from_menu_key(&v).ok_or_else(bad)?);
                 }
                 "--log" | "--details" => {
                     let panel = if a == "--log" { Panel::Log } else { Panel::Details };
@@ -133,40 +140,10 @@ pub enum Screen {
     Result,
 }
 
-/// A ship action that waits for a click on a mech.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice {
-    Fit(Upgrade),
-    Buy(Model),
-    Hire(Pilot),
-}
-
-impl Choice {
-    /// The ship action for the mech with this unit id.
-    pub fn action(self, id: u32) -> ShipAction {
-        match self {
-            Choice::Fit(u) => ShipAction::Fit(u, id),
-            Choice::Buy(m) => ShipAction::Buy(m, id),
-            Choice::Hire(p) => ShipAction::Hire(p, id),
-        }
-    }
-}
-
-/// `fit plating`, `buy rampart` or `hire agna`: the action text without the unit id.
-impl fmt::Display for Choice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Choice::Fit(u) => write!(f, "fit {u}"),
-            Choice::Buy(m) => write!(f, "buy {m}"),
-            Choice::Hire(p) => write!(f, "hire {p}"),
-        }
-    }
-}
-
-/// The panel on the right of an expedition. Only one is open at a time.
+/// The panel on the right. Only one is open at a time. The ship has only the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
-    /// All events of the expedition.
+    /// All events of the expedition, or on the ship all events of the campaign.
     Log,
     /// The full state as text.
     Details,
@@ -220,7 +197,9 @@ pub struct Session {
     pub hit: Hit,
     /// The hex of the open radial menu.
     pub menu: Option<Hex>,
-    /// The open panel of an expedition.
+    /// The tile of the open radial menu on the ship or in the market.
+    pub tile_menu: Option<Tile>,
+    /// The open panel.
     pub panel: Option<Panel>,
     /// The rows that the player scrolled in the open panel: up from the newest event in the log, down from the top in
     /// the details.
@@ -242,8 +221,8 @@ pub struct Session {
     pub known_rocks: BTreeSet<Hex>,
     /// A card that waits for a target click.
     pub pending: Option<Card>,
-    /// An upgrade, a mech model or a pilot that waits for a click on a mech.
-    pub selected: Option<Choice>,
+    /// The sprites of the squad in the last expedition, for the result view: the roster can change after it.
+    pub squad_sprites: [&'static str; 3],
     /// The result of the last input, shown on every screen.
     pub message: String,
     /// True when the whole scene must be drawn again.
@@ -267,6 +246,7 @@ impl Session {
             pointer: None,
             hit: Hit::Nothing,
             menu: None,
+            tile_menu: None,
             panel: None,
             scroll: 0,
             focus: None,
@@ -279,8 +259,8 @@ impl Session {
             seed,
             known_rocks: BTreeSet::new(),
             pending: None,
-            selected: None,
-            message: "Click a line with [click]. The button Menu restarts the campaign.".to_string(),
+            squad_sprites: [1, 2, 3].map(|id| squad_sprite(None, id)),
+            message: "Click a tile to open its menu. The button Menu restarts the campaign.".to_string(),
             dirty: true,
             hud_dirty: true,
             show_result: false,
@@ -293,8 +273,13 @@ impl Session {
         if self.frame != frame {
             self.frame = frame;
             self.camera.clamp(&frame, self.panel.is_some());
-            (self.menu, self.drag, self.dirty) = (None, None, true);
+            (self.menu, self.tile_menu, self.drag, self.dirty) = (None, None, None, true);
         }
+    }
+
+    /// The size of the window with the scale of the HUD. The screens of the ship fill the window.
+    pub fn ui_frame(&self) -> Frame {
+        if self.campaign.expedition().is_some() { self.frame } else { ship_frame(&self.frame) }
     }
 
     /// The places of the hexes on the screen, from the camera.
@@ -429,7 +414,7 @@ impl Session {
 
     /// Scrolls the panel when it is under the point `(x, y)`, in pixels.
     fn scroll_panel(&mut self, rows: f32, x: f32, y: f32) {
-        let Some(view) = hud::build(self).and_then(|h| h.panel).filter(|p| p.rect.has(x, y)) else { return };
+        let Some(view) = hud::build(self).panel.filter(|p| p.rect.has(x, y)) else { return };
         let Some(panel) = self.panel else { return };
         self.wheel_rest += if panel == Panel::Log { rows } else { -rows };
         let whole = self.wheel_rest.trunc();
@@ -449,10 +434,12 @@ impl Session {
         self.change_camera(|c, frame, panel| c.clamp(frame, panel));
     }
 
-    /// Opens a panel for a screenshot. An error on the ship.
+    /// Opens a panel for a screenshot, also from the result view. The details need an expedition.
     pub fn open_panel(&mut self, panel: Panel) -> Result<(), String> {
-        self.campaign.expedition().ok_or("a panel needs an expedition, and the squad is on the ship")?;
-        self.panel = None;
+        if panel == Panel::Details && self.campaign.expedition().is_none() {
+            return Err("the details need an expedition, and the squad is on the ship".to_string());
+        }
+        (self.show_result, self.panel) = (false, None);
         self.toggle_panel(panel);
         Ok(())
     }
@@ -478,7 +465,25 @@ impl Session {
     }
 
     fn close_menu(&mut self) {
-        (self.menu, self.hud_dirty) = (None, true);
+        (self.menu, self.tile_menu, self.hud_dirty) = (None, None, true);
+    }
+
+    /// Opens the radial menu of a tile, also from the result view and from the other view of the ship. An error in an
+    /// expedition and for a tile without a menu.
+    pub fn open_tile_menu(&mut self, tile: Tile) -> Result<(), String> {
+        if self.campaign.expedition().is_some() {
+            return Err("this menu needs the ship, and the squad is on an expedition".to_string());
+        }
+        tile_menu(&self.campaign, tile).ok_or("this tile has no menu")?;
+        self.show_result = false;
+        self.market_open = match tile {
+            Tile::Model(_) | Tile::Pilot(_) => true,
+            // Both views have the mechs.
+            Tile::Mech(_) => self.market_open,
+            _ => false,
+        };
+        (self.tile_menu, self.hud_dirty) = (Some(tile), true);
+        Ok(())
     }
 
     pub fn screen(&self) -> Screen {
@@ -513,12 +518,12 @@ impl Session {
         if self.pending == Some(card) { Ok(()) } else { Err(self.message.clone()) }
     }
 
-    /// Opens or closes the market view. A selection does not go to the other view.
+    /// Opens or closes the market view.
     fn toggle_market(&mut self) {
         self.market_open = !self.market_open;
-        self.selected = None;
+        self.tile_menu = None;
         self.say(if self.market_open {
-            "The market is open. Click a mech model or a pilot, then the mech. Esc closes the market."
+            "The market is open. Click a mech model or a pilot, then select who gets it."
         } else {
             "The market is closed."
         });
@@ -548,8 +553,7 @@ impl Session {
         let was_out = self.campaign.expedition().is_some();
         let result = act(&mut self.campaign);
         self.pending = None;
-        self.selected = None;
-        (self.menu, self.focus) = (None, None);
+        (self.menu, self.tile_menu, self.focus) = (None, None, None);
         self.dirty = true;
         (self.toast, self.note) = (TOAST_SECONDS, None);
         match self.campaign.expedition().map(View::from_game) {
@@ -558,6 +562,8 @@ impl Session {
                 if !was_out {
                     self.known_rocks.clear();
                     (self.panel, self.scroll) = (None, 0);
+                    let mech = |id| view.unit(id).and_then(|u| u.mech.as_deref());
+                    self.squad_sprites = [1, 2, 3].map(|id| squad_sprite(mech(id), id));
                 }
                 self.known_rocks.extend(view.rocks());
                 // At the start of a turn the camera goes to the active squad unit. It follows no enemy.
@@ -567,11 +573,16 @@ impl Session {
                     self.center_on(pos);
                 }
             }
-            None => (self.show_result, self.turn) = (was_out, None),
+            None => {
+                (self.show_result, self.turn) = (was_out, None);
+                if was_out {
+                    (self.panel, self.scroll) = (None, 0);
+                }
+            }
         }
         match result {
             Ok(text) => {
-                self.message = text;
+                self.message = ui_message(&text);
                 Ok(())
             }
             Err(e) => {
@@ -616,7 +627,7 @@ impl Session {
     }
 
     /// The part of each input that comes first: any input closes the menu of the button `Menu`, and any input closes
-    /// the result screen. True when the input is used up.
+    /// the result view. True when the input is used up.
     fn intercept(&mut self) -> bool {
         if self.system != System::Closed {
             self.close_system();
@@ -624,7 +635,7 @@ impl Session {
         }
         if self.show_result {
             self.show_result = false;
-            self.say("The squad is on the ship. Click 'launch' to start the next expedition.");
+            self.say("The squad is on the ship. Select a planet and launch the next expedition.");
             return true;
         }
         false
@@ -661,21 +672,31 @@ impl Session {
             Button::Restart => self.system = System::Confirm,
             Button::Close | Button::CancelRestart => self.close_system(),
             Button::ConfirmRestart => self.restart(),
+            Button::Tile(tile) => self.press_tile(tile),
+            Button::ToShip => {
+                self.intercept();
+            }
+            Button::Info(_) => {}
         }
     }
 
-    /// The use of a line of text with a click.
-    fn use_row(&mut self, click: Click) {
-        match click {
-            Click::Act(action) => self.act(&action),
-            Click::Ship(action) => self.ship_act(action),
-            Click::Select(choice) => {
-                self.selected = Some(choice);
-                self.say(format!("{choice}: click the mech (Esc cancels)."));
+    /// A click on a tile of the ship or of the market.
+    fn press_tile(&mut self, tile: Tile) {
+        match tile {
+            Tile::Planet(planet) => {
+                let action = ShipAction::Select(planet);
+                match self.campaign.ship_action_problem(action) {
+                    None => self.ship_act(action),
+                    Some(why) => self.say(not_now(&why)),
+                }
             }
-            Click::Market => self.toggle_market(),
-            // The selection stays, so the player can click another mech.
-            Click::Locked { action, why } => self.say(format!("'{action}' is not legal now: {why}.")),
+            Tile::Launch => self.ship_act(ShipAction::Launch),
+            Tile::Market | Tile::Back => self.toggle_market(),
+            Tile::LastExpedition if self.campaign.reports().is_empty() => self.say(not_now("no expedition is finished")),
+            Tile::LastExpedition => (self.show_result, self.dirty) = (true, true),
+            Tile::Mech(_) | Tile::Analysis | Tile::Research | Tile::Model(_) | Tile::Pilot(_) => {
+                let _ = self.open_tile_menu(tile);
+            }
         }
     }
 
@@ -696,27 +717,23 @@ impl Session {
         if self.intercept() {
             return;
         }
-        if let Some((area, rows)) = screen_rows(self) {
-            if let Some(click) = area.row_at(x, y).and_then(|row| rows.into_iter().nth(row)).and_then(|r| r.click) {
-                self.use_row(click);
-            }
-            return;
-        }
         if self.focus.is_some() && !matches!(hit, Hit::Button(Button::Unit(_) | Button::Arrow(_))) {
             (self.focus, self.hud_dirty) = (None, true);
         }
         match hit {
             Hit::Entry(i) => {
-                let entry = self.menu_now().and_then(|m| m.entries.into_iter().nth(i));
-                self.close_menu();
-                if let Some(entry) = entry {
-                    self.act(&entry.action);
+                let Some(entry) = self.menu_now().and_then(|m| m.entries.into_iter().nth(i)) else { return };
+                if let Some(why) = entry.locked {
+                    // The menu stays open, so the player can click another entry.
+                    return self.say(not_now(&why));
                 }
+                self.close_menu();
+                self.do_entry(&entry.action);
             }
             // A click outside of the open menu only closes it.
-            _ if self.menu.is_some() => self.close_menu(),
+            _ if self.menu.is_some() || self.tile_menu.is_some() => self.close_menu(),
             Hit::Button(button) => self.press(button),
-            Hit::Row(click) => self.use_row(click),
+            Hit::Row(action) => self.act(&action),
             Hit::Map(hex) => self.click(hex),
             Hit::Blocked | Hit::Nothing => {}
         }
@@ -724,8 +741,18 @@ impl Session {
 
     /// The entries of the open radial menu.
     fn menu_now(&self) -> Option<radial::Menu> {
-        let (game, hex) = (self.campaign.expedition()?, self.menu?);
-        Some(radial::menu(game, &View::from_game(game), hex))
+        match self.campaign.expedition() {
+            Some(game) => Some(radial::menu(game, &View::from_game(game), self.menu?)),
+            None => tile_menu(&self.campaign, self.tile_menu?),
+        }
+    }
+
+    /// Does the action of an entry of a radial menu.
+    fn do_entry(&mut self, action: &EntryAction) {
+        match action {
+            EntryAction::Game(action) => self.act(action),
+            EntryAction::Ship(action) => self.ship_act(*action),
+        }
     }
 
     /// A left click on `hex` in an expedition: the target of the card that waits for one, else the radial menu.
@@ -744,13 +771,13 @@ impl Session {
         }
     }
 
-    /// A right click on the point `(x, y)` of the window, in points. It closes a menu, or cancels a card or a choice.
+    /// A right click on the point `(x, y)` of the window, in points. It closes a menu, or cancels a card.
     /// Without them, a right click on a hex does the default action.
     pub fn right_click_at(&mut self, x: f32, y: f32) {
         if self.intercept() {
             return;
         }
-        if self.menu.is_some() || self.pending.is_some() || self.selected.is_some() {
+        if self.menu.is_some() || self.tile_menu.is_some() || self.pending.is_some() {
             return self.key(Key::Cancel);
         }
         let (x, y) = self.frame.to_pixels(x, y);
@@ -767,7 +794,7 @@ impl Session {
         }
         let entry = self.menu_now().and_then(|m| m.default_entry().filter(|e| e.warning.is_none()).cloned());
         if let Some(entry) = entry {
-            self.act(&entry.action);
+            self.do_entry(&entry.action);
         }
     }
 
@@ -779,11 +806,10 @@ impl Session {
         if self.intercept() || key == Key::Other {
             return;
         }
-        if key == Key::Cancel && self.menu.is_some() {
+        if key == Key::Cancel && (self.menu.is_some() || self.tile_menu.is_some()) {
             return self.close_menu();
         }
-        let waits = self.pending.is_some() || self.selected.is_some();
-        if key == Key::Cancel && !waits && self.campaign.expedition().is_some() && (self.panel.is_some() || self.focus.is_some()) {
+        if key == Key::Cancel && self.pending.is_none() && (self.panel.is_some() || self.focus.is_some()) {
             (self.panel, self.focus, self.hud_dirty) = (None, None, true);
             self.change_camera(|c, frame, panel| c.clamp(frame, panel));
             return;
@@ -797,12 +823,10 @@ impl Session {
                 Key::Launch => return self.ship_act(ShipAction::Launch),
                 Key::Market => return self.toggle_market(),
                 Key::Planet => return self.ship_act(ShipAction::Select(self.campaign.next_open_planet())),
-                Key::Cancel if self.market_open && self.selected.is_none() => return self.toggle_market(),
+                Key::Cancel if self.market_open => return self.toggle_market(),
                 Key::Restart => KeyCommand::Restart,
                 Key::Cancel => KeyCommand::Cancel,
-                _ => KeyCommand::Nothing(
-                    "This key works only in an expedition. Click a line with [click].".to_string(),
-                ),
+                _ => KeyCommand::Nothing("This key works only in an expedition. Click a tile of the ship.".to_string()),
             },
         };
         match command {
@@ -816,8 +840,7 @@ impl Session {
             }
             KeyCommand::Restart => (self.system, self.hud_dirty) = (System::Confirm, true),
             KeyCommand::Cancel => {
-                let waits = self.pending.is_some() || self.selected.is_some();
-                (self.pending, self.selected) = (None, None);
+                let waits = self.pending.take().is_some();
                 self.say(if waits { "Cancelled." } else { "Nothing to cancel." });
             }
             KeyCommand::Nothing(reason) => self.say(reason),
@@ -838,12 +861,26 @@ impl Session {
         self.campaign.expedition().expect("an expedition")
     }
 
-    /// The rows of the ship, the market or the result. In an expedition: all rows of the details panel.
+    /// All rows of the details panel of an expedition.
     fn rows(&self) -> (crate::rows::TextArea, Vec<crate::panel::Line>) {
-        screen_rows(self).unwrap_or_else(|| {
-            let area = crate::rows::TextArea::panel(&self.frame, self.frame.right_column(true));
-            (area, crate::panel::panel_rows(self, &area))
-        })
+        let area = crate::rows::TextArea::panel(&self.frame, self.frame.right_column(true));
+        (area, crate::panel::panel_rows(self, &area))
+    }
+
+    /// All texts of the ship, the market or the result view with their tooltips, or of the details panel in an
+    /// expedition. One space is between two words.
+    pub(crate) fn text(&self) -> String {
+        let rows: Vec<String> = if self.campaign.expedition().is_some() {
+            self.rows().1.into_iter().map(|r| r.text).collect()
+        } else {
+            let hud = hud::build(self);
+            let painted = hud.paints.into_iter().filter_map(|p| match p.shape {
+                crate::paint::Shape::Text { text, .. } => Some(text),
+                _ => None,
+            });
+            painted.chain(hud.widgets.into_iter().flat_map(|w| w.tip).map(|(text, _)| text)).collect()
+        };
+        rows.iter().flat_map(|r| r.split_whitespace()).collect::<Vec<_>>().join(" ")
     }
 
     /// Clicks the middle of `rect`, which is in pixels.
@@ -858,26 +895,54 @@ impl Session {
         (middle(rect.x, rect.w), middle(rect.y, rect.h))
     }
 
-    /// Clicks a button of the HUD on its place.
+    /// Clicks a button of the HUD or a tile of the ship on its place.
     pub(crate) fn click_button(&mut self, button: &Button) {
-        let hud = hud::build(self).expect("an expedition");
+        let hud = hud::build(self);
         let widget = hud.widgets.iter().find(|w| w.button == *button).unwrap_or_else(|| panic!("no button {button:?}"));
         self.click_rect(widget.rect);
     }
 
-    /// Clicks the first row with this text on its screen position (not in an expedition).
-    fn click_row(&mut self, text: &str) {
-        let (area, rows) = screen_rows(self).expect("a screen with rows");
-        let row = rows.iter().position(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no row '{text}' in {rows:#?}"));
-        let (x, y) = area.row_pos(row);
-        self.click_at(x as f32 + 20.0, (y + area.row_h / 2) as f32);
+    pub(crate) fn click_tile(&mut self, tile: Tile) {
+        self.click_button(&Button::Tile(tile));
+    }
+
+    /// Clicks the entry with this action text in the open radial menu.
+    pub(crate) fn click_entry(&mut self, action: &str) {
+        let (menu, ring) = hud::open_menu(self).expect("an open menu");
+        let i = menu.entries.iter().position(|e| e.action.to_string() == action);
+        self.click_rect(ring.boxes[i.unwrap_or_else(|| panic!("no entry '{action}' in {menu:#?}"))]);
+    }
+
+    /// Clicks everything that a ship action needs, from the ship or from the market.
+    pub(crate) fn click_ship(&mut self, action: &str) {
+        let tile = match ShipAction::parse(action).unwrap() {
+            ShipAction::Analyse(_) => Tile::Analysis,
+            ShipAction::Research(_) | ShipAction::ResearchShip(_) => Tile::Research,
+            ShipAction::Fit(_, id) => Tile::Mech(id),
+            ShipAction::Buy(model, _) => Tile::Model(model),
+            ShipAction::Hire(pilot, _) => Tile::Pilot(pilot),
+            ShipAction::Select(planet) => Tile::Planet(planet),
+            ShipAction::Launch => Tile::Launch,
+        };
+        match (tile, self.screen()) {
+            (Tile::Mech(_), _) => {}
+            (Tile::Model(_) | Tile::Pilot(_), Screen::Ship) => self.click_tile(Tile::Market),
+            (Tile::Analysis | Tile::Research | Tile::Planet(_) | Tile::Launch, Screen::Market) => self.click_tile(Tile::Back),
+            _ => {}
+        }
+        self.click_tile(tile);
+        if !matches!(tile, Tile::Planet(_) | Tile::Launch) {
+            assert_eq!(self.tile_menu, Some(tile));
+            self.click_entry(action);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brassblight_core::{Planet, ShipUpgrade};
+    use crate::hud::tests::check_places;
+    use brassblight_core::{Model, Pilot, Planet, ShipUpgrade, Upgrade};
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
@@ -894,7 +959,12 @@ mod tests {
         assert_eq!((o.size, o.menu, o.panel), (Some((1280, 720)), Some(Hex::new(3, -2)), Some(Panel::Log)));
         assert_eq!(Options::parse(args("--details")).unwrap().panel, Some(Panel::Details));
         assert!(!o.overview && Options::parse(args("--overview")).unwrap().overview);
+        for (key, tile) in [("mech3", Tile::Mech(3)), ("research", Tile::Research), ("ripper", Tile::Model(Model::Ripper))] {
+            assert_eq!(Options::parse(args(&format!("--ship-menu {key}"))).unwrap().ship_menu, Some(tile));
+        }
         for (bad, text) in [
+            ("--ship-menu bridge", "--ship-menu needs mech1, mech2, mech3, analysis, research, a model key or a pilot key, not 'bridge'"),
+            ("--ship-menu", "--ship-menu needs a value"),
             ("--size 1280x720", "--size works only with --screenshot PATH"),
             ("--screenshot a.png --size 1280", "--size needs WxH"),
             ("--screenshot a.png --size 10x10", "--size needs WxH"),
@@ -977,56 +1047,61 @@ mod tests {
         assert_eq!(s.screen(), Screen::Expedition);
         assert_eq!(s.game().snapshot(), Game::new(4).snapshot());
         assert_eq!(s.known_rocks, View::from_game(s.game()).rocks());
-        // L does nothing in an expedition. A click on the line launches too.
+        // L does nothing in an expedition. A click on the large button launches too.
         s.key(Key::Launch);
         assert!(s.message.starts_with("Launch works only on the ship"), "{}", s.message);
         let mut s = Session::new(4);
-        s.click_row("[click] launch");
+        assert!(s.text().contains("Launch to Rustmoor"), "{}", s.text());
+        s.click_tile(Tile::Launch);
         assert_eq!(s.screen(), Screen::Expedition);
     }
 
     #[test]
     fn keys_and_clicks_fit_plating_on_ada() {
         let mut s = Session::new(1);
-        s.click_row("[click] analyse minerals");
+        s.click_ship("analyse minerals");
         assert!(s.message.starts_with("The ship analyses minerals."), "{}", s.message);
-        s.click_row("[click] research plating");
-        s.click_row("[click] fit plating");
-        assert_eq!(s.selected, Some(Choice::Fit(Upgrade::Plating)));
-        // Esc cancels the selection and pays nothing.
+        s.click_ship("research plating");
+        assert!(s.message.contains("Click a mech to fit it.") && !s.message.contains("<unit id>"), "{}", s.message);
+        s.click_tile(Tile::Mech(1));
+        assert_eq!(s.tile_menu, Some(Tile::Mech(1)));
+        // Esc closes the menu and pays nothing.
         s.key(Key::Cancel);
-        assert_eq!((s.selected, s.message.as_str()), (None, "Cancelled."));
-        s.click_row("[click] fit plating");
-        s.click_row("fit plating 1");
+        assert_eq!((s.tile_menu, s.campaign.stock().minerals), (None, 1));
+        s.click_ship("fit plating 1");
         assert!(s.message.starts_with("The mech of Ada [1] gets plating"), "{}", s.message);
-        assert_eq!((s.selected, s.campaign.stock().minerals), (None, 0));
+        assert_eq!((s.tile_menu, s.campaign.stock().minerals), (None, 0));
+        assert!(s.text().contains("Minerals 0") && s.text().contains("Slot 1 plating Slot 2 free"), "{}", s.text());
         s.key(Key::Launch);
         let hp = |g: &Game| View::from_game(g).unit(1).unwrap().max_hp;
         assert_eq!(hp(s.game()), hp(&Game::new(1)) + 3);
     }
 
     #[test]
-    fn a_click_on_the_roster_fits_the_selected_upgrade() {
+    fn the_menu_of_a_mech_fits_an_upgrade_on_this_mech() {
         let mut s = Session::new(1);
         s.apply_all(&lines("analyse minerals\nresearch plating")).unwrap();
-        s.click_row("[2] Brask");
-        assert!(s.campaign.roster()[1].upgrades.is_empty(), "nothing is selected");
-        s.click_row("[click] fit plating");
-        s.click_row("[2] Brask");
+        s.click_tile(Tile::Mech(2));
+        assert!(s.campaign.roster()[1].upgrades.is_empty(), "the click only opens the menu");
+        s.click_entry("fit plating 2");
         assert_eq!(s.campaign.roster()[1].upgrades, [Upgrade::Plating]);
+        assert!(s.campaign.roster()[0].upgrades.is_empty() && s.campaign.roster()[2].upgrades.is_empty());
     }
 
     #[test]
     fn a_ship_action_that_is_not_legal_shows_the_reason() {
         let mut s = Session::new(1);
         let before = s.campaign.snapshot();
-        s.click_row("research lens");
-        assert_eq!(s.message, "'research lens' is not legal now: it needs 'analyse bio' first.");
-        s.click_row("analyse apex");
-        assert!(s.message.contains("it costs 1 apex part, and the stock is"), "{}", s.message);
-        s.click_row("  -     fit plating");
-        assert!(s.message.contains("it needs 'research plating' first"), "{}", s.message);
-        assert_eq!((s.campaign.snapshot(), s.selected), (before, None));
+        for (action, why) in [
+            ("research lens", "Not now: it needs 'analyse bio' first."),
+            ("analyse apex", "it costs 1 apex part, and the stock is"),
+            ("fit plating 1", "it needs 'research plating' first"),
+        ] {
+            s.click_ship(action);
+            assert!(s.message.contains(why), "{}", s.message);
+            assert!(s.tile_menu.is_some() && s.campaign.snapshot() == before, "{action}: the menu stays open");
+            s.key(Key::Cancel);
+        }
         // An illegal action of an expedition.
         let mut s = Session::flying(1);
         let before = s.campaign.snapshot();
@@ -1035,17 +1110,19 @@ mod tests {
         assert_eq!(s.campaign.snapshot(), before);
     }
 
-    /// All rows of the current screen fit, and no row is cut. The details panel of an expedition scrolls.
+    /// All texts of the current screen are in their areas, and no two areas overlap. The details panel of an expedition
+    /// scrolls.
     fn assert_fits(s: &Session) {
-        let (area, rows) = s.rows();
-        assert!(s.screen() == Screen::Expedition || rows.len() <= area.max_rows());
-        assert!(rows.iter().all(|r| r.text.chars().count() <= area.cols()));
-        assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
+        check_places(s);
+        if s.screen() == Screen::Expedition {
+            let (area, rows) = s.rows();
+            assert!(rows.iter().all(|r| r.text.chars().count() <= area.cols()));
+        }
     }
 
-    /// Every legal ship action, with each unit id, has a click on the ship screen or in the market view, and
-    /// the click does exactly this action. The states are the start, each step of a script, and the
-    /// return from an expedition. In each state, both views fit, also with each possible selection.
+    /// Every legal ship action, with each unit id, is available with the mouse alone on the ship or in the market, and
+    /// the clicks do exactly this action. The states are the start, each step of a script, and the
+    /// return from an expedition. In each state, both views fit.
     fn assert_every_ship_action_has_a_click(script: &str) -> BTreeSet<String> {
         let script = lines(script);
         // The ship after `n` actions of the script.
@@ -1066,7 +1143,7 @@ mod tests {
             assert_fits(&s);
             s.key(Key::Market);
             assert_fits(&s);
-            // A market line stands for one action for each unit.
+            // A market action of the core stands for one action for each unit.
             let actions = s.campaign.ship_actions().into_iter().filter(|i| i.locked.is_none()).flat_map(|i| {
                 match i.action.strip_suffix("<unit id>") {
                     Some(start) => (1..=3).map(|id| format!("{start}{id}")).collect(),
@@ -1076,16 +1153,8 @@ mod tests {
             let legal = |a: &String| s.campaign.ship_action_problem(ShipAction::parse(a).unwrap()).is_none();
             for action in actions.filter(legal) {
                 let mut by_click = ship(n);
-                if action.starts_with("buy ") || action.starts_with("hire ") {
-                    by_click.key(Key::Market);
-                }
-                if let Some((choice, _)) = action.rsplit_once(' ').filter(|(c, _)| c.contains(' ')) {
-                    by_click.click_row(&format!("[click] {choice} "));
-                    assert_fits(&by_click);
-                    by_click.click_row(&format!("  {action} "));
-                } else {
-                    by_click.click_row(&format!("] {action} "));
-                }
+                by_click.click_ship(&action);
+                assert_eq!(by_click.tile_menu, None, "{action}: the menu closes");
                 let mut by_text = ship(n);
                 by_text.campaign.act_text(&action).unwrap();
                 assert_eq!(by_click.campaign.snapshot(), by_text.campaign.snapshot(), "{action}");
@@ -1093,6 +1162,12 @@ mod tests {
             }
         }
         clicked
+    }
+
+    /// The entry with this action text in the menu of a tile.
+    fn entry_of(s: &Session, tile: Tile, action: &str) -> radial::Entry {
+        let entries = tile_menu(&s.campaign, tile).expect("a menu").entries;
+        entries.into_iter().find(|e| e.action.to_string() == action).unwrap_or_else(|| panic!("no entry '{action}'"))
     }
 
     #[test]
@@ -1108,42 +1183,48 @@ mod tests {
     #[test]
     fn the_ship_screen_researches_and_fits_the_escape_device_and_v_uses_it() {
         let mut s = Session::new(1);
-        let row = |s: &Session, part: &str| s.rows().1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
         // Before the analysis the research shows with its reason.
-        assert!(row(&s, "  -     research escape ").is_some_and(|r| r.contains("1 mineral")));
-        assert!(row(&s, "Not legal: it needs 'analyse minerals' first").is_some());
-        s.click_row("[click] analyse minerals");
-        s.click_row("[click] research escape");
+        let research = entry_of(&s, Tile::Research, "research escape");
+        assert_eq!((research.cost.as_str(), research.locked.as_deref()), ("1 mineral", Some("it needs 'analyse minerals' first")));
+        s.click_ship("analyse minerals");
+        s.click_ship("research escape");
         assert_fits(&s);
         for id in [1, 3] {
-            s.click_row("[click] fit escape");
+            s.click_ship(&format!("fit escape {id}"));
             assert_fits(&s);
-            s.click_row(&format!("  fit escape {id} "));
         }
         assert_eq!([0, 1, 2].map(|i| s.campaign.roster()[i].upgrades.len()), [1, 0, 1]);
         s.key(Key::Launch);
         for name in ["Ada", "Cog"] {
             assert_fits(&s);
-            assert!(row(&s, " escape (1 AP)").is_some(), "{name}");
+            assert!(s.text().contains(" escape (1 AP)"), "{name}");
             s.key(Key::Escape);
             assert!(s.message.starts_with(&format!("{name} escapes from ")), "{}", s.message);
         }
         // Brask has no device: no action in the panel, and the key gives the reason.
-        assert!(row(&s, " escape (1 AP)").is_none() && row(&s, "Escaped: 2").is_some());
+        assert!(!s.text().contains(" escape (1 AP)") && s.text().contains("Escaped: 2"));
         s.key(Key::Escape);
         assert!(s.message.starts_with("Escape works only when the mech has the escape device"), "{}", s.message);
         while s.screen() == Screen::Expedition {
             s.key(Key::Extract);
         }
-        // The result screen and the ship screen show the end text and one line for each unit.
-        for screen in [Screen::Result, Screen::Ship] {
-            assert_eq!(s.screen(), screen);
+        // The result view shows the end text and one row for each unit. The tile opens the same view again.
+        for _ in 0..2 {
+            assert_eq!(s.screen(), Screen::Result);
             assert_fits(&s);
-            assert!(row(&s, "an escape does not count for VICTORY").is_some());
-            for part in ["  Ada [1]: escaped in round 1 | damage taken 0 | ", "  Brask [2]: extracted in round ", "  Cog [3]: escaped in round 1 | "] {
-                assert!(row(&s, part).is_some(), "{part}");
+            let text = s.text();
+            for part in [
+                "an escape does not count for VICTORY",
+                "Ada [1]: escaped in round 1 Damage taken 0 ",
+                "Brask [2]: extracted in round ",
+                "Cog [3]: escaped in round 1 ",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
             }
             s.key(Key::Other);
+            assert_eq!(s.screen(), Screen::Ship);
+            assert_fits(&s);
+            s.click_tile(Tile::LastExpedition);
         }
         // Then all ship actions still fit and have a click.
         let clicked = assert_every_ship_action_has_a_click(
@@ -1157,30 +1238,29 @@ mod tests {
     #[test]
     fn the_ship_screen_researches_springs_and_the_seismograph() {
         let mut s = Session::new(1);
-        let row = |s: &Session, part: &str| s.rows().1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
         assert_fits(&s);
-        assert!(row(&s, "  -     research springs ").is_some_and(|r| r.contains("1 bio material")));
-        assert!(row(&s, "  -     research seismograph ").is_some_and(|r| r.contains("2 minerals")));
-        assert!(row(&s, "SHIP UPGRADES: none").is_some());
-        s.click_row("[click] analyse minerals");
-        s.click_row("[click] research seismograph");
+        for (action, cost) in [("research springs", "1 bio material"), ("research seismograph", "2 minerals")] {
+            let entry = entry_of(&s, Tile::Research, action);
+            assert!(entry.cost == cost && entry.locked.is_some(), "{entry:?}");
+        }
+        assert!(s.text().contains("Ship upgrades: none"));
+        s.click_ship("analyse minerals");
+        s.click_ship("research seismograph");
         assert_eq!(s.campaign.ship_upgrades(), [ShipUpgrade::Seismograph]);
-        assert!(row(&s, "SHIP UPGRADES: seismograph").is_some());
-        // A ship upgrade has no line in the FIT list.
-        assert!(row(&s, "fit seismograph").is_none());
-        s.click_row("[click] analyse bio");
-        s.click_row("[click] research springs");
+        assert!(s.text().contains("Ship upgrades: seismograph"));
+        // A ship upgrade has no entry in the menu of a mech.
+        assert_eq!(tile_menu(&s.campaign, Tile::Mech(1)).unwrap().entries.len(), Upgrade::ALL.len());
+        s.click_ship("analyse bio");
+        s.click_ship("research springs");
         assert_fits(&s);
-        s.click_row("[click] fit springs");
-        assert_fits(&s);
-        s.click_row("  fit springs 2 ");
+        s.click_ship("fit springs 2");
         assert_eq!(s.campaign.roster()[1].upgrades, [Upgrade::Springs]);
         assert_fits(&s);
         // The panel has the hex of the apex in the line with the goal.
         s.key(Key::Launch);
         assert_fits(&s);
         let pos = s.game().apex_sign().unwrap().pos.unwrap();
-        let text = s.rows().1.iter().map(|r| r.text.trim().to_string()).collect::<Vec<_>>().join(" ");
+        let text = s.text();
         assert!(text.contains(&format!(", seismograph: at {pos})")), "{text}");
         let clicked = assert_every_ship_action_has_a_click(
             "analyse minerals\nresearch seismograph\nanalyse bio\nresearch springs\nfit springs 1\nlaunch\nextract\nextract\nextract",
@@ -1223,8 +1303,7 @@ mod tests {
         assert!(Session::flying(1).select_card(Card::Leap).unwrap_err().contains("does not have the card leap"));
     }
 
-    /// Random campaigns with escapes and extractions: the result screen, the ship screen (with each selection)
-    /// and the market always fit.
+    /// Random campaigns with escapes and extractions: the result view, the ship screen and the market always fit.
     #[test]
     fn the_ship_and_the_result_screen_fit_in_random_campaigns() {
         let mut escapes = 0;
@@ -1247,14 +1326,6 @@ mod tests {
                             s.key(Key::Other);
                         }
                         assert_fits(&s);
-                        // A click selects an upgrade only when at least one mech can get it.
-                        for u in Upgrade::ALL {
-                            if (1..=3).any(|id| s.campaign.ship_action_problem(ShipAction::Fit(u, id)).is_none()) {
-                                s.selected = Some(Choice::Fit(u));
-                                assert_fits(&s);
-                            }
-                        }
-                        s.selected = None;
                         s.key(Key::Market);
                         assert_fits(&s);
                         s.key(Key::Market);
@@ -1269,13 +1340,16 @@ mod tests {
         assert!(escapes > 0, "no unit escapes");
     }
 
-    /// The row of `select <planet>` on the ship screen.
-    fn planet_row(s: &Session, planet: Planet) -> crate::panel::Line {
-        let text = format!(" select {planet} ");
-        let mut rows = s.rows().1.into_iter().filter(|r| r.text.contains(&text));
-        let row = rows.next().unwrap_or_else(|| panic!("no row of {planet}"));
-        assert!(rows.next().is_none(), "one row for each planet");
-        row
+    /// All texts on the tile of a planet, then its tooltip.
+    fn planet_text(s: &Session, planet: Planet) -> String {
+        let hud = hud::build(s);
+        let tile = hud.widgets.iter().find(|w| w.button == Button::Tile(Tile::Planet(planet))).expect("a tile");
+        let on_tile = hud.paints.iter().filter(|p| tile.rect.contains(&p.rect));
+        let painted = on_tile.filter_map(|p| match &p.shape {
+            crate::paint::Shape::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        painted.chain(tile.tip.iter().map(|(text, _)| text.clone())).collect::<Vec<_>>().join("\n")
     }
 
     #[test]
@@ -1283,15 +1357,17 @@ mod tests {
         let mut s = Session::new(1);
         assert_fits(&s);
         for p in Planet::ALL {
-            let row = planet_row(&s, p);
-            assert!(row.text.contains(p.name()) && row.text.contains(&p.apex().describe()), "{}", row.text);
-            assert!(row.text.contains(p.apex().name) && row.text.contains(p.level().name()), "{}", row.text);
+            let text = planet_text(&s, p);
+            for part in [p.name(), &p.apex().describe(), p.apex().name, p.level().name(), &p.rewards_text()] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
         }
-        assert!(planet_row(&s, Planet::Rustmoor).text.contains("SELECTED"));
-        assert!(planet_row(&s, Planet::Ironreach).text.contains("LOCKED"));
-        s.click_row("[click] select fumefen ");
+        assert!(planet_text(&s, Planet::Rustmoor).contains("SELECTED"));
+        assert!(planet_text(&s, Planet::Fumefen).contains("open"));
+        assert!(planet_text(&s, Planet::Ironreach).contains("LOCKED"));
+        s.click_tile(Tile::Planet(Planet::Fumefen));
         assert_eq!((s.campaign.planet(), s.screen()), (Planet::Fumefen, Screen::Ship));
-        assert!(planet_row(&s, Planet::Fumefen).text.contains("SELECTED"));
+        assert!(planet_text(&s, Planet::Fumefen).contains("SELECTED") && s.text().contains("Launch to Fume Fen"));
         // P skips the locked planet.
         s.key(Key::Planet);
         assert_eq!(s.campaign.planet(), Planet::Rustmoor);
@@ -1299,9 +1375,11 @@ mod tests {
         assert_eq!(s.campaign.planet(), Planet::Fumefen);
         // A click on a locked planet shows the reason and changes nothing.
         let before = s.campaign.snapshot();
-        s.click_row(" select ironreach ");
-        assert!(s.message.contains("Iron Reach is locked: it opens after 1 VICTORY on Rustmoor or Fume Fen"), "{}", s.message);
-        s.click_row(" select fumefen ");
+        s.click_tile(Tile::Planet(Planet::Ironreach));
+        let why = "Not now: Iron Reach is locked: it opens after 1 VICTORY on Rustmoor or Fume Fen.";
+        assert_eq!(s.message, why);
+        assert!(planet_text(&s, Planet::Ironreach).contains(why));
+        s.click_tile(Tile::Planet(Planet::Fumefen));
         assert!(s.message.contains("Fume Fen is selected already"), "{}", s.message);
         assert_eq!(s.campaign.snapshot(), before);
         s.key(Key::Launch);
@@ -1312,7 +1390,7 @@ mod tests {
         for _ in 0..3 {
             s.key(Key::Extract);
         }
-        assert!(s.rows().1.iter().any(|r| r.text.contains("Planet: Fume Fen.   Pay: ")));
+        assert!(s.text().contains("Planet: Fume Fen Round: 1 Pay: nothing"), "{}", s.text());
         s.key(Key::Other);
         assert_fits(&s);
     }
@@ -1334,28 +1412,28 @@ mod tests {
         for _ in 0..2 {
             s.key(Key::Market);
             assert_eq!(s.screen(), Screen::Market);
-            s.click_row("[click] ship");
+            s.click_tile(Tile::Back);
             assert_eq!(s.screen(), Screen::Ship);
-            s.click_row("[click] market");
+            s.click_tile(Tile::Market);
             assert_eq!(s.screen(), Screen::Market);
             s.key(Key::Market);
             assert_eq!(s.screen(), Screen::Ship);
         }
-        // Esc first cancels a selection, then closes the market.
+        // Esc first closes a radial menu, then the market.
         s.key(Key::Market);
-        s.click_row("[click] buy strider");
-        assert_eq!(s.selected, Some(Choice::Buy(Model::Strider)));
+        s.click_tile(Tile::Model(Model::Strider));
+        assert_eq!(s.tile_menu, Some(Tile::Model(Model::Strider)));
         s.key(Key::Cancel);
-        assert_eq!((s.selected, s.screen(), s.message.as_str()), (None, Screen::Market, "Cancelled."));
+        assert_eq!((s.tile_menu, s.screen()), (None, Screen::Market));
         s.key(Key::Cancel);
         assert_eq!((s.screen(), s.message.as_str()), (Screen::Ship, "The market is closed."));
         s.key(Key::Cancel);
         assert_eq!((s.screen(), s.message.as_str()), (Screen::Ship, "Nothing to cancel."));
-        // A selection does not stay after the view closes.
+        // A menu does not stay after the view closes.
         s.key(Key::Market);
-        s.click_row("[click] hire agna");
+        s.click_tile(Tile::Pilot(Pilot::Agna));
         s.key(Key::Market);
-        assert_eq!((s.selected, s.campaign.snapshot()), (None, before));
+        assert_eq!((s.tile_menu, s.campaign.snapshot()), (None, before));
         // L launches from the market. The ship screen opens after the expedition. M does nothing outside.
         s.key(Key::Market);
         s.key(Key::Launch);
@@ -1378,29 +1456,23 @@ mod tests {
 
     #[test]
     fn keys_and_clicks_buy_a_mech_and_hire_a_pilot() {
-        // The line below the selected model.
         let mut s = Session::new(1);
         s.key(Key::Market);
-        s.click_row("[click] buy tinker");
-        assert_eq!(s.message, "buy tinker: click the mech (Esc cancels).");
-        s.click_row("  buy tinker 2 ");
+        s.click_tile(Tile::Model(Model::Tinker));
+        assert_eq!(entry_of(&s, Tile::Model(Model::Tinker), "buy tinker 2").label, "Replace Brask [2]");
+        s.click_entry("buy tinker 2");
         assert!(s.message.starts_with("Brask [2] gets the mech tinker "), "{}", s.message);
-        assert_eq!((s.campaign.roster()[1].model, s.selected, s.screen()), (Model::Tinker, None, Screen::Market));
+        assert_eq!((s.campaign.roster()[1].model, s.tile_menu, s.screen()), (Model::Tinker, None, Screen::Market));
         assert_eq!(s.campaign.stock().minerals, 1);
-        // The line of the roster.
         let mut s = Session::new(1);
-        s.click_row("[click] market");
-        s.click_row("[click] hire sabeth");
-        s.click_row("[3] Cog");
+        s.click_ship("hire sabeth 3");
         assert!(s.message.starts_with("Sabeth [3] joins the squad"), "{}", s.message);
-        assert!(s.campaign.is_hired(Pilot::Sabeth));
-        let row = |s: &Session, start: &str| {
-            s.rows().1.into_iter().find(|r| r.text.starts_with(start)).unwrap_or_else(|| panic!("no '{start}'")).text
-        };
-        assert!(row(&s, "[3] Sabeth").contains(" tinker   trait: mechanic "), "{}", row(&s, "[3] Sabeth"));
+        assert!(s.campaign.is_hired(Pilot::Sabeth) && s.text().contains("HIRED"));
+        assert!(s.text().contains("Sabeth [3] Mech: tinker Trait: mechanic HP"), "{}", s.text());
         // The ship screen shows the mech and the trait too.
         s.key(Key::Cancel);
-        assert!(row(&s, "[3] Sabeth").contains(" tinker   trait: mechanic "));
+        assert_eq!(s.screen(), Screen::Ship);
+        assert!(s.text().contains("Sabeth [3] Mech: tinker Trait: mechanic HP"));
         s.key(Key::Launch);
         assert_eq!(View::from_game(s.game()).unit(3).unwrap().mech_text(), "tinker, mechanic");
     }
@@ -1410,27 +1482,22 @@ mod tests {
         let mut s = Session::new(1);
         s.key(Key::Market);
         let before = s.campaign.snapshot();
-        s.click_row("  -     buy ripper");
+        s.click_ship("buy ripper 1");
         assert_eq!(
             s.message,
-            "'buy ripper' is not legal now: it costs 8 minerals, 1 bio material, and the stock is minerals 4, bio material \
-             2, apex parts 0."
+            "Not now: it costs 8 minerals, 1 bio material, and the stock is minerals 4, bio material 2, apex parts 0."
         );
-        // The same model, on the line below the model and on the roster line. The selection stays.
-        s.click_row("[click] buy strider");
-        for row in ["  buy strider 1 ", "[1] Ada "] {
-            s.message.clear();
-            s.click_row(row);
-            assert_eq!(s.message, "'buy strider 1' is not legal now: the mech of Ada [1] is a strider already.");
-        }
-        assert_eq!((s.campaign.snapshot(), s.selected), (before, Some(Choice::Buy(Model::Strider))));
         s.key(Key::Cancel);
-        s.click_row("[click] hire agna");
-        s.click_row("[1] Ada ");
+        // The same model. The menu stays open, so another mech needs only one more click.
+        s.click_ship("buy strider 1");
+        assert_eq!(s.message, "Not now: the mech of Ada [1] is a strider already.");
+        assert_eq!((s.campaign.snapshot(), s.tile_menu), (before, Some(Tile::Model(Model::Strider))));
+        s.key(Key::Cancel);
+        s.click_ship("hire agna 1");
         let before = s.campaign.snapshot();
-        s.click_row("  -     hire agna");
+        s.click_ship("hire agna 2");
         assert!(s.message.contains("Agna is hired already (one time in a campaign)"), "{}", s.message);
-        assert_eq!((s.campaign.snapshot(), s.selected), (before, None));
+        assert_eq!(s.campaign.snapshot(), before);
     }
 
     #[test]
@@ -1441,15 +1508,14 @@ mod tests {
                 s.key(Key::Extract);
             }
             assert_eq!(s.screen(), Screen::Result);
-            let (_, rows) = s.rows();
-            assert!(rows.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT in round 1: 3 squad units")), "{rows:#?}");
+            assert!(s.text().starts_with("Expedition 1: RETREAT 3 squad units extracted"), "{}", s.text());
             if by_click {
                 s.click_at(800.0, 450.0);
             } else {
                 s.key(Key::Other);
             }
             assert_eq!(s.screen(), Screen::Ship);
-            assert!(s.rows().1.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT")));
+            assert!(s.text().contains("Last expedition 1: RETREAT Rustmoor, round 1"), "{}", s.text());
             s.key(Key::Launch);
             assert_eq!(s.screen(), Screen::Expedition);
             assert_eq!(s.game().seed(), s.campaign.expedition_seed(2));

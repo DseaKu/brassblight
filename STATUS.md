@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-25 22:29 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-25 23:00 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-25 22:29: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟢 **RUNNING**: cycle 0042, commit (since 23:00, 0 min)
 
-**Next step:** UI 2: a new ship screen and market with tiles and radial menus
+**Next step:** UI 3: animations for moves and attacks, a help screen, tips, and four clear texts
 
-**This run:** started 2026-12-25 22:04, 1 cycles finished, usage $8.15 of $40, time 26 min of 8 h.  
-**Today:** usage $37.86.  
-**Subscription:** session 24% (resets 2026-12-26 03:00, threshold 85%), week 74% (resets 2026-12-29 04:00, threshold 90%). Measured 22:29.
+**This run:** started 2026-12-25 22:30, 1 cycles finished, usage $9.30 of $40, time 30 min of 8 h.  
+**Today:** usage $47.16.  
+**Subscription:** session 52% (resets 2026-12-26 03:00, threshold 85%), week 76% (resets 2026-12-29 04:00, threshold 90%). Measured 23:00.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0042 | 2026-12-25 22:30 | 30 min | ok | $7.17 (1x) | $1.48 | $0.65 | **$9.30** | UI 3: animations for moves and attacks, a help screen, tips, and four clear texts |
 | 0041 | 2026-12-25 22:04 | 26 min | ok | $6.30 (1x) | $1.33 | $0.53 | **$8.15** | UI 2: a new ship screen and market with tiles and radial menus |
 | 0040 | 2026-12-25 10:51 | - | … | $0.00 (1x) ⚠ | $0.00 | $0.00 | **$0.00** |  |
 | 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
@@ -25,13 +26,12 @@ _Updated 2026-12-25 22:29 (local time on the dev PC). Written by the harness; do
 | 0033 | 2026-12-24 13:31 | 16 min | ok | $3.91 (1x) | $1.25 | $0.53 | **$5.70** | Slice 18: supply caches with run rewards, and full warnings in the window mode |
 | 0032 | 2026-12-24 13:14 | 17 min | ok | $4.10 (1x) | $1.25 | $0.65 | **$6.01** | Slice 17: finish MVP 4 for human players and lower the Brassback carapace |
 | 0031 | 2026-12-24 12:52 | 22 min | ok | $7.80 (1x) | $1.36 | $0.81 | **$9.97** | Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt |
-| 0030 | 2026-12-24 08:44 | 21 min | ok | $6.78 (1x) | $1.52 | $0.79 | **$9.09** | Slice 15: mission selection with three planets and two new apex monsters |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-25 | 4 | $37.86 | 2 h 34 min | 4 h 07 min |
+| 2026-12-25 | 5 | $47.16 | 3 h 06 min | 4 h 07 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
@@ -44,13 +44,13 @@ _Updated 2026-12-25 22:29 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 20 | $131.24 | 58% | 17 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 10% | 16 min |
+| builder | claude-opus-5-6 / medium | 21 | $138.41 | 59% | 17 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 9% | 16 min |
 | builder | opus / medium | 3 | $13.83 | 6% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 20 | $12.37 | 6% | 2 min |
+| logic-lead | claude-sonnet-5-6 / high | 21 | $13.02 | 6% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 6% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 0% | 2 min |
-| player | haiku / low | 92 | $26.10 | 12% | 2 min |
+| player | haiku / low | 96 | $27.58 | 12% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---

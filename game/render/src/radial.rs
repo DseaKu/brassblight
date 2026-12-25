@@ -1,41 +1,66 @@
 //! The radial menu of a hex: all actions that the active unit can do now for this hex, in a ring around it. The
 //! entries come from the legal actions of the core, and `go` from `Game::go_preview`. No game rules here.
+//! The tiles of the ship use the same ring; `ship::tile_menu` makes their entries.
 
 use crate::frame::Frame;
 use crate::input::hex_of;
 use crate::layout::Rect;
 use crate::paint::{Canvas, LARGE, NORMAL, SMALL, place_near, row_h, wrapped};
+use crate::ship::not_now;
 use crate::view::{View, legal_actions};
-use brassblight_core::{Action, ActionInfo, Game, Hex};
+use brassblight_core::{Action, ActionInfo, Game, Hex, ShipAction};
+use std::fmt;
 
 /// The size of one entry, in points.
 pub const ENTRY_W: i32 = 124;
 pub const ENTRY_H: i32 = 38;
 /// The height of the entries in a menu with a warning: they have a third row.
 pub const TALL_H: i32 = 52;
+/// The width of the entries in a menu of the ship: their costs can name two materials.
+pub const SHIP_ENTRY_W: i32 = 184;
 /// The free space between two entries at least, in points.
 const ENTRY_GAP: i32 = 6;
 /// The width of the box with the description, in points.
 const DETAIL_W: i32 = 380;
+
+/// What a click on an entry does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryAction {
+    Game(Action),
+    Ship(ShipAction),
+}
+
+/// The action text of the text mode.
+impl fmt::Display for EntryAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EntryAction::Game(action) => write!(f, "{action}"),
+            EntryAction::Ship(action) => write!(f, "{action}"),
+        }
+    }
+}
 
 /// One action of the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The short name, for example `Attack`.
     pub label: String,
-    /// The AP cost, and for a hit its chance and its damage, for example `2 AP  75%  3 dmg`.
+    /// The AP cost, and for a hit its chance and its damage, for example `2 AP  75%  3 dmg`. On the ship: the materials.
     pub cost: String,
-    pub action: Action,
+    pub action: EntryAction,
     /// The full description.
     pub detail: String,
     /// The warning of the core (`ActionInfo::warning`).
     pub warning: Option<String>,
+    /// Why the action is not legal now. The entry is grey then. Only on the ship.
+    pub locked: Option<String>,
 }
 
-/// The menu of a hex.
+/// The menu of a hex, or of a tile of the ship.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Menu {
-    pub hex: Hex,
+    /// The name in the middle of the ring. `None` for a hex.
+    pub title: Option<String>,
     pub entries: Vec<Entry>,
     /// Only without entries: a short reason, for example `Out of range`, and the full text of the core.
     pub reason: Option<(String, String)>,
@@ -84,7 +109,14 @@ fn entry(action: Action, info: &ActionInfo) -> Entry {
     if let Some(damage) = info.damage.as_ref().and_then(|d| d.split(' ').next()) {
         cost += &format!("  {damage} dmg");
     }
-    Entry { label: label(&action), cost, action, detail: detail_text(info), warning: info.warning.clone() }
+    Entry {
+        label: label(&action),
+        cost,
+        action: EntryAction::Game(action),
+        detail: detail_text(info),
+        warning: info.warning.clone(),
+        locked: None,
+    }
 }
 
 /// The short form of a warning of the core, for the entry itself: at most 18 characters.
@@ -123,7 +155,8 @@ fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
         format!("Walk to {hex}: {} steps. The walk stops when an enemy comes into sight.", go.steps)
     };
     let cost = format!("{} AP  {} steps", go.ap_cost, go.steps);
-    Some(Entry { label: "Go".to_string(), cost, action: Action::Go { to: hex }, detail, warning: None })
+    let action = EntryAction::Game(Action::Go { to: hex });
+    Some(Entry { label: "Go".to_string(), cost, action, detail, warning: None, locked: None })
 }
 
 /// The short form of a reason of the core.
@@ -174,20 +207,33 @@ pub fn menu(game: &Game, view: &View, hex: Hex) -> Menu {
         entries.extend(on_hex.map(|(a, info)| entry(a, &info)));
     }
     let reason = entries.is_empty().then(|| reason(game, view, hex));
-    Menu { hex, entries, reason }
+    Menu { title: None, entries, reason }
 }
 
 impl Menu {
     /// The action of a right click: `attack` on an enemy, else `move` or `go`.
     pub fn default_entry(&self) -> Option<&Entry> {
-        let usual = |e: &&Entry| matches!(e.action, Action::Attack { .. } | Action::Move { .. } | Action::Go { .. });
+        let usual = |e: &&Entry| {
+            matches!(e.action, EntryAction::Game(Action::Attack { .. } | Action::Move { .. } | Action::Go { .. }))
+        };
         self.entries.iter().find(usual)
     }
 
-    /// The places of the entries around the hex with the sprite `hex`, in `area`.
-    pub fn ring(&self, frame: &Frame, hex: Rect, area: Rect) -> Ring {
+    /// The size of one entry, in points.
+    fn entry_size(&self) -> (i32, i32) {
         let tall = self.entries.iter().any(|e| e.warning.is_some());
-        ring(frame, hex, self.entries.len(), if tall { TALL_H } else { ENTRY_H }, area)
+        (if self.title.is_some() { SHIP_ENTRY_W } else { ENTRY_W }, if tall { TALL_H } else { ENTRY_H })
+    }
+
+    /// The place of the title in the middle of `tile`. The ring goes around it.
+    pub fn title_box(&self, frame: &Frame, tile: Rect) -> Rect {
+        let (w, h) = (frame.px(SHIP_ENTRY_W), frame.px(ENTRY_H));
+        Rect { x: tile.x + (tile.w - w) / 2, y: tile.y + (tile.h - h) / 2, w, h }
+    }
+
+    /// The places of the entries around the sprite of a hex or around the title (`middle`), in `area`.
+    pub fn ring(&self, frame: &Frame, middle: Rect, area: Rect) -> Ring {
+        ring(frame, middle, self.entries.len(), self.entry_size(), area)
     }
 }
 
@@ -197,6 +243,8 @@ pub struct Ring {
     pub boxes: Vec<Rect>,
     /// The rectangle around all entries.
     pub bounds: Rect,
+    /// The place in the middle of the entries. It moves with them.
+    pub middle: Rect,
 }
 
 impl Ring {
@@ -205,11 +253,11 @@ impl Ring {
     }
 }
 
-/// Places `count` entries with the height `entry_h` (points) around the hex with the sprite `hex`, from the top on
+/// Places `count` entries with the size `entry` (points) around the hex with the sprite `hex`, from the top on
 /// clockwise. They do not overlap, and they do not hide the hex. When the ring does not fit in `area`, it moves into it
 /// as one block.
-fn ring(frame: &Frame, hex: Rect, count: usize, entry_h: i32, area: Rect) -> Ring {
-    let (w, h, gap) = (frame.px(ENTRY_W), frame.px(entry_h), frame.px(ENTRY_GAP));
+fn ring(frame: &Frame, hex: Rect, count: usize, entry: (i32, i32), area: Rect) -> Ring {
+    let (w, h, gap) = (frame.px(entry.0), frame.px(entry.1), frame.px(ENTRY_GAP));
     let (cx, cy) = ((hex.x + hex.w / 2) as f32, (hex.y + hex.h / 2) as f32);
     let at = |radius: f32| -> Vec<Rect> {
         (0..count)
@@ -237,7 +285,8 @@ fn ring(frame: &Frame, hex: Rect, count: usize, entry_h: i32, area: Rect) -> Rin
     let bounds = Rect { x: left, y: top, w: right - left, h: bottom - top };
     let moved = bounds.moved_into(&area);
     let (dx, dy) = (moved.x - bounds.x, moved.y - bounds.y);
-    Ring { boxes: boxes.into_iter().map(|b| Rect { x: b.x + dx, y: b.y + dy, ..b }).collect(), bounds: moved }
+    let shifted = |b: Rect| Rect { x: b.x + dx, y: b.y + dy, ..b };
+    Ring { boxes: boxes.into_iter().map(shifted).collect(), bounds: moved, middle: shifted(hex) }
 }
 
 /// The box with the full description of an entry, near the ring.
@@ -246,15 +295,18 @@ fn detail_box(frame: &Frame, entry: &Entry, bounds: Rect) -> (Rect, Vec<(String,
     let w = frame.px(DETAIL_W);
     let mut lines = vec![(entry.detail.clone(), 'w')];
     lines.extend(entry.warning.iter().map(|text| (format!("! {text}"), 'C')));
+    lines.extend(entry.locked.iter().map(|why| (not_now(why), 'C')));
     let rows = wrapped(frame, w - 2 * pad, NORMAL, &lines);
     let h = row_h(frame, NORMAL) * rows.len() as i32 + 2 * pad;
     (place_near(bounds, (w, h), frame.px(8), frame.rect().grown(-frame.px(4))), rows)
 }
 
-/// Draws the menu. `hovered` is the entry under the mouse.
+/// Draws the menu around `hex`: the sprite of a hex, or the title. `hovered` is the entry under the mouse.
 pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: Option<usize>) {
     let frame = canvas.frame;
-    canvas.border(hex, 'B', 2);
+    if menu.title.is_none() {
+        canvas.border(hex, 'B', 2);
+    }
     let pad = frame.px(8);
     if let Some((short, text)) = &menu.reason {
         let w = frame.px(280);
@@ -267,17 +319,30 @@ pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: O
         return;
     }
     let ring = menu.ring(&frame, hex, area);
+    if let Some(title) = &menu.title {
+        canvas.fill(ring.middle, 'k', 1.0);
+        canvas.border(ring.middle, 'B', 1);
+        let y = ring.middle.y + (ring.middle.h - canvas.row_h(LARGE)) / 2;
+        canvas.centered(ring.middle, y, LARGE, 'B', title);
+    }
     for (i, (entry, b)) in menu.entries.iter().zip(&ring.boxes).enumerate() {
-        let hot = hovered == Some(i);
-        canvas.fill(*b, if hot { 'h' } else { 'k' }, 0.96);
+        let (hot, grey) = (hovered == Some(i), entry.locked.is_some());
+        // On the ship, the texts of the tiles must not show through.
+        canvas.fill(*b, if hot && !grey { 'h' } else { 'k' }, if menu.title.is_some() { 1.0 } else { 0.96 });
         let border = match (hot, &entry.warning) {
             (true, _) => 'w',
             (false, Some(_)) => 'C',
+            (false, None) if grey => 'i',
             (false, None) => 'b',
         };
         canvas.border(*b, border, 1);
-        canvas.centered(*b, b.y + frame.px(4), LARGE, 'w', &entry.label);
-        canvas.centered(*b, b.y + frame.px(21), SMALL, if hot { 'w' } else { 'B' }, &entry.cost);
+        canvas.centered(*b, b.y + frame.px(4), LARGE, if grey { 's' } else { 'w' }, &entry.label);
+        let cost_key = match (grey, hot) {
+            (true, _) => 's',
+            (false, true) => 'w',
+            (false, false) => 'B',
+        };
+        canvas.centered(*b, b.y + frame.px(21), SMALL, cost_key, &entry.cost);
         if let Some(text) = &entry.warning {
             canvas.centered(*b, b.y + frame.px(35), SMALL, if hot { 'w' } else { 'C' }, &short_warning(text));
         }
@@ -315,7 +380,7 @@ mod tests {
             for hex in places {
                 for count in 1..=12 {
                     for (area, entry_h) in [(frame.rect(), ENTRY_H), (frame.middle(), ENTRY_H), (frame.middle(), TALL_H)] {
-                        let ring = ring(&frame, hex, count, entry_h, area);
+                        let ring = ring(&frame, hex, count, (ENTRY_W, entry_h), area);
                         assert_eq!(ring.boxes.len(), count);
                         for (i, b) in ring.boxes.iter().enumerate() {
                             assert!(area.contains(b), "{frame:?} {hex:?} {count}: {b:?}");
@@ -336,13 +401,14 @@ mod tests {
         let info = |text: String| Entry {
             label: "Go".into(),
             cost: "1 AP".into(),
-            action: Action::EndTurn,
+            action: EntryAction::Game(Action::EndTurn),
             detail: text,
             warning: Some("a warning ".repeat(12)),
+            locked: None,
         };
         for hex in [(12, 0), (12, -12), (0, -12), (-12, 0), (-12, 12), (0, 12), (0, 0)].map(|(q, r)| Hex::new(q, r)) {
             for (count, entry_h) in (1..=12).flat_map(|n| [(n, ENTRY_H), (n, TALL_H)]) {
-                let ring = ring(&frame, l.sprite_box(hex), count, entry_h, frame.middle());
+                let ring = ring(&frame, l.sprite_box(hex), count, (ENTRY_W, entry_h), frame.middle());
                 let (place, rows) = detail_box(&frame, &info("A long description. ".repeat(12)), ring.bounds);
                 assert!(rows.len() > 6 && frame.rect().contains(&place), "{hex} {count}: {place:?}");
                 assert!(!place.overlaps(&ring.bounds), "{hex} {count}: {place:?} {ring:?}");
@@ -392,7 +458,8 @@ mod tests {
         let near = legal_actions(&game).into_iter().find_map(|a| if let Action::Move { to } = a { Some(to) } else { None });
         let m = at(&game, near.unwrap());
         assert!(labels(&m).contains(&"Move") && !labels(&m).contains(&"Go"), "{m:?}");
-        assert_eq!((m.entries[0].cost.as_str(), m.default_entry().unwrap().action.clone()), ("1 AP", Action::Move { to: near.unwrap() }));
+        let step = EntryAction::Game(Action::Move { to: near.unwrap() });
+        assert_eq!((m.entries[0].cost.as_str(), &m.default_entry().unwrap().action), ("1 AP", &step));
         assert!(!m.entries[0].detail.contains("Arguments"), "{m:?}");
         // A far hex: `go` with the cost of the core.
         let view = View::from_game(&game);
@@ -401,7 +468,7 @@ mod tests {
         let go = game.go_preview(far).unwrap();
         let m = at(&game, far);
         assert_eq!(m.entries[0].cost, format!("{} AP  {} steps", go.ap_cost, go.steps));
-        assert_eq!(m.default_entry().unwrap().action, Action::Go { to: far });
+        assert_eq!(m.default_entry().unwrap().action, EntryAction::Game(Action::Go { to: far }));
     }
 
     #[test]
@@ -470,7 +537,8 @@ mod tests {
                 if let Some(action) = legal.iter().find(on_other) {
                     let Action::Play { target: Some(id), .. } = action else { unreachable!() };
                     let m = menu(&game, &view, view.unit(*id).unwrap().pos);
-                    assert!(m.entries.iter().any(|e| e.action == *action && e.label == "Patch" && e.cost == "1 AP"), "{m:?}");
+                    let wanted = EntryAction::Game(action.clone());
+                    assert!(m.entries.iter().any(|e| e.action == wanted && e.label == "Patch" && e.cost == "1 AP"), "{m:?}");
                     // No entry for an enemy, and a right click does nothing to a squad unit.
                     assert!(!labels(&m).contains(&"Attack") && m.default_entry().is_none(), "{m:?}");
                     return;
@@ -509,7 +577,7 @@ mod tests {
                         assert!(entry.cost.contains(&format!("{}%", info.hit_chance.unwrap())), "{entry:?}");
                         assert!(entry.cost.ends_with(" dmg"), "{entry:?}");
                         attacks += usize::from(entry.label == "Attack");
-                        jabs += usize::from(matches!(entry.action, Action::Play { card: Card::Jab, .. }));
+                        jabs += usize::from(matches!(entry.action, EntryAction::Game(Action::Play { card: Card::Jab, .. })));
                     }
                     if let Some((short, _)) = m.reason {
                         assert!(["Out of range", "Not enough AP"].contains(&short.as_str()), "{short}");

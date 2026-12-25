@@ -25,9 +25,7 @@ use brassblight_render::frame::{MIN_SIZE, SHOT_SIZE};
 use brassblight_render::hud;
 use brassblight_render::input::Key;
 use brassblight_render::layout::{self, LABEL_FONT, Layout, Rect, screen_to_world};
-use brassblight_render::paint::{Shape, style_key};
-use brassblight_render::panel::Click;
-use brassblight_render::rows::screen_rows;
+use brassblight_render::paint::Shape;
 use brassblight_render::session::{Grab, Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
 use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
@@ -137,6 +135,9 @@ fn start_session(opts: &Options) -> Result<Session, String> {
     }
     if let Some(hex) = opts.menu {
         session.show_menu(hex).map_err(|e| format!("--menu: {e}"))?;
+    }
+    if let Some(tile) = opts.ship_menu {
+        session.open_tile_menu(tile).map_err(|e| format!("--ship-menu: {e}"))?;
     }
     Ok(session)
 }
@@ -460,7 +461,8 @@ impl Place {
     }
 }
 
-/// Draws the current screen again when the state changed: the map, the ship or the result, and the HUD.
+/// Draws the current screen again when the state changed: the map, and above it the HUD. The ship, the market and the
+/// result view are only in the HUD.
 fn redraw(
     mut commands: Commands,
     mut session: ResMut<SessionRes>,
@@ -484,7 +486,6 @@ fn redraw(
         if let Some(game) = session.campaign.expedition() {
             draw_map(&mut commands, session, game, &sprites);
         }
-        draw_text(&mut commands, session);
     }
     if session.dirty || session.hud_dirty {
         for e in &drawn_hud {
@@ -640,24 +641,6 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
             commands.spawn(fill(Rect { x: mark.x + s, y: mark.y + 3 * s, w: 5 * s, h: s }, pal('w'), 5.1));
             commands.spawn(fill(Rect { x: mark.x + 3 * s, y: mark.y + s, w: s, h: 5 * s }, pal('w'), 5.1));
         }
-    }
-}
-
-/// Draws the text rows of the ship, the market or the result on their background.
-fn draw_text(commands: &mut Commands, session: &Session) {
-    let Some((area, rows)) = screen_rows(session) else { return };
-    let place = Place(session.frame);
-    let back = Rect { x: area.x, y: area.y, w: area.w, h: area.h };
-    commands.spawn((place.fill(back, Color::srgb_u8(0x2c, 0x24, 0x28), 0.0), Drawn));
-    let inset = session.frame.px(4);
-    for (i, row) in rows.into_iter().enumerate() {
-        let (x, y) = area.row_pos(i);
-        // A bar behind each line that a click can use.
-        if row.click.as_ref().is_some_and(|c| !matches!(c, Click::Locked { .. })) {
-            let bar = Rect { x: area.x + inset, y, w: area.w - 2 * inset, h: area.row_h - 1 };
-            commands.spawn((place.fill(bar, Color::srgb_u8(0x40, 0x36, 0x3a), 0.5), Drawn));
-        }
-        commands.spawn((place.text(x, y, area.font_size, pal(style_key(row.style)), row.text, 1.0), Drawn));
     }
 }
 

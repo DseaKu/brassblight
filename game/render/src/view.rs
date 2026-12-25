@@ -122,13 +122,7 @@ impl UnitView {
                 _ => "blightling",
             };
         }
-        match (self.mech.as_deref(), self.id) {
-            (Some("rampart"), _) => "rampart",
-            (Some("ripper"), _) => "ripper",
-            (_, 2) => "brask",
-            (_, 3) => "cog",
-            _ => "ada",
-        }
+        squad_sprite(self.mech.as_deref(), self.id)
     }
 
     pub fn hand(&self) -> &[Card] {
@@ -138,6 +132,18 @@ impl UnitView {
     /// What the number keys 1-9 play: the cards in the hand, then one entry for each kind of one-use item.
     pub fn playable(&self) -> Vec<Card> {
         self.hand().iter().copied().chain(self.items.iter().map(|i| i.item)).collect()
+    }
+}
+
+/// The sprite of the mech in this place of the squad (id 1 to 3): `rampart` and `ripper` have their own one, and for the
+/// other mechs the place decides.
+pub fn squad_sprite(mech: Option<&str>, id: u32) -> &'static str {
+    match (mech, id) {
+        (Some("rampart"), _) => "rampart",
+        (Some("ripper"), _) => "ripper",
+        (_, 2) => "brask",
+        (_, 3) => "cog",
+        _ => "ada",
     }
 }
 

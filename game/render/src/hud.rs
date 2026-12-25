@@ -1,15 +1,19 @@
 //! The HUD of an expedition: the top bar, the squad on the left, the bottom bar with the cards, the messages and the
 //! open panel on the right, the tooltips and the menu for the restart. `build` places everything, `hit` says what is
 //! under the mouse, and `overlay` has the shapes for the renderer. All values come from the core.
+//!
+//! On the ship, `build` has the tiles of `ship` instead of the HUD. The panel, the menus and the tooltips are the same.
 
+use crate::areas::Tile;
 use crate::input::offered;
 use crate::layout::Rect;
 use crate::log_view::{event_style, log_rows, squad_names};
 use crate::paint::{Canvas, LARGE, NORMAL, Paint, SMALL, cols, place_near, row_h, style_key, wrapped};
-use crate::panel::{Click, Line, goal_text, panel_rows, threat_text};
+use crate::panel::{Line, goal_text, panel_rows, threat_text};
 use crate::radial::{self, detail_text};
 use crate::rows::{TextArea, wrap};
-use crate::session::{Panel, Session, System};
+use crate::session::{Panel, Screen, Session, System};
+use crate::ship;
 use crate::view::{UnitView, View, actions_of, legal_actions};
 use brassblight_core::game::{COVER_SCRUB, HEIGHT_BONUS, MUTATION_LIMIT};
 use brassblight_core::{Action, ActionInfo, Card, Game, Hex};
@@ -44,6 +48,12 @@ pub enum Button {
     /// The answers to the question before a restart.
     ConfirmRestart,
     CancelRestart,
+    /// A tile of the ship or of the market.
+    Tile(Tile),
+    /// Close the result view.
+    ToShip,
+    /// A text on the ship that has only a tooltip. A click does nothing.
+    Info(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,20 +91,20 @@ pub enum Hit {
     /// A part of the HUD without a function.
     Blocked,
     Button(Button),
-    /// A line of the details panel.
-    Row(Click),
+    /// A line of the details panel with this action.
+    Row(Action),
     /// An entry of the open radial menu.
     Entry(usize),
     /// A hex of the map.
     Map(Hex),
 }
 
-fn mouse_on(session: &Session, rect: &Rect) -> bool {
+pub(crate) fn mouse_on(session: &Session, rect: &Rect) -> bool {
     session.pointer.is_some_and(|(x, y)| rect.has(x, y))
 }
 
 /// Draws a button with its name. `active` marks it, and a button that is not `enabled` is grey.
-fn button(canvas: &mut Canvas, rect: Rect, label: &str, hot: bool, active: bool) {
+pub(crate) fn button(canvas: &mut Canvas, rect: Rect, label: &str, hot: bool, active: bool) {
     canvas.fill(rect, if hot { 'h' } else { 'd' }, 1.0);
     canvas.border(rect, if active || hot { 'B' } else { 'b' }, if active { 2 } else { 1 });
     let y = rect.y + (rect.h - canvas.row_h(LARGE)) / 2;
@@ -127,7 +137,7 @@ fn turns_text(unit: &UnitView) -> String {
 }
 
 /// Cuts `rows` to `max` rows with at most `cols` characters. Dots show that a part is missing.
-fn shorten(rows: &mut Vec<(String, char)>, max: usize, cols: usize) {
+pub(crate) fn shorten(rows: &mut Vec<(String, char)>, max: usize, cols: usize) {
     if rows.len() > max {
         rows.truncate(max);
         if let Some((text, _)) = rows.last_mut() {
@@ -136,15 +146,12 @@ fn shorten(rows: &mut Vec<(String, char)>, max: usize, cols: usize) {
     }
 }
 
-/// The place of the menu button: in the top bar of an expedition, else in the top-right corner of the text.
+/// The place of the menu button in the top bar.
 fn menu_button(session: &Session) -> Rect {
     let f = &session.frame;
-    let (w, h) = (f.px(64), f.px(26));
-    if session.campaign.expedition().is_some() {
-        Rect { x: f.w - f.px(8) - w, y: f.px(5), w, h }
-    } else {
-        Rect { x: f.w - f.px(24) - w, y: f.px(20), w, h }
-    }
+    let w = f.px(64);
+    let in_expedition = Rect { x: f.w - f.px(8) - w, y: f.px(5), w, h: f.px(26) };
+    ship::areas_of(session).map_or(in_expedition, |areas| areas.menu_button)
 }
 
 /// The question before a restart.
@@ -154,7 +161,7 @@ fn restart_question(session: &Session) -> String {
 
 /// The open menu: its box and its buttons. `None` when it is closed.
 fn system_menu(session: &Session) -> Option<(Rect, Vec<Widget>)> {
-    let f = &session.frame;
+    let f = &session.ui_frame();
     let (gap, h) = (f.px(8), f.px(32));
     let widget = |rect, button| Widget { rect, button, tip: Vec::new() };
     match session.system {
@@ -306,6 +313,46 @@ fn card_tip(infos: &[ActionInfo], card: Card, problem: Option<String>) -> Vec<(S
         out.push(("Click the card, then a marked target.".to_string(), 'T'));
     }
     out
+}
+
+/// Draws the open panel in `rect` with the rows that it shows now. The ship uses it for its log.
+pub(crate) fn panel_box(canvas: &mut Canvas, session: &Session, kind: Panel, rect: Rect) -> PanelView {
+    let f = canvas.frame;
+    canvas.boxed(rect, 'b');
+    let head = f.px(24);
+    let title = match kind {
+        Panel::Log => "LOG",
+        Panel::Details => "DETAILS",
+    };
+    canvas.text(rect.x + f.px(10), rect.y + f.px(6), LARGE, 'B', title);
+    let hint = "scroll with the mouse wheel";
+    canvas.text(rect.x + rect.w - f.px(10) - canvas.text_w(hint, SMALL), rect.y + f.px(7), SMALL, 's', hint);
+    let area = TextArea::panel(&f, Rect { y: rect.y + head, h: rect.h - head, ..rect });
+    let rows = match kind {
+        Panel::Log => log_rows(session, &area),
+        Panel::Details => panel_rows(session, &area),
+    };
+    let scroll_max = rows.len().saturating_sub(area.max_rows());
+    let scroll = session.scroll.min(scroll_max);
+    // The log starts at the newest event, the details start at the top.
+    let first = if kind == Panel::Log { scroll_max - scroll } else { scroll };
+    let total = rows.len();
+    let rows: Vec<Line> = rows.into_iter().skip(first).take(area.max_rows()).collect();
+    for (i, l) in rows.iter().enumerate() {
+        let (x, y) = area.row_pos(i);
+        if l.click.is_some() {
+            canvas.fill(Rect { x: rect.x + f.px(4), y, w: rect.w - f.px(12), h: area.row_h }, 'd', 1.0);
+        }
+        canvas.text(x, y, area.font_size / f.sf, style_key(l.style), l.text.clone());
+    }
+    if scroll_max > 0 {
+        let track = Rect { x: rect.x + rect.w - f.px(6), y: area.y + f.px(4), w: f.px(4), h: area.h - f.px(8) };
+        let h = (track.h * area.max_rows() as i32 / total as i32).max(f.px(16));
+        let y = track.y + (track.h - h) * first as i32 / scroll_max as i32;
+        canvas.fill(track, 'i', 1.0);
+        canvas.fill(Rect { y, h, ..track }, 'b', 1.0);
+    }
+    PanelView { rect, area, rows, scroll_max }
 }
 
 struct Builder<'a> {
@@ -561,41 +608,7 @@ impl Builder<'_> {
         let kind = session.panel?;
         let rect = Rect { y: top, h: bottom - top, ..column };
         self.parts.push(("panel", rect));
-        self.canvas.boxed(rect, 'b');
-        let head = f.px(24);
-        let title = match kind {
-            Panel::Log => "LOG",
-            Panel::Details => "DETAILS",
-        };
-        self.canvas.text(rect.x + f.px(10), rect.y + f.px(6), LARGE, 'B', title);
-        let hint = "scroll with the mouse wheel";
-        self.canvas.text(rect.x + rect.w - f.px(10) - self.canvas.text_w(hint, SMALL), rect.y + f.px(7), SMALL, 's', hint);
-        let area = TextArea::panel(&f, Rect { y: rect.y + head, h: rect.h - head, ..rect });
-        let rows = match kind {
-            Panel::Log => log_rows(session, &area),
-            Panel::Details => panel_rows(session, &area),
-        };
-        let scroll_max = rows.len().saturating_sub(area.max_rows());
-        let scroll = session.scroll.min(scroll_max);
-        // The log starts at the newest event, the details start at the top.
-        let first = if kind == Panel::Log { scroll_max - scroll } else { scroll };
-        let total = rows.len();
-        let rows: Vec<Line> = rows.into_iter().skip(first).take(area.max_rows()).collect();
-        for (i, l) in rows.iter().enumerate() {
-            let (x, y) = area.row_pos(i);
-            if l.click.is_some() {
-                self.canvas.fill(Rect { x: rect.x + f.px(4), y, w: rect.w - f.px(12), h: area.row_h }, 'd', 1.0);
-            }
-            self.canvas.text(x, y, area.font_size / f.sf, style_key(l.style), l.text.clone());
-        }
-        if scroll_max > 0 {
-            let track = Rect { x: rect.x + rect.w - f.px(6), y: area.y + f.px(4), w: f.px(4), h: area.h - f.px(8) };
-            let h = (track.h * area.max_rows() as i32 / total as i32).max(f.px(16));
-            let y = track.y + (track.h - h) * first as i32 / scroll_max as i32;
-            self.canvas.fill(track, 'i', 1.0);
-            self.canvas.fill(Rect { y, h, ..track }, 'b', 1.0);
-        }
-        Some(PanelView { rect, area, rows, scroll_max })
+        Some(panel_box(&mut self.canvas, session, kind, rect))
     }
 
     /// The rows of the last events (not with the open log) and of the note of the session, at most `max` rows with the
@@ -683,9 +696,11 @@ impl Builder<'_> {
     }
 }
 
-/// The HUD of the running expedition. `None` on the ship.
-pub fn build(session: &Session) -> Option<Hud> {
-    let game = session.campaign.expedition()?;
+/// The HUD of the running expedition, or else the ship, the market or the result view.
+pub fn build(session: &Session) -> Hud {
+    let Some(game) = session.campaign.expedition() else {
+        return ship::build(session).expect("the ship has its screens when there is no expedition");
+    };
     let canvas = Canvas::new(session.frame);
     let infos = game.legal_actions();
     let (view, legal) = (View::from_game(game), actions_of(&infos));
@@ -695,24 +710,39 @@ pub fn build(session: &Session) -> Option<Hud> {
     b.bottom_bar();
     let panel = b.right_column();
     b.arrows();
-    Some(Hud { parts: b.parts, widgets: b.widgets, panel, paints: b.canvas.paints })
+    Hud { parts: b.parts, widgets: b.widgets, panel, paints: b.canvas.paints }
+}
+
+/// The open radial menu, the place that its ring goes around, and the area for its entries. The menu belongs to a hex
+/// of the map or to a tile of the ship.
+fn menu_place(session: &Session) -> Option<(radial::Menu, Rect, Rect)> {
+    let f = session.ui_frame();
+    if let Some(game) = session.campaign.expedition() {
+        let hex = session.menu?;
+        let menu = radial::menu(game, &View::from_game(game), hex);
+        return Some((menu, session.map_layout().sprite_box(hex), f.middle()));
+    }
+    let tile = session.tile_menu?;
+    let (areas, menu) = (ship::areas_of(session)?, ship::tile_menu(&session.campaign, tile)?);
+    let title = menu.title_box(&f, areas.place(tile)?);
+    let below = Rect { y: areas.top_bar.h, h: f.h - areas.top_bar.h, ..f.rect() };
+    Some((menu, title, below.grown(-f.px(4))))
 }
 
 /// The open radial menu with the places of its entries.
-fn open_menu(session: &Session) -> Option<(radial::Menu, radial::Ring)> {
-    let (game, hex) = (session.campaign.expedition()?, session.menu?);
-    let menu = radial::menu(game, &View::from_game(game), hex);
-    let ring = menu.ring(&session.frame, session.map_layout().sprite_box(hex), session.frame.middle());
+pub(crate) fn open_menu(session: &Session) -> Option<(radial::Menu, radial::Ring)> {
+    let (menu, middle, area) = menu_place(session)?;
+    let ring = menu.ring(&session.ui_frame(), middle, area);
     Some((menu, ring))
 }
 
 /// True when the point `(x, y)` (pixels) is on the map of an expedition or on the free space around it: not on a part
 /// of the HUD and not on an entry of the radial menu. There the mouse moves the map and changes its scale.
 pub fn on_map(session: &Session, x: f32, y: f32) -> bool {
-    if open_menu(session).is_some_and(|(_, ring)| ring.entry_at(x, y).is_some()) {
+    if session.campaign.expedition().is_none() || open_menu(session).is_some_and(|(_, ring)| ring.entry_at(x, y).is_some()) {
         return false;
     }
-    build(session).is_some_and(|hud| !hud.parts.iter().any(|(_, r)| r.has(x, y)))
+    !build(session).parts.iter().any(|(_, r)| r.has(x, y))
 }
 
 /// What is at the point `(x, y)`, in pixels. An open menu takes the mouse first, then the HUD, then the map.
@@ -721,22 +751,22 @@ pub fn hit(session: &Session, x: f32, y: f32) -> Hit {
         let widget = widgets.into_iter().find(|w| w.rect.has(x, y));
         return widget.map_or(if rect.has(x, y) { Hit::Blocked } else { Hit::Nothing }, |w| Hit::Button(w.button));
     }
-    if session.campaign.expedition().is_none() {
-        return if menu_button(session).has(x, y) { Hit::Button(Button::Menu) } else { Hit::Nothing };
-    }
     if let Some((_, ring)) = open_menu(session) {
         return ring.entry_at(x, y).map_or(Hit::Nothing, Hit::Entry);
     }
-    let Some(hud) = build(session) else { return Hit::Nothing };
+    let hud = build(session);
     if let Some(w) = hud.widgets.into_iter().find(|w| w.rect.has(x, y)) {
         return Hit::Button(w.button);
     }
     let row = hud.panel.and_then(|p| p.area.row_at(x, y).and_then(|i| p.rows.into_iter().nth(i)));
-    if let Some(click) = row.and_then(|l| l.click) {
-        return Hit::Row(click);
+    if let Some(action) = row.and_then(|l| l.click) {
+        return Hit::Row(action);
     }
     if hud.parts.iter().any(|(_, r)| r.has(x, y)) {
         return Hit::Blocked;
+    }
+    if session.campaign.expedition().is_none() {
+        return Hit::Nothing;
     }
     let hex = session.map_layout().pixel_to_hex(x, y);
     if Session::on_map(hex) { Hit::Map(hex) } else { Hit::Nothing }
@@ -757,42 +787,42 @@ fn tooltip(canvas: &mut Canvas, anchor: Rect, tip: &[(String, char)]) {
     canvas.rows(rect.x + pad, rect.y + pad, NORMAL, rows);
 }
 
-/// Everything above the map or above the text of the ship: the HUD, the marked unit, the tooltip, the radial menu and
-/// the menu for the restart.
+/// Everything above the map, or the whole screen of the ship: the HUD or the tiles, the marked unit, the tooltip, the
+/// radial menu and the menu for the restart.
 pub fn overlay(session: &Session) -> Vec<Paint> {
-    let mut canvas = Canvas::new(session.frame);
+    let mut canvas = Canvas::new(session.ui_frame());
     let hud = build(session);
     let layout = session.map_layout();
-    if let (Some(game), Some(hud)) = (session.campaign.expedition(), &hud) {
-        let view = View::from_game(game);
-        if let Some(u) = session.focus.and_then(|id| view.unit(id)) {
-            let hex = layout.sprite_box(u.pos);
-            canvas.border(hex.grown(session.frame.px(4)), 'w', 3);
-            canvas.border(hex.grown(session.frame.px(14)), 'B', 2);
+    let view = session.campaign.expedition().map(View::from_game);
+    if let Some(u) = view.as_ref().and_then(|v| v.unit(session.focus?)) {
+        let hex = layout.sprite_box(u.pos);
+        canvas.border(hex.grown(session.frame.px(4)), 'w', 3);
+        canvas.border(hex.grown(session.frame.px(14)), 'B', 2);
+    }
+    if session.screen() == Screen::Result {
+        canvas.paints.extend(ship::background(session));
+    }
+    canvas.paints.extend(hud.paints);
+    if let Some((menu, middle, area)) = menu_place(session) {
+        let hovered = match session.hit {
+            Hit::Entry(i) => Some(i),
+            _ => None,
+        };
+        if view.is_none() {
+            // The tiles are behind the menu.
+            canvas.fill(session.frame.rect(), 'k', 0.65);
         }
-        canvas.paints.extend(hud.paints.iter().cloned());
-        if let Some(hex) = session.menu {
-            let hovered = match session.hit {
-                Hit::Entry(i) => Some(i),
-                _ => None,
-            };
-            let menu = radial::menu(game, &view, hex);
-            radial::paint(&mut canvas, &menu, layout.sprite_box(hex), session.frame.middle(), hovered);
-        } else if session.system == System::Closed {
-            match &session.hit {
-                Hit::Map(hex) => tooltip(&mut canvas, layout.sprite_box(*hex), &hex_tip(session, &view, *hex)),
-                Hit::Button(b) => {
-                    let under = hud.widgets.iter().find(|w| w.button == *b && mouse_on(session, &w.rect));
-                    if let Some(w) = under {
-                        tooltip(&mut canvas, w.rect, &w.tip);
-                    }
+        radial::paint(&mut canvas, &menu, middle, area, hovered);
+    } else if session.system == System::Closed {
+        match (&session.hit, &view) {
+            (Hit::Map(hex), Some(view)) => tooltip(&mut canvas, layout.sprite_box(*hex), &hex_tip(session, view, *hex)),
+            (Hit::Button(b), _) => {
+                if let Some(w) = hud.widgets.iter().find(|w| w.button == *b && mouse_on(session, &w.rect)) {
+                    tooltip(&mut canvas, w.rect, &w.tip);
                 }
-                _ => {}
             }
+            _ => {}
         }
-    } else {
-        let rect = menu_button(session);
-        button(&mut canvas, rect, "Menu", mouse_on(session, &rect), session.system != System::Closed);
     }
     if let Some((rect, widgets)) = system_menu(session) {
         if session.system == System::Confirm {
@@ -800,7 +830,7 @@ pub fn overlay(session: &Session) -> Vec<Paint> {
         }
         canvas.boxed(rect, 'B');
         if session.system == System::Confirm {
-            let f = session.frame;
+            let f = canvas.frame;
             let rows = wrapped(&f, rect.w - f.px(24), LARGE, &[(restart_question(session), 'w')]);
             canvas.rows(rect.x + f.px(12), rect.y + f.px(14), LARGE, rows);
         }
@@ -818,4 +848,4 @@ pub fn overlay(session: &Session) -> Vec<Paint> {
 
 #[cfg(test)]
 #[path = "hud_tests.rs"]
-mod tests;
+pub(crate) mod tests;

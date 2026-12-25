@@ -3,12 +3,12 @@
 
 use crate::input::{input_hint, offered, target_prompt};
 use crate::rows::{TextArea, wrap_lines};
-use crate::session::{Choice, Session};
+use crate::session::Session;
 use crate::view::{ThreatView, UnitView, View, actions_of};
 use brassblight_core::apex::APEX_ID;
 use brassblight_core::cards::{card_keys, item_text};
 use brassblight_core::game::MUTATION_LIMIT;
-use brassblight_core::{Action, ActionInfo, ApexKind, Card, Game, Hex, ShipAction};
+use brassblight_core::{Action, ActionInfo, ApexKind, Card, Game, Hex};
 
 /// How many of the last events the panel shows at most. The log shows all events.
 pub const EVENTS_SHOWN: usize = 10;
@@ -29,27 +29,13 @@ pub enum Style {
     Warning,
 }
 
-/// What a click on a line does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Click {
-    /// Do this action of the expedition.
-    Act(Action),
-    /// Do this ship action.
-    Ship(ShipAction),
-    /// Select this upgrade, mech model or pilot: the next click selects the mech.
-    Select(Choice),
-    /// Open or close the market view.
-    Market,
-    /// The action is not legal: show the reason.
-    Locked { action: String, why: String },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
     pub style: Style,
-    pub click: Option<Click>,
-    /// `rows::cut_rows` removes the other lines first when the text does not fit.
+    /// The action that a click on the line does.
+    pub click: Option<Action>,
+    /// An important line: a note or a warning.
     pub keep: bool,
 }
 
@@ -275,7 +261,7 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
         let texts = infos.iter().filter(|i| i.action.starts_with("mutate "));
         for (action, info) in offered(&legal).zip(texts) {
             let text = format!("[click]  {action}: {}", info.description);
-            out.push(Line { click: Some(Click::Act(action.clone())), ..line(text, Style::Good) });
+            out.push(Line { click: Some(action.clone()), ..line(text, Style::Good) });
         }
     }
     if let Some(card) = pending {

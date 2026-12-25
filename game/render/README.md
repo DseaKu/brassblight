@@ -38,7 +38,8 @@ Options:
 | `--market` | Open the market view of the ship, after the actions. The program stops with an error when the squad is on an expedition. |
 | `--card KEY` | Select this card or one-use item of the active unit, after the actions, for example `--card leap`. The map then marks the targets. The program stops with an error when the unit does not have the card or when the card has no target. |
 | `--menu Q,R` | Open the radial menu of this hex, after the actions, for example `--menu 3,-2`. The camera moves to the hex when the window does not show it. Only in an expedition. |
-| `--log` | Open the log, after the actions. Only in an expedition. |
+| `--ship-menu KEY` | Open the radial menu of this tile of the ship, after the actions. The keys are `mech1`, `mech2`, `mech3`, `analysis`, `research`, a model key (for example `tinker`) and a pilot key (for example `agna`). A model key or a pilot key also opens the market. Not in an expedition. |
+| `--log` | Open the log, after the actions. It works on the ship, in the market and in an expedition. |
 | `--details` | Open the details panel, after the actions. Only in an expedition, and not together with `--log`. |
 | `--overview` | Show the full map (the smallest scale). |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
@@ -70,7 +71,19 @@ The mouse is sufficient for the full game.
 | `End turn`, `Log`, `Details` | End the turn. Open or close the log or the details. Only one of the two is open at a time. |
 | `Menu` | Open a list with `Restart` and `Close`. `Restart` asks before it deletes the progress. |
 
-On the ship, in the market and on the result screen, a click on a line with a lighter bar does the action of this line.
+| Input on the ship and in the market | Result |
+|---|---|
+| Left click on a mech, `Analysis`, `Research`, a mech model or a pilot | Open the radial menu of this tile. |
+| Left click on a planet | Select it for the next launch. A locked planet shows its reason. |
+| Left click on `Black market`, `Back to the ship` | Open or close the market. |
+| Left click on `Last expedition` | Open the result view again. |
+| Left click on `Launch to ...` | Start the expedition. |
+| Left click on an entry of the menu | Do this action. The menu closes. A grey entry only shows its reason, and the menu stays open. |
+| Left click outside of the menu, right click, `Esc` | Close the menu without an action. |
+| Mouse on a tile or on an entry | Show the description, and the reason when it does not work now. |
+| `Log`, `Menu`, mouse wheel over the log | As in an expedition. |
+
+On the result view, the first click or key closes the view and does nothing else.
 
 ### The camera
 
@@ -92,35 +105,41 @@ The UI shows no key other than `Esc`, but these keys work: `1` - `9` (card or it
 `L` (launch), `M` (market), `P` (next open planet). `R`, then `R` again, restarts the campaign. A key that does not work
 now shows the reason.
 
-`Esc` first cancels a card or a selection, or closes the radial menu. Then it closes the log or the details, or the
+`Esc` first cancels a card or closes the radial menu. Then it closes the log or the details, or the
 market view.
 
 ## The ship screen
 
 A normal start opens the ship screen. From top to bottom it shows:
 
-- the result of the last expedition: outcome, planet, pay, the pilots that came back, the lost pilots
-  and the new recruits, then one line for each squad unit, for example
-  `Cog [3]: escaped in round 9 | damage taken 12 | mutation 5 (level 1) | kills 1 | pods 0`;
-- the stock of the three materials and the ship upgrades;
-- the roster: the mech model, the trait of the pilot, the start values, the free slots and the upgrades
-  of each mech;
-- the three planets, one row each: the level, the state (`SELECTED`, `open` or `LOCKED`), the apex monster
-  with its values, and the rewards of a VICTORY;
-- the actions `analyse`, `research`, `fit` and `launch`, each with its cost and its effect, and the line
-  that opens the market view;
-- the result of the last input (the last line, after `>`).
+- **Top bar:** the stock of the three materials, the ship upgrades, the number of finished expeditions, and the buttons
+  `Log` and `Menu`.
+- **Squad:** one tile for each mech: the sprite, the pilot, the mech model, the trait, the start values and the two
+  slots. A slot shows its upgrade or `free`.
+- **Stations:** `Analysis`, `Research`, `Black market` and `Last expedition`. `Last expedition` is grey before the end of
+  the first expedition.
+- **Planets:** one tile for each planet: the sprite and the name of its apex monster, the level and the state (`SELECTED`,
+  `open` or `LOCKED`).
+- **Message:** the result of the last input, in at most 2 rows. The tooltip has the full text when it is longer.
+- **Launch button:** it names the selected planet.
 
-A legal action has `[click]` and a lighter bar. An action that is not legal is grey and has its reason
-(`Not legal: ...`) at the end of its row, or on the row below it when the row has no space. A click on a grey line only
-shows the reason again.
+The long texts are in the tooltips: the effect of a trait or an upgrade, the deck, the values of the apex, the rewards of
+a VICTORY and the reason of a lock.
 
-A click on the row of an open planet selects it for the next launch. The selection costs nothing and stays after an
-expedition. A click on a locked planet shows the reason in the last line: Iron Reach opens after one VICTORY on Rustmoor
-or Fume Fen.
+The mech tiles, `Analysis` and `Research` open a radial menu, as a hex of the map does. Each entry shows its name and its
+cost. An entry that is not legal is grey, and its tooltip shows `Not now: <reason>.`
 
-`fit` needs two clicks: first the upgrade, then the mech. The mech has a line below the selected
-upgrade, and its line in the roster does the same. `Esc` cancels the selection.
+- A mech: `Fit` for each of the 6 mech upgrades.
+- `Analysis`: `Analyse` for each of the 3 materials.
+- `Research`: `Research` for each mech upgrade and for the ship upgrade `seismograph`.
+
+The selection of a planet costs nothing and stays after an expedition. Iron Reach opens after one VICTORY on Rustmoor or
+Fume Fen.
+
+The log on the ship has all events of the campaign, with the heading `SHIP` for the events between the expeditions. The
+tiles become narrower while it is open, so it never covers them.
+
+All ship screens scale with the window: at each size they show the same content as at 1280x720 points.
 
 The upgrade `escape` is the escape device. `analyse minerals` unlocks its research, and the research costs 1 mineral.
 The device works one time: after an escape the mech does not have it, and the other upgrade stays. `fit` puts a new
@@ -130,22 +149,26 @@ The upgrade `springs` puts 2 cards `leap` into the deck of the mech. `analyse bi
 research costs 1 bio material.
 
 `seismograph` is a ship upgrade. `analyse minerals` unlocks its research, and the research costs 2 minerals. It works
-at once and in each later expedition. It has no line in the `fit` list, uses no slot, and stays after a DEFEAT. The
-goal in an expedition then also shows the exact hex of the apex. The stock line shows the ship upgrades that you
-have (`SHIP UPGRADES: seismograph`).
+at once and in each later expedition. It has no entry in the menu of a mech, uses no slot, and stays after a DEFEAT. The
+goal in an expedition then also shows the exact hex of the apex. The top bar shows the ship upgrades that you
+have (`Ship upgrades: seismograph`).
 
-The end of an expedition opens a result screen with the outcome, the line of each squad unit and the last events. One
-click or one key then opens the ship screen. This input does nothing else.
+### The result view
+
+The end of an expedition opens a box above the ship screen. It shows the outcome, the reason, the planet, the round, the
+pay, the lost pilots and the new recruits, then one row for each squad unit with its sprite, its fate and its values. The
+button `To the ship` closes it, and so does each other click or key. This input does nothing else. The station
+`Last expedition` opens the box again.
 
 ### The market view
 
-A click on the line `market` opens the black market. A click on the line `ship` or `Esc` closes it. The view shows the
-stock, the roster, the 5 mech models and the 3 pilots, each with its cost and its values. A line that is not legal is
-grey and has its reason, as on the ship screen.
+The station `Black market` opens the market. The button `Back to the ship` or `Esc` closes it. The view shows the top
+bar, the three mech tiles, a tile for each of the 5 mech models and a tile for each of the 3 pilots, with their values
+and costs. A tile is grey when no mech can take the offer now. A hired pilot has the word `HIRED`.
 
-`buy` and `hire` need two clicks, as `fit` does: first the model or the pilot, then the mech. A new mech
-keeps the pilot and the upgrades of the old mech. A new pilot keeps the mech and its upgrades. `Esc`
-cancels the selection; without a selection, `Esc` closes the market view.
+A click on a model or a pilot opens a radial menu with one entry for each mech, for example `Replace Ada [1]`. A new mech
+keeps the pilot and the upgrades of the old mech. A new pilot keeps the mech and its upgrades. The mech tiles open the
+same menu as on the ship.
 
 ## The expedition screen
 
@@ -236,11 +259,12 @@ cargo run --release -p brassblight-render -- --seed 4 --screenshot /tmp/bb.png
 cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --screenshot /tmp/bb.png
 cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --menu 3,-4 --screenshot /tmp/bb.png
 cargo run --release -p brassblight-render -- --market --size 1280x720 --screenshot /tmp/bb.png
+cargo run --release -p brassblight-render -- --ship-menu research --screenshot /tmp/bb.png
 ```
 
-The first command shows the ship screen, and the last command shows the market view. To see the map, use an actions file:
+The first command shows the ship screen. The last two commands show the market view and the menu of `Research`. To see the map, use an actions file:
 the line `launch` alone shows the start of expedition 1. The PNG shows the state after the last action. After the end of
-an expedition this is the result screen; a ship action after it shows the ship screen.
+an expedition this is the result view; a ship action after it, or `--log`, shows the ship screen.
 
 This mode is for the asset reviewer agents. It needs no user input and no display: it does not
 open a window (it works without `DISPLAY` or `WAYLAND_DISPLAY`, for example over SSH), renders
