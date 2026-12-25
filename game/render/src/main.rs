@@ -22,7 +22,7 @@ use brassblight_render::panel::{Click, Style};
 use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
-use brassblight_render::view::{CACHE_SPRITE, Fog, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
+use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
 use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
@@ -284,6 +284,7 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::KeyV => Key::Escape,
         KeyCode::KeyS => Key::Salvage,
         KeyCode::KeyC => Key::Search,
+        KeyCode::KeyB => Key::Absorb,
         KeyCode::KeyF => Key::Repair,
         KeyCode::KeyL => Key::Launch,
         KeyCode::KeyR => Key::Restart,
@@ -421,11 +422,12 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         }
     }
 
-    // Wrecks that are not salvaged and caches that are not searched, also on unseen hexes: above the fog,
-    // below the rings of the legal actions. A steam trap is above a wreck or a cache on the same hex.
+    // Wrecks that are not salvaged, caches that are not searched and full blight pods, also on unseen hexes:
+    // above the fog, below the rings of the legal actions. A steam trap is above the other marks on the same hex.
     let marks = [
         (view.wreck_marks(), WRECK_SPRITE, 0.95),
         (view.cache_marks(), CACHE_SPRITE, 0.95),
+        (view.pod_marks(), POD_SPRITE, 0.95),
         (view.trap_marks(), TRAP_SPRITE, 0.97),
     ];
     for (marks, id, z) in marks {
@@ -626,6 +628,7 @@ mod tests {
     #[test]
     fn m_is_the_market_key_and_p_is_the_planet_key() {
         assert_eq!(key_of(KeyCode::KeyC), Some(Key::Search));
+        assert_eq!(key_of(KeyCode::KeyB), Some(Key::Absorb));
         assert_eq!(key_of(KeyCode::KeyM), Some(Key::Market));
         assert_eq!(key_of(KeyCode::KeyP), Some(Key::Planet));
     }

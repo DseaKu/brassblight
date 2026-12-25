@@ -343,7 +343,7 @@ mod tests {
     fn renderer_ids_have_sprites() {
         let needed = [
             "plain", "scrub", "rock", "ridge", "rubble", "ada", "brask", "cog", "rampart", "ripper", "turned_pilot",
-            "blightling", "brassback", "sporemaw", "gearhorn", "wreck", "cache", "trap", "cursor", "highlight",
+            "blightling", "brassback", "sporemaw", "gearhorn", "wreck", "cache", "trap", "blight_pod", "cursor", "highlight",
         ];
         for id in needed {
             assert!(sprite(id).is_some(), "{id}");

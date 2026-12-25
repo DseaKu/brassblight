@@ -180,6 +180,7 @@ fn the_unit_report_has_the_values_at_the_moment_the_unit_leaves() {
         mutation,
         mutation_level: mutation::level_for(mutation),
         kills,
+        pods: 0,
     };
     let reports = g.unit_reports();
     assert_eq!(
@@ -193,6 +194,6 @@ fn the_unit_report_has_the_values_at_the_moment_the_unit_leaves() {
     assert_eq!([0, 1, 2].map(|i| reports[i].mutation_level), [1, 1, 3]);
     assert_eq!(
         reports[0].to_string(),
-        "Ada [1]: escaped in round 1 | damage taken 7 | mutation 5 (level 1) | kills 1"
+        "Ada [1]: escaped in round 1 | damage taken 7 | mutation 5 (level 1) | kills 1 | pods 0"
     );
 }

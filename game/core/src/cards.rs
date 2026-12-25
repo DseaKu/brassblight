@@ -174,7 +174,8 @@ impl Card {
                  with less than max HP. {WRECK_CARD_TEXT}"
             ),
             Card::Surge => format!(
-                "surge ({cost} AP): this unit gets {SURGE_AP} AP in this turn (also above its max AP). {ITEM_TEXT}"
+                "surge ({cost} AP): {} in this turn (also above its max AP). {ITEM_TEXT}",
+                surge_text()
             ),
             Card::Trap => format!(
                 "trap <q> <r> ({cost} AP): place a steam trap on an adjacent passable hex without a unit and without a \
@@ -203,6 +204,12 @@ impl fmt::Display for Card {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.key())
     }
+}
+
+/// `this unit gets 2 AP (net +1 AP after the cost)`: what a Surge does.
+pub fn surge_text() -> String {
+    let net = SURGE_AP as i32 - Card::Surge.ap_cost() as i32;
+    format!("this unit gets {SURGE_AP} AP (net {net:+} AP after the cost)")
 }
 
 /// `aim, jab` for a list of cards, `empty` for no cards.

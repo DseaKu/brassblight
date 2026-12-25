@@ -134,7 +134,7 @@ fn the_state_shows_the_caches_from_the_start() {
         "also gives the unit +4 HP, up to its max HP",
         "2 caches hold a one-use item (surge and trap, see CARDS): the unit that searches gets 3 uses",
         "one-use item (see SUPPLY CACHES) = 1 AP",
-        "surge (1 AP): this unit gets 2 AP in this turn",
+        "surge (1 AP): this unit gets 2 AP (net +1 AP after the cost) in this turn",
         "trap <q> <r> (1 AP): place a steam trap",
         "boiler = +1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which \
          changes from the next round)",
@@ -313,7 +313,7 @@ fn surge_gives_2_ap_that_do_not_stay() {
     let mut g = open_game();
     g.test_set_items(1, &[Card::Surge]);
     let msg = g.test_act("play surge");
-    assert_eq!(msg, "Ada plays Surge: +2 AP in this turn. AP left: 4.");
+    assert_eq!(msg, "Ada plays Surge: this unit gets 2 AP (net +1 AP after the cost) in this turn. AP left: 4.");
     assert_eq!(g.active_ap(), Some((4, 3)));
     // It works with the last AP, and the turn goes on.
     let mut g = open_game();

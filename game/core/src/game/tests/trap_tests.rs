@@ -550,7 +550,8 @@ fn the_level_event_names_the_carapace_points() {
         let cog = g.test_entity(3);
         g.update_mutation_level(cog);
         for (level, note) in (1..).zip(notes) {
-            let start = format!("Cog reaches mutation level {level}{note}. Choose");
+            let sources = "(mutation 6 = blight 6 + 0 from kills + 0 from pods)";
+            let start = format!("Cog reaches mutation level {level} {sources}{note}. Choose");
             assert!(g.test_event_texts().iter().any(|t| t.starts_with(&start)), "{start}: {:?}", g.test_event_texts());
         }
     }

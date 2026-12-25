@@ -7,7 +7,8 @@
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
-//! one-use items and perks (see `cache`), steam traps that stop enemies (see `trap`), leaps over one hex
+//! one-use items and perks (see `cache`), blight pods that give mutation to the unit that absorbs them (see
+//! `pod`), steam traps that stop enemies (see `trap`), leaps over one hex
 //! (`Action::Leap`), the field repair of a unit (`REPAIR_HP`), the escape device (`Game::escape`), the
 //! results of each squad unit (see `report`), and the outcome (victory, retreat or defeat). Enemy turns run
 //! automatically (see `ai`).
@@ -25,6 +26,7 @@ use crate::map::{HexMap, Terrain};
 use crate::market::{GUNNER_HIT, MECHANIC_REPAIR_HP, Model, Trait, VETERAN_HP, trait_key};
 use crate::mission::Planet;
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
+use crate::pod::{self, POD_BIO, POD_GLYPH, POD_MUTATION, Pod};
 use crate::report::{Fate, UnitReport};
 use crate::rng::Rng;
 use crate::trap::{TRAP_GLYPH, Trap};
@@ -270,6 +272,8 @@ pub enum Action {
     Salvage,
     /// Squad only, on a supply cache that is not searched: take its one-use items or its perk.
     Search,
+    /// Squad only, on a full blight pod: the unit gets `POD_MUTATION` mutation and the squad `POD_BIO` bio material.
+    Absorb,
     /// Squad only: the unit restores up to `REPAIR_HP` HP to itself. Not at full HP, and not with an
     /// awake enemy in sight within `DISCARD_RANGE` of it.
     Repair,
@@ -281,7 +285,7 @@ pub enum Action {
     Escape,
     EndTurn,
     /// Squad only: repeated `move` along the shortest known free path toward a known hex, or toward
-    /// an open wreck or supply cache (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
+    /// an open wreck, supply cache or full pod (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
     /// per step). Never listed in the legal actions; see `Game::act`.
     Go { to: Hex },
 }
@@ -294,6 +298,7 @@ impl Action {
     pub const ATTACK_AP: u32 = 2;
     pub const SALVAGE_AP: u32 = 1;
     pub const SEARCH_AP: u32 = 1;
+    pub const ABSORB_AP: u32 = 1;
     pub const EXTRACT_AP: u32 = 0;
     pub const ESCAPE_AP: u32 = gear::ESCAPE_AP;
     pub const MUTATE_AP: u32 = 0;
@@ -310,6 +315,7 @@ impl Action {
             Action::Leap { .. } => Card::Leap.ap_cost(),
             Action::Salvage => Self::SALVAGE_AP,
             Action::Search => Self::SEARCH_AP,
+            Action::Absorb => Self::ABSORB_AP,
             Action::Repair => REPAIR_AP,
             Action::Mutate { .. } => Self::MUTATE_AP,
             Action::Extract => Self::EXTRACT_AP,
@@ -322,8 +328,8 @@ impl Action {
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
-    /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `play leap <q> <r>`, `salvage`, `search`, `repair`, `mutate <key>`,
-    /// `extract`, `escape` or `end_turn`.
+    /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `play leap <q> <r>`, `salvage`, `search`, `absorb`, `repair`,
+    /// `mutate <key>`, `extract`, `escape` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
@@ -356,6 +362,10 @@ impl Action {
             ["search"] => Ok(Action::Search),
             ["search", ..] => {
                 Err(format!("'{s}': search takes no arguments. Use 'search' on a supply cache ({CACHE_GLYPH})."))
+            }
+            ["absorb"] => Ok(Action::Absorb),
+            ["absorb", ..] => {
+                Err(format!("'{s}': absorb takes no arguments. Use 'absorb' on a full blight pod ({POD_GLYPH})."))
             }
             ["repair"] => Ok(Action::Repair),
             ["repair", ..] => {
@@ -405,10 +415,11 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, \
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, absorb, repair, \
                  mutate, extract, escape, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
-                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'search', 'repair', \
-                 'mutate hide', 'extract', 'escape' or 'end_turn', or 'go 3 -2' to walk toward a known hex, a wreck or a supply cache."
+                 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'search', 'absorb', 'repair', \
+                 'mutate hide', 'extract', 'escape' or 'end_turn', or 'go 3 -2' to walk toward a known hex, a wreck, a supply \
+                 cache or a full pod."
             )),
         }
     }
@@ -428,6 +439,7 @@ impl fmt::Display for Action {
             Action::Leap { to } => write!(f, "play {} {} {}", Card::Leap, to.q, to.r),
             Action::Salvage => write!(f, "salvage"),
             Action::Search => write!(f, "search"),
+            Action::Absorb => write!(f, "absorb"),
             Action::Repair => write!(f, "repair"),
             Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
@@ -448,7 +460,7 @@ pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 A
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
 const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex or of a \
-                       wreck, a supply cache or the seismograph hex of the apex, e.g. 'go 3 -2'.";
+                       wreck, a supply cache, a full pod or the seismograph hex of the apex, e.g. 'go 3 -2'.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -611,7 +623,7 @@ pub struct ActionInfo {
     /// JSON, because the description has it.
     #[serde(skip)]
     pub damage: Option<String>,
-    /// The warning in `description`, word for word: the mutation after a kill, `[wakes ...]`, an Aim
+    /// The warning in `description`, word for word: the mutation after a kill or an `absorb`, `[wakes ...]`, an Aim
     /// without a later attack, the hand that `salvage` discards, what an `escape` loses, and the AP and cards
     /// that `end_turn` loses.
     /// `None` without a warning. For the render mode, like `damage`.
@@ -654,7 +666,7 @@ struct UnitView {
     /// The personal mutation (`Game::mutation`). `null` for enemies, like the next four fields (but a
     /// turned pilot shows its bonuses in `mutations`).
     mutation: Option<u32>,
-    /// The rounds until the unit turns into an enemy without new kills (`Game::turns_in`).
+    /// The rounds until the unit turns into an enemy without new kills or pods (`Game::turns_in`).
     turns_in: Option<u32>,
     /// 0 to 3.
     mutation_level: Option<u32>,
@@ -783,7 +795,7 @@ struct Snapshot {
     turn_order: Vec<Option<u32>>,
     /// Minerals of this expedition (mining and salvage).
     minerals: u32,
-    /// Bio material of this expedition (destroyed Blightlings).
+    /// Bio material of this expedition (destroyed Blightlings and absorbed pods).
     bio: u32,
     /// Apex parts of this expedition (the destroyed apex).
     apex_parts: u32,
@@ -818,6 +830,8 @@ struct Snapshot {
     wrecks: Vec<Wreck>,
     /// All supply caches, searched or not, sorted by hex. The squad knows them from the start.
     caches: Vec<Cache>,
+    /// All blight pods, full or empty, sorted by hex. The squad knows them from the start.
+    pods: Vec<Pod>,
     /// The steam traps on the map, in the order of their placement.
     traps: Vec<Trap>,
     map_radius: i32,
@@ -868,6 +882,8 @@ pub struct Game {
     wrecks: Vec<Wreck>,
     /// The supply caches, sorted by hex (`cache::place` with its own rng).
     caches: Vec<Cache>,
+    /// The blight pods, sorted by hex (`pod::place` with its own rng).
+    pods: Vec<Pod>,
     /// The steam traps on the map, in the order of their placement. A trap leaves the list when it snaps.
     traps: Vec<Trap>,
     /// Enemies destroyed so far.
@@ -1049,9 +1065,12 @@ impl Game {
         // The wrecks use their own rng too. No unit stands on one at the start.
         let mut taken: BTreeSet<Hex> = units.iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
         let wrecks = wreck::place(&map, &taken, &mut wreck::wreck_rng(seed));
-        // The supply caches come last, also with their own rng. A cache is never on a wreck.
+        // The supply caches have their own rng too. A cache is never on a wreck.
         taken.extend(wrecks.iter().map(|w| w.pos));
         let caches = cache::place(&map, &taken, &mut cache::cache_rng(seed));
+        // The blight pods come last, also with their own rng. A pod is never on a wreck or a cache.
+        taken.extend(caches.iter().map(|c| c.pos));
+        let pods = pod::place(&map, &taken, &mut pod::pod_rng(seed));
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
@@ -1083,6 +1102,7 @@ impl Game {
             landing: Self::landing_zone(),
             wrecks,
             caches,
+            pods,
             traps: Vec::new(),
             kills: 0,
             extracted: Vec::new(),
@@ -1229,6 +1249,7 @@ impl Game {
             unit: self.unit(unit).id,
             direction: vision::direction(from, at)?,
             band: apex::band(from.distance(at))?,
+            blocked: from.distance(at) <= VISION_RANGE,
             pos: self.ship_upgrades.contains(&ShipUpgrade::Seismograph).then_some(at),
         })
     }
@@ -1239,7 +1260,8 @@ impl Game {
     }
 
     /// `APEX SIGN: the Brassback is to the NE of Cog [3], 10-12 hexes away` with a newline, or an
-    /// empty string when there is no apex sign. With the seismograph also `; seismograph: at (5, -4)`.
+    /// empty string when there is no apex sign. An apex in the vision range of the squad gets `, hidden by rock
+    /// or ridge` (`ApexSign::blocked`). With the seismograph also `; seismograph: at (5, -4)`.
     fn apex_sign_text(&self) -> String {
         let Some(s) = self.apex_sign() else {
             return String::new();
@@ -1247,7 +1269,8 @@ impl Game {
         let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
         let apex_name = self.apex_name();
         let exact = s.pos.map(|at| format!("; {}: at {at}", ShipUpgrade::Seismograph)).unwrap_or_default();
-        format!("APEX SIGN: the {apex_name} is to the {} of {who}, {} hexes away{exact}\n", s.direction, s.band)
+        let blocked = if s.blocked { ", hidden by rock or ridge" } else { "" };
+        format!("APEX SIGN: the {apex_name} is to the {} of {who}, {} hexes away{blocked}{exact}\n", s.direction, s.band)
     }
 
     /// True when the squad knows where unit `e` is: squad units always, enemies only on a visible hex.
@@ -1366,20 +1389,21 @@ impl Game {
     }
 
     /// The personal mutation of a squad unit: the blight level plus `KILL_MUTATION` for each enemy
-    /// the unit destroyed itself. `None` for enemies (turned pilots too).
+    /// the unit destroyed itself and `POD_MUTATION` for each pod it absorbed. `None` for enemies (turned
+    /// pilots too).
     pub fn mutation(&self, e: Entity) -> Option<u32> {
-        self.world.get::<Mutation>(e).filter(|_| !self.is_turned(e)).map(|m| self.blight + KILL_MUTATION * m.kills)
+        self.world.get::<Mutation>(e).filter(|_| !self.is_turned(e)).map(|m| self.blight + m.own())
     }
 
-    /// Rounds until the mutation of squad unit `e` is at `TURN_LIMIT` with the kills it has now;
-    /// 0 at the limit. Each kill brings the limit `KILL_MUTATION` rounds nearer.
+    /// Rounds until the mutation of squad unit `e` is at `TURN_LIMIT` with the kills and pods it has now;
+    /// 0 at the limit. Each kill brings the limit `KILL_MUTATION` rounds nearer, and each pod `POD_MUTATION`.
     fn rounds_until_limit(&self, e: Entity) -> u32 {
-        let kills = self.world.get::<Mutation>(e).map_or(0, |m| m.kills);
-        self.rounds_until_blight(TURN_LIMIT.saturating_sub(KILL_MUTATION * kills))
+        let own = self.world.get::<Mutation>(e).map_or(0, Mutation::own);
+        self.rounds_until_blight(TURN_LIMIT.saturating_sub(own))
     }
 
     /// The rounds from now until squad unit `e` turns into an enemy, at the start of its turn, with the kills
-    /// it has now: until its mutation is at `TURN_LIMIT` (`rounds_until_limit`), or until its next turn when
+    /// and pods it has now: until its mutation is at `TURN_LIMIT` (`rounds_until_limit`), or until its next turn when
     /// that is later (this round when its turn is still to come, else the next round). 0 = in this round.
     /// `None` for enemies.
     pub fn turns_in(&self, e: Entity) -> Option<u32> {
@@ -1400,8 +1424,17 @@ impl Game {
     /// turns at its next turn (also because of the blight rise at the next round start): `[a kill gives
     /// Ada mutation 15: Ada turns at the start of its next turn, before it can act]`. Else `None`.
     fn kill_warning(&self, me: Entity, target: Entity, damage: u32) -> Option<String> {
-        let now = self.mutation(me).filter(|_| damage >= self.vitals(target).hp)?;
-        let after = now + KILL_MUTATION;
+        if damage < self.vitals(target).hp {
+            return None;
+        }
+        self.mutation_warning(me, KILL_MUTATION, "a kill")
+    }
+
+    /// The warning when `cause` (`a kill`, `this pod`) gives `gain` mutation to squad unit `me`, the active unit
+    /// (see `kill_warning`). `None` when the new mutation is below `MUTATION_LIMIT`.
+    fn mutation_warning(&self, me: Entity, gain: u32, cause: &str) -> Option<String> {
+        let now = self.mutation(me)?;
+        let after = now + gain;
         if after < MUTATION_LIMIT {
             return None;
         }
@@ -1422,7 +1455,7 @@ impl Game {
             }
             parts.push(format!("{name} turns at the start of its next turn, before it can act"));
         }
-        Some(format!("[a kill gives {name} mutation {after}: {}]", parts.join(", ")))
+        Some(format!("[{cause} gives {name} mutation {after}: {}]", parts.join(", ")))
     }
 
     /// The effect of `bonus` for the active unit `e` in the action list. Regrowth shows the mutation
@@ -1464,8 +1497,8 @@ impl Game {
         self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
     }
 
-    /// `mutation 5/15, turns in 10 rounds without kills (level 1, next at 6)`, for the UNITS line of a squad
-    /// unit (the rounds: `turns_in`). From `MUTATION_LIMIT` on: `mutation 13, turns in 2 rounds without kills
+    /// `mutation 5/15, turns in 10 rounds without kills or pods (level 1, next at 6)`, for the UNITS line of a squad
+    /// unit (the rounds: `turns_in`). From `MUTATION_LIMIT` on: `mutation 13, turns in 2 rounds without kills or pods
     /// (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16, turns in 1 round (unstable,
     /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
     /// `; Regrowth is off`. An open offer adds the number of bonuses that the unit can choose now, one
@@ -1475,8 +1508,8 @@ impl Game {
             return String::new();
         };
         let level = mutation::level_for(value);
-        // At the limit a kill makes no difference.
-        let without = if value < TURN_LIMIT { " without kills" } else { "" };
+        // At the limit a kill or a pod makes no difference.
+        let without = if value < TURN_LIMIT { " without kills or pods" } else { "" };
         let turns = match self.turns_in(e).unwrap_or(0) {
             0 => "turns in this round".to_string(),
             1 => format!("turns in 1 round{without}"),
@@ -1503,13 +1536,15 @@ impl Game {
     }
 
     /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
-    /// new level is logged; it opens an offer when none is open (one offer at a time).
+    /// new level is logged with the sources of the mutation (`mutation_sources`); it opens an offer when none is
+    /// open (one offer at a time).
     fn update_mutation_level(&mut self, e: Entity) {
         let reached = self.mutation(e).map_or(0, mutation::level_for);
         let carapace = self.planet.apex().carapace;
+        let sources = self.mutation_sources(e);
         while let Some(mut m) = self.world.get_mut::<Mutation>(e).filter(|m| m.level < reached) {
             m.level += 1;
-            let head = format!("reaches mutation level {}{}", m.level, Self::carapace_level_note(m.level, carapace));
+            let head = format!("reaches mutation level {} {sources}{}", m.level, Self::carapace_level_note(m.level, carapace));
             let text = if m.draw_offer(&mut self.offer_rng) {
                 format!("{head}. Choose: {}.", m.offer_actions())
             } else {
@@ -1519,6 +1554,20 @@ impl Game {
             let name = self.unit(e).name.clone();
             self.log(format!("{name} {text} {}", Self::choice_note(&name)));
         }
+    }
+
+    /// `(mutation 3 = blight 3 + 0 from kills + 0 from pods)`: where the mutation of squad unit `e` comes from.
+    /// Empty for enemies.
+    fn mutation_sources(&self, e: Entity) -> String {
+        let (Some(value), Some(m)) = (self.mutation(e), self.world.get::<Mutation>(e)) else {
+            return String::new();
+        };
+        format!(
+            "(mutation {value} = blight {} + {} from kills + {} from pods)",
+            self.blight,
+            m.from_kills(),
+            m.from_pods()
+        )
     }
 
     /// ` (its hits now ignore 1 carapace point)`: what the new mutation `level` of a unit does against an apex
@@ -1538,18 +1587,24 @@ impl Game {
         format!("{name} chooses in the turn of {name} ({} AP).", Action::MUTATE_AP)
     }
 
+    /// `5/15`, or `15 (limit 15: Ada turns into an enemy at the start of its next turn)`: the mutation of squad
+    /// unit `e` in the event of a kill or an absorbed pod.
+    fn new_mutation_text(&self, e: Entity) -> String {
+        let value = self.mutation(e).unwrap_or(0);
+        if value < TURN_LIMIT {
+            return format!("{value}/{TURN_LIMIT}");
+        }
+        let name = &self.unit(e).name;
+        format!("{value} (limit {TURN_LIMIT}: {name} turns into an enemy at the start of its next turn)")
+    }
+
     /// A kill of squad unit `e` (the last hit): +`KILL_MUTATION` mutation for this unit only.
     fn count_kill(&mut self, e: Entity) {
         let Some(mut m) = self.world.get_mut::<Mutation>(e) else {
             return;
         };
         m.kills += 1;
-        let (name, value) = (self.unit(e).name.clone(), self.mutation(e).unwrap_or(0));
-        let value = if value < TURN_LIMIT {
-            format!("{value}/{TURN_LIMIT}")
-        } else {
-            format!("{value} (limit {TURN_LIMIT}: {name} turns into an enemy at the start of its next turn)")
-        };
+        let (name, value) = (self.unit(e).name.clone(), self.new_mutation_text(e));
         self.log(format!("{name} gets {KILL_MUTATION:+} mutation for the kill: mutation {value}."));
         self.update_mutation_level(e);
     }
@@ -1673,8 +1728,8 @@ impl Game {
         (self.damage_on(attacker, target, blow.damage), self.carapace_note(attacker, target, blow.damage))
     }
 
-    /// `BLIGHT 8/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into
-    /// an enemy at mutation 15)`. Before the first rise: `BLIGHT 0/15 (starts to rise in round 6, then rises each
+    /// `BLIGHT 8/15 (rises each round; mutation of a squad unit = blight + 2 per own kill + 3 per absorbed pod; a
+    /// unit turns into an enemy at mutation 15)`. Before the first rise: `BLIGHT 0/15 (starts to rise in round 6, then rises each
     /// round; ...)`. Or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
     /// of its turn)` at the limit.
     fn blight_text(&self) -> String {
@@ -1691,7 +1746,7 @@ impl Game {
             };
             format!(
                 "BLIGHT {}/{TURN_LIMIT} ({start}rises each round; mutation of a squad unit = blight + {KILL_MUTATION} per own \
-                 kill; a unit turns into an enemy at mutation {TURN_LIMIT})",
+                 kill + {POD_MUTATION} per absorbed pod; a unit turns into an enemy at mutation {TURN_LIMIT})",
                 self.blight
             )
         }
@@ -2087,6 +2142,7 @@ impl Game {
             mutation,
             mutation_level: mutation::level_for(mutation),
             kills: self.world.get::<Mutation>(e).map_or(0, |m| m.kills),
+            pods: self.world.get::<Mutation>(e).map_or(0, |m| m.pods),
         });
     }
 
@@ -2599,6 +2655,19 @@ impl Game {
                     None => reasons.push(format!("{name} at {here} is not on a supply cache (see the CACHES line)")),
                 }
             }
+            Action::Absorb => {
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot absorb");
+                }
+                if ap < Action::ABSORB_AP {
+                    reasons.push(format!("{name} has {ap} AP, an absorb needs {}", Action::ABSORB_AP));
+                }
+                match self.pod_at(here) {
+                    Some(p) if p.absorbed => reasons.push(format!("the blight pod at {here} is already empty")),
+                    Some(_) => {}
+                    None => reasons.push(format!("{name} at {here} is not on a blight pod (see the PODS line)")),
+                }
+            }
             Action::Repair => reasons = self.repair_problems(e),
             Action::Mutate { bonus } => {
                 if self.unit(e).faction != Faction::Squad {
@@ -2806,6 +2875,13 @@ impl Game {
         self.sites_line("CACHES", self.caches.iter().map(part).collect())
     }
 
+    /// `PODS: (5, -2) full, 5 hexes E of Ada [1]; (-3, 7) empty` with a newline, like `wrecks_text`. Empty when the
+    /// game is over.
+    fn pods_text(&self) -> String {
+        let part = |p: &Pod| if p.absorbed { format!("{} empty", p.pos) } else { self.site_text(p.pos, "full") };
+        self.sites_line("PODS", self.pods.iter().map(part).collect())
+    }
+
     /// `TRAPS: (2, -1) placed by Ada [1]; (4, 0) placed by Cog [3]` with a newline. Empty without a trap and
     /// when the game is over.
     fn traps_text(&self) -> String {
@@ -2898,7 +2974,7 @@ impl Game {
         false
     }
 
-    /// The line of the wrecks, caches or traps. Empty without `parts` and when the game is over.
+    /// The line of the wrecks, caches, pods or traps. Empty without `parts` and when the game is over.
     fn sites_line(&self, name: &str, parts: Vec<String>) -> String {
         if parts.is_empty() || self.outcome.is_some() {
             return String::new();
@@ -2906,7 +2982,7 @@ impl Game {
         format!("{name}: {}\n", parts.join("; "))
     }
 
-    /// `(5, -2) harpoon, 5 hexes E of Ada [1]`: the hex and content of an open wreck or cache, and the way
+    /// `(5, -2) harpoon, 5 hexes E of Ada [1]`: the hex and content of an open wreck, cache or pod, and the way
     /// from the nearest squad unit (tie: lowest id).
     fn site_text(&self, at: Hex, content: &str) -> String {
         let head = format!("{at} {content}");
@@ -2938,10 +3014,45 @@ impl Game {
         self.cache_at(h).is_some_and(|c| !c.searched)
     }
 
-    /// True for a hex that `go` accepts also when it is unseen: an open wreck, an open supply cache, or the hex
-    /// of the apex that the seismograph shows.
+    /// The blight pods, full or empty, sorted by hex.
+    pub fn pods(&self) -> &[Pod] {
+        &self.pods
+    }
+
+    /// The blight pod on hex `h`, full or empty.
+    fn pod_at(&self, h: Hex) -> Option<&Pod> {
+        self.pods.iter().find(|p| p.pos == h)
+    }
+
+    /// True when a full blight pod is on hex `h`.
+    fn is_full_pod(&self, h: Hex) -> bool {
+        self.pod_at(h).is_some_and(|p| !p.absorbed)
+    }
+
+    /// The active squad unit absorbs the blight pod under it: `POD_MUTATION` mutation for this unit and `POD_BIO`
+    /// bio material for the squad. The pod is empty after that. A new mutation level opens an offer.
+    fn absorb(&mut self) -> String {
+        let e = self.active_unit();
+        let (name, here) = (self.unit(e).name.clone(), self.pos(e));
+        self.pods.iter_mut().find(|p| p.pos == here).expect("a legal absorb has a pod").absorbed = true;
+        let ap = self.spend_ap(e, Action::ABSORB_AP);
+        self.world.get_mut::<Mutation>(e).expect("a squad unit").pods += 1;
+        self.materials.bio += POD_BIO;
+        let msg = format!(
+            "{name} absorbs the blight pod at {here}: {POD_MUTATION:+} mutation, mutation {}; {POD_BIO:+} bio material. \
+             Squad bio material: {}. AP left: {ap}.",
+            self.new_mutation_text(e),
+            self.materials.bio
+        );
+        self.log(msg.clone());
+        self.update_mutation_level(e);
+        msg
+    }
+
+    /// True for a hex that `go` accepts also when it is unseen: an open wreck, an open supply cache, a full pod,
+    /// or the hex of the apex that the seismograph shows.
     fn is_open_site(&self, h: Hex) -> bool {
-        self.is_open_wreck(h) || self.is_open_cache(h) || self.seismograph_hex() == Some(h)
+        self.is_open_wreck(h) || self.is_open_cache(h) || self.is_full_pod(h) || self.seismograph_hex() == Some(h)
     }
 
     /// The active squad unit searches the supply cache under it. It gets the uses of a one-use item (the piles
@@ -3035,7 +3146,7 @@ impl Game {
     /// there is no such walk. The path is the shortest one found by a breadth-first search in
     /// `Hex::neighbors` order (ties are deterministic) over known hexes (visible or remembered)
     /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is an open wreck,
-    /// an open supply cache or the seismograph hex, it may be unseen, and the search treats every unseen hex as
+    /// an open supply cache, a full pod or the seismograph hex, it may be unseen, and the search treats every unseen hex as
     /// open (it never reads the terrain of an unseen hex). Only known things are named in the reason.
     fn go_path(&self, to: Hex) -> Result<Vec<Hex>, String> {
         let e = self.active_unit();
@@ -3087,7 +3198,7 @@ impl Game {
         Ok(path)
     }
 
-    /// Why `go` finds no path to the free hex `to` (known, or an open wreck or cache: then unseen hexes are open).
+    /// Why `go` finds no path to the free hex `to` (known, or an open wreck, cache or pod: then unseen hexes are open).
     /// Each check lifts one kind of block of the `go` search; the first check that opens a path gives the reason: units in sight,
     /// ridges, hexes not seen yet, then rock. With no single reason the general text.
     /// Uses only what the squad knows (known terrain, units in sight). One short sentence.
@@ -3129,7 +3240,7 @@ impl Game {
         self.go_search_with(e, false)
     }
 
-    /// The `go` search from unit `e`. With `through_unseen` (the way to a wreck or a cache) every unseen hex is
+    /// The `go` search from unit `e`. With `through_unseen` (the way to a wreck, a cache or a pod) every unseen hex is
     /// open, whatever its terrain is: the terrain of an unseen hex is never read.
     fn go_search_with(&self, e: Entity, through_unseen: bool) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
         let open = |h: Hex| match self.fog.sight(h) {
@@ -3503,6 +3614,9 @@ impl Game {
         if ap >= Action::SEARCH_AP && self.unit(e).faction == Faction::Squad && self.is_open_cache(here) {
             out.push(Action::Search);
         }
+        if ap >= Action::ABSORB_AP && self.unit(e).faction == Faction::Squad && self.is_full_pod(here) {
+            out.push(Action::Absorb);
+        }
         // Only squad units repair, so enemies and turned pilots never get it.
         if self.can_repair(e) {
             out.push(Action::Repair);
@@ -3665,6 +3779,17 @@ impl Game {
                                 heal(",")
                             ),
                         }
+                    }
+                    Action::Absorb => {
+                        mark = self.mutation_warning(me, POD_MUTATION, "this pod");
+                        let name = &self.unit(me).name;
+                        let now = self.mutation(me).unwrap_or(0);
+                        format!(
+                            "Absorb the blight pod: {name} gets {POD_MUTATION:+} mutation for this expedition ({now} -> {}). \
+                             This gives power and costs time: {name} turns into an enemy earlier. {POD_BIO:+} squad bio \
+                             material.",
+                            now + POD_MUTATION
+                        )
                     }
                     Action::Repair => format!(
                         "Repair {}: {:+} HP (HP {}/{} now).",
@@ -4169,7 +4294,7 @@ impl Game {
                     Card::Surge => {
                         let ap = self.spend_ap(e, card.ap_cost()) + SURGE_AP;
                         self.world.get_mut::<Vitals>(e).expect("vitals").ap = ap;
-                        let msg = format!("{name} plays Surge: {SURGE_AP:+} AP in this turn. AP left: {ap}.");
+                        let msg = format!("{name} plays Surge: {} in this turn. AP left: {ap}.", cards::surge_text());
                         self.log(msg.clone());
                         msg
                     }
@@ -4198,6 +4323,7 @@ impl Game {
             }
             Action::Salvage => self.salvage(),
             Action::Search => self.search(),
+            Action::Absorb => self.absorb(),
             Action::Repair => self.repair(),
             Action::Mutate { bonus } => self.mutate(bonus),
             Action::Extract => self.extract(),
@@ -4531,8 +4657,9 @@ impl Game {
              (0, 0) and does not attack; it does not count as an awake enemy for the card discard. It starts to hunt when \
              a squad unit comes within {} hexes of it or when it is damaged, and then it hunts the squad for the rest of \
              the game. {range}{carapace} While it is alive and out of sight, the APEX SIGN line gives its direction (sectors \
-             as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. With the \
-             ship upgrade {} this line also gives the exact hex, for example 'seismograph: at (5, -4)', and 'go q r' \
+             as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. ', hidden by \
+             rock or ridge' in this line: the apex is at most {VISION_RANGE} hexes from this unit, but the terrain \
+             blocks the line of sight. With the ship upgrade {} this line also gives the exact hex, for example 'seismograph: at (5, -4)', and 'go q r' \
              accepts this hex, also when it is unseen.\n",
             kind.hp,
             kind.damage,
@@ -4601,6 +4728,23 @@ impl Game {
         )
     }
 
+    /// `BLIGHT PODS: ...`: the pods, the absorb action and its price, built from the constants.
+    fn pod_rules() -> String {
+        format!(
+            "BLIGHT PODS: {} blight pods grow {} to {} hexes from (0, 0) (map '{POD_GLYPH}'). The PODS line shows each \
+             one from the start: its hex, its state (full or empty), and the distance and direction from the nearest \
+             squad unit. 'go q r' accepts the hex of a full pod, like a wreck. On a full pod, 'absorb' ({} AP, squad only, \
+             one time for each pod) gives the unit {POD_MUTATION:+} mutation for this expedition and the squad \
+             {POD_BIO:+} bio material. This is a choice: absorb gives power and costs time. The unit reaches its next \
+             mutation level earlier, but it also turns into an enemy earlier. A pod does not block movement, and \
+             enemies ignore it.\n",
+            pod::POD_COUNT,
+            pod::POD_MIN_DISTANCE,
+            pod::POD_MAX_DISTANCE,
+            Action::ABSORB_AP
+        )
+    }
+
     /// `BLIGHT: ...`, `TURNING: ...` and `MUTATION: ...`: the mutation clock, the complete mutation and
     /// the personal mutation, built from the constants.
     fn blight_rules() -> String {
@@ -4611,13 +4755,14 @@ impl Game {
              next round, or before the unit can reach the landing zone. Extracted units are safe.\n\
              TURNING: from mutation {MUTATION_LIMIT} on a unit is unstable: Regrowth stops. A squad unit whose mutation \
              is {TURN_LIMIT} or more at the start of its own turn turns into an enemy, and the squad loses it (at blight \
-             {TURN_LIMIT} this is every squad unit; a unit with kills turns earlier). A kill during a turn does not turn \
+             {TURN_LIMIT} this is every squad unit; a unit with kills or pods turns earlier). A kill or an absorb during a turn does not turn \
              the unit at once: it can still act and extract in that turn. A turned pilot (for example 'Turned Ada [1]', \
              map 'X', 'Y' or 'Z' for id 1, 2 or 3) stays on its hex and acts at once. It keeps its HP, damage, range, \
              speed, AP, trait and bonuses (but Regrowth is off), has no cards, gives no sight to the squad, and hunts like \
              other awake enemies. The squad can attack it, and its kill counts as a normal kill.\n\
              MUTATION: the mutation of a squad unit (see UNITS) = the blight level, and {KILL_MUTATION} more for each \
-             enemy that the unit destroyed itself (the last hit counts, also a jab). At mutation {} the unit reaches \
+             enemy that the unit destroyed itself (the last hit counts, also a jab), and {POD_MUTATION} more for each \
+             blight pod that it absorbed. At mutation {} the unit reaches \
              a mutation level. Each level gives one bonus: the unit gets an offer of {} different bonuses, and \
              'mutate <key>' chooses one ({} AP, only for the active unit, only a key in its offer; the offer stays \
              until the unit chooses). Each unit can have each bonus one time. Bonuses: {}.\n",
@@ -4635,7 +4780,7 @@ impl Game {
         let apex_name = self.apex_name();
         format!(
             "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling = {:+} bio material (a turned \
-             pilot gives none); the destroyed {apex_name} = {:+} apex parts. They go to the ship only when at least 1 \
+             pilot gives none); an absorbed blight pod = {POD_BIO:+} bio material; the destroyed {apex_name} = {:+} apex parts. They go to the ship only when at least 1 \
              unit extracts at the landing zone: an escape alone does not carry them, and a DEFEAT loses them. On the ship they pay analysis, research, mech upgrades, new mechs and new pilots. \
              A mech without a line 'upgrades' in UNITS has no upgrades.\n",
             Self::MINERALS_PER_ROCK,
@@ -4777,6 +4922,7 @@ impl Game {
             blight_warnings: self.blight_warnings(),
             wrecks: self.wrecks.clone(),
             caches: self.caches.clone(),
+            pods: self.pods.clone(),
             traps: self.traps.clone(),
             map_radius: self.map.radius,
             vision_range: VISION_RANGE,
@@ -4807,7 +4953,8 @@ impl Game {
     }
 
     /// The text-map glyph of hex `h`: a unit in sight, else `T` on a steam trap, else `W` on a wreck that is not salvaged (also
-    /// on an unseen hex), else `C` on a supply cache that is not searched (also unseen), else `L` on the landing zone, else the terrain (full glyph when visible,
+    /// on an unseen hex), else `C` on a supply cache that is not searched (also unseen), else `*` on a full
+    /// blight pod (also unseen), else `L` on the landing zone, else the terrain (full glyph when visible,
     /// remembered glyph when remembered), else a space (unseen).
     fn map_glyph(&self, h: Hex) -> char {
         if let Some(e) = self.unit_at(h).filter(|e| self.in_sight(*e)) {
@@ -4821,6 +4968,9 @@ impl Game {
         }
         if self.is_open_cache(h) {
             return CACHE_GLYPH;
+        }
+        if self.is_full_pod(h) {
+            return POD_GLYPH;
         }
         if self.is_landing(h) {
             return 'L';
@@ -4888,7 +5038,7 @@ impl Game {
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
              into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE, a \
-             supply cache, see SUPPLY CACHES, and the seismograph hex, see APEX; it never plays a leap); \
+             supply cache, see SUPPLY CACHES, a full pod, see BLIGHT PODS, and the seismograph hex, see APEX; it never plays a leap); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -4905,6 +5055,8 @@ impl Game {
              salvage = {} AP, squad only, on a wreck ({WRECK_GLYPH}) that is not salvaged (see WRECK SALVAGE); \
              search = {} AP, squad only, on a supply cache ({CACHE_GLYPH}) that is not searched: gives one-use items or a \
              perk, and HP (see SUPPLY CACHES); \
+             absorb = {} AP, squad only, on a full blight pod ({POD_GLYPH}): {POD_MUTATION:+} mutation for this unit and \
+             {POD_BIO:+} squad bio material (see BLIGHT PODS); \
              repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself (a pilot \
              with the trait mechanic: up to {MECHANIC_REPAIR_HP} HP), not above its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
              unit; a dormant enemy and a roaming apex are not awake, so they do not stop a repair; \
@@ -4931,6 +5083,7 @@ impl Game {
             Action::ATTACK_AP,
             Action::SALVAGE_AP,
             Action::SEARCH_AP,
+            Action::ABSORB_AP,
             Action::MUTATE_AP,
             Action::EXTRACT_AP,
             Action::ESCAPE_AP
@@ -4943,6 +5096,7 @@ impl Game {
         out += &self.apex_rules();
         out += &self.wreck_rules();
         out += &self.cache_rules();
+        out += &Self::pod_rules();
         out += &Self::blight_rules();
         out += &self.material_rules();
         out += &format!(
@@ -5056,6 +5210,8 @@ impl Game {
         out += &self.wrecks_text();
         // The supply caches, known from the start too.
         out += &self.caches_text();
+        // The blight pods, known from the start too.
+        out += &self.pods_text();
         // The steam traps; no line without one.
         out += &self.traps_text();
 
@@ -5067,7 +5223,8 @@ impl Game {
              b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
              {apex_name} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
              not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH})   {CACHE_GLYPH} supply cache, not searched \
-             (passable, not a ridge; a unit on it hides the {CACHE_GLYPH})   {TRAP_GLYPH} steam trap of the squad (see TRAPS; \
+             (passable, not a ridge; a unit on it hides the {CACHE_GLYPH})   {POD_GLYPH} full blight \
+             pod (passable, not a ridge; a unit on it hides the {POD_GLYPH})   {TRAP_GLYPH} steam trap of the squad (see TRAPS; \
              a unit on it hides the {TRAP_GLYPH}); the UNITS list shows the terrain under each unit; \
              repair ({REPAIR_AP} AP, {:+} HP for the active unit itself) needs no special hex\n",
             active.map_or(REPAIR_HP, |e| self.repair_max(e))
@@ -5458,6 +5615,7 @@ impl Game {
             landing: self.landing.clone(),
             wrecks: self.wrecks.clone(),
             caches: self.caches.clone(),
+            pods: self.pods.clone(),
             traps: self.traps.clone(),
             kills: self.kills,
             extracted: self.extracted.clone(),
@@ -5506,6 +5664,9 @@ mod tests {
 
     /// Slices 18 and 19: supply caches, `search`, surge, items, perks, `ActionInfo::warning`.
     mod cache_tests;
+
+    /// Slice 23: blight pods, `absorb`, the sources of a new mutation level.
+    mod pod_tests;
 
     /// Slice 20: steam traps, the carapace text of a new mutation level.
     mod trap_tests;
@@ -6838,6 +6999,7 @@ mod tests {
             "play harpoon 10",
             "play patch 2",
             "salvage",
+            "absorb",
             "repair",
             "extract",
         ];
@@ -6855,7 +7017,8 @@ mod tests {
             let err = Action::parse(s).unwrap_err();
             assert!(
                 err.contains(
-                    "move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, escape, end_turn"
+                    "move, climb, mine, flank, go, attack, play, salvage, search, absorb, repair, mutate, extract, escape, \
+                     end_turn"
                 ),
                 "{err}"
             );
@@ -7351,8 +7514,8 @@ mod tests {
             lines[0],
             format!(
                 "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0 | APEX roaming | BLIGHT \
-                 0/15 (starts to rise in round 6, then rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy \
-                 at mutation 15)",
+                 0/15 (starts to rise in round 6, then rises each round; mutation of a squad unit = blight + 2 per own kill + 3 \
+                 per absorbed pod; a unit turns into an enemy at mutation 15)",
                 d.draw.len()
             )
         );
@@ -7595,7 +7758,7 @@ mod tests {
             Action::Flank { .. } => 3,
             Action::Attack { .. } => 4,
             Action::Play { .. } | Action::PlaceTrap { .. } | Action::Leap { .. } => 5,
-            Action::Salvage | Action::Search => 6,
+            Action::Salvage | Action::Search | Action::Absorb => 6,
             Action::Repair => 7,
             Action::Escape | Action::Extract => 8,
             Action::EndTurn => 9,
@@ -8607,7 +8770,8 @@ mod tests {
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
         let verbs =
-            "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, escape, end_turn.";
+            "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, absorb, repair, mutate, extract, escape, \
+             end_turn.";
         assert!(err.contains(verbs), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
@@ -8952,7 +9116,7 @@ mod tests {
         assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
 
         // Right after SQUAD MATERIALS: the header, one line per enemy by id, the SIGNS or FAR SIGN line
-        // of the hidden enemies, the WRECKS and CACHES lines, a blank line, MAP.
+        // of the hidden enemies, the WRECKS, CACHES and PODS lines, a blank line, MAP.
         let minerals = lines.iter().position(|l| l.starts_with("SQUAD MATERIALS:")).expect("SQUAD MATERIALS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(minerals < header && header < map, "{text}");
@@ -8962,7 +9126,8 @@ mod tests {
         assert!(lines[header + 4].starts_with(sign), "{text}");
         assert!(lines[header + 5].starts_with("WRECKS: "), "{text}");
         assert!(lines[header + 6].starts_with("CACHES: "), "{text}");
-        assert_eq!(lines[header + 7..map], [""], "{text}");
+        assert!(lines[header + 7].starts_with("PODS: "), "{text}");
+        assert_eq!(lines[header + 8..map], [""], "{text}");
 
         // JSON: one entry per living enemy, by id.
         let snap = g.snapshot();
@@ -9859,8 +10024,8 @@ mod tests {
             }
             let start = if g.round() <= 5 { "starts to rise in round 6, then " } else { "" };
             let header = format!(
-                "BLIGHT {level}/15 ({start}rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns \
-                 into an enemy at mutation 15)"
+                "BLIGHT {level}/15 ({start}rises each round; mutation of a squad unit = blight + 2 per own kill + 3 per \
+                 absorbed pod; a unit turns into an enemy at mutation 15)"
             );
             assert!(first.ends_with(&header), "{first}");
             let json = g.snapshot();
@@ -9872,8 +10037,8 @@ mod tests {
         let texts = g.test_event_texts();
         assert!(
             texts.contains(
-                &"The blight grows: BLIGHT 1/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a \
-                  unit turns into an enemy at mutation 15)."
+                &"The blight grows: BLIGHT 1/15 (rises each round; mutation of a squad unit = blight + 2 per own kill + 3 \
+                  per absorbed pod; a unit turns into an enemy at mutation 15)."
             ),
             "{texts:?}"
         );
@@ -10261,6 +10426,7 @@ mod tests {
             "WRECK SALVAGE:",
             "SUPPLY CACHES:",
             "STEAM TRAP:",
+            "BLIGHT PODS:",
             "BLIGHT:",
             "TURNING:",
             "MUTATION:",

@@ -1,7 +1,7 @@
 //! Personal mutation: the leveling system of a run.
 //!
 //! The mutation of a squad unit is the shared blight level plus `KILL_MUTATION` for each of its own
-//! kills. At each value in `MUTATION_LEVELS` the unit reaches a mutation level and gets an offer of
+//! kills and `POD_MUTATION` for each blight pod that it absorbed (see `pod`). At each value in `MUTATION_LEVELS` the unit reaches a mutation level and gets an offer of
 //! `OFFER_SIZE` different bonuses that it does not have. It picks one with `mutate <key>` (0 AP).
 //! From `MUTATION_LIMIT` (see `game`) on the unit is unstable, and at `TURN_LIMIT` it turns into an
 //! enemy at the start of its turn.
@@ -9,6 +9,7 @@
 //! This module has the bonuses, the levels and the offer draw. `Game` applies them.
 
 use crate::game::MUTATION_LIMIT;
+use crate::pod::POD_MUTATION;
 use crate::rng::Rng;
 use bevy_ecs::prelude::Component;
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,8 @@ pub fn next_level_at(mutation: u32) -> Option<u32> {
 pub struct Mutation {
     /// Enemies this unit destroyed itself.
     pub kills: u32,
+    /// Blight pods this unit absorbed.
+    pub pods: u32,
     /// The highest level the unit has reached (and that the log has shown).
     pub level: u32,
     /// The chosen bonuses, in the order of the choices. One for each used level.
@@ -150,6 +153,21 @@ pub struct Mutation {
 }
 
 impl Mutation {
+    /// The part of the mutation that comes from the kills.
+    pub fn from_kills(&self) -> u32 {
+        KILL_MUTATION * self.kills
+    }
+
+    /// The part of the mutation that comes from the absorbed pods.
+    pub fn from_pods(&self) -> u32 {
+        POD_MUTATION * self.pods
+    }
+
+    /// The part of the mutation that does not come from the blight.
+    pub fn own(&self) -> u32 {
+        self.from_kills() + self.from_pods()
+    }
+
     pub fn has(&self, bonus: Bonus) -> bool {
         self.bonuses.contains(&bonus)
     }

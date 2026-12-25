@@ -21,6 +21,8 @@ pub enum Key {
     Salvage,
     /// `C`: search the supply cache under the active unit.
     Search,
+    /// `B`: absorb the blight pod under the active unit.
+    Absorb,
     /// `F` (field repair): the active unit restores HP to itself.
     Repair,
     /// `Q`, `W` and `T` (`MUTATE_KEYS`): bonus 1, 2 and 3 of the open mutation offer of the active unit.
@@ -122,7 +124,7 @@ pub fn far_move(active: Option<Hex>, hex: Hex) -> Option<Action> {
 /// (`UnitView::playable`) and the legal actions. Card keys use the slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
 /// legal. `X` extracts only when `extract` is legal, `V` escapes only when `escape` is legal, `S` salvages only when `salvage` is legal, `C`
-/// searches only when `search` is legal, `F`
+/// searches only when `search` is legal, `B` absorbs only when `absorb` is legal, `F`
 /// repairs only when `repair` is legal. `Q`, `W` and `T` take a bonus of the open offer (`offered`).
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
@@ -142,6 +144,11 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
         Key::Search => KeyCommand::Nothing(
             "Search works only on a supply cache (C) that is not searched, with 1 AP or more.".to_string(),
         ),
+        Key::Absorb if legal.contains(&Action::Absorb) => KeyCommand::Act(Action::Absorb),
+        Key::Absorb => KeyCommand::Nothing(format!(
+            "Absorb works only on a full blight pod (*), with {} AP or more.",
+            Action::ABSORB_AP
+        )),
         Key::Repair if legal.contains(&Action::Repair) => KeyCommand::Act(Action::Repair),
         Key::Repair => KeyCommand::Nothing(format!(
             "Repair works only with {REPAIR_AP} AP or more, below max HP, and with no awake enemy in sight within \
@@ -240,6 +247,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
         }
         Action::Salvage => Some("key S".to_string()),
         Action::Search => Some("key C".to_string()),
+        Action::Absorb => Some("key B".to_string()),
         Action::Repair => Some("key F".to_string()),
         Action::Extract => Some("key X".to_string()),
         Action::Escape => Some("key V".to_string()),
@@ -416,6 +424,17 @@ mod tests {
     }
 
     #[test]
+    fn key_b_absorbs_only_when_legal() {
+        let legal = vec![Action::Move { to: h(0, -1) }, Action::Absorb, Action::EndTurn];
+        assert_eq!(key_command(Key::Absorb, &[], &legal), KeyCommand::Act(Action::Absorb));
+        assert_eq!(input_hint(&Action::Absorb, &legal, &UNITS, &[]).as_deref(), Some("key B"));
+        assert_eq!(
+            key_command(Key::Absorb, &[], &[Action::EndTurn]),
+            KeyCommand::Nothing("Absorb works only on a full blight pod (*), with 1 AP or more.".into())
+        );
+    }
+
+    #[test]
     fn a_far_hex_gives_go() {
         let here = Some(h(0, 0));
         for hex in [h(2, 0), h(1, 1), h(-7, 3)] {
@@ -522,6 +541,7 @@ mod tests {
                 let key = match key {
                     "S" => Key::Salvage,
                     "C" => Key::Search,
+                    "B" => Key::Absorb,
                     "F" => Key::Repair,
                     "X" => Key::Extract,
                     "V" => Key::Escape,

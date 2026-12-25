@@ -1090,7 +1090,7 @@ mod tests {
         // A hex that go does not accept: the last line has the reason, and nothing changes.
         let mut s = Session::flying(1);
         let view = View::from_game(s.game());
-        let sites: Vec<Hex> = view.wreck_marks().into_iter().chain(view.cache_marks()).collect();
+        let sites: Vec<Hex> = [view.wreck_marks(), view.cache_marks(), view.pod_marks()].concat();
         let unseen = view.tiles.iter().find(|t| t.visibility == "unseen" && !sites.contains(&t.hex())).unwrap().hex();
         let before = s.campaign.snapshot();
         s.click(unseen);
@@ -1101,6 +1101,33 @@ mod tests {
         s.click(to);
         assert!(s.message.starts_with(&format!("Jab cannot target {to}")), "{}", s.message);
         assert_eq!(s.campaign.snapshot(), before);
+    }
+
+    #[test]
+    fn a_click_on_an_unseen_pod_goes_to_it_and_b_absorbs_it() {
+        let unseen_pod = |s: &Session| {
+            let view = View::from_game(s.game());
+            view.pod_marks().into_iter().find(|h| view.tiles.iter().any(|t| t.hex() == *h && t.visibility == "unseen"))
+        };
+        let mut s = (1..=20).map(Session::flying).find(|s| unseen_pod(s).is_some()).expect("a pod on an unseen hex");
+        let at = unseen_pod(&s).unwrap();
+        s.key(Key::Absorb);
+        assert!(s.message.starts_with("Absorb works only on a full blight pod (*)"), "{}", s.message);
+        s.click(at);
+        assert!(s.message.contains(&format!(" goes toward {at}")), "{}", s.message);
+        for _ in 0..40 {
+            if legal_actions(s.game()).contains(&Action::Absorb) {
+                break;
+            }
+            let events = s.game().events().len();
+            s.click(at);
+            if s.game().events().len() == events {
+                s.key(Key::EndTurn);
+            }
+        }
+        s.key(Key::Absorb);
+        assert!(s.message.contains(&format!(" absorbs the blight pod at {at}: +3 mutation")), "{}", s.message);
+        assert!(s.game().pods().iter().any(|p| p.absorbed && p.pos == at));
     }
 
     #[test]

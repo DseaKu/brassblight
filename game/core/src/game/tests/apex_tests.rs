@@ -397,7 +397,7 @@ fn the_apex_sign_shows_direction_and_band() {
     // Hidden behind a rock: band 1-3.
     let mut g = open_game_with_apex(Hex::new(-2, 0));
     g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
-    assert_eq!(line(&g), ["APEX SIGN: the Brassback is to the W of Ada [1], 1-3 hexes away"]);
+    assert_eq!(line(&g), ["APEX SIGN: the Brassback is to the W of Ada [1], 1-3 hexes away, hidden by rock or ridge"]);
     // In sight or dead: no sign.
     let mut g = open_game_with_apex(Hex::new(-5, 0));
     assert!(line(&g).is_empty() && g.apex_sign().is_none());
@@ -406,6 +406,27 @@ fn the_apex_sign_shows_direction_and_band() {
     assert_eq!(json["hp"], APEX_HP);
     kill_apex(&mut g);
     assert!(line(&g).is_empty() && g.snapshot()["apex"]["sign"].is_null());
+}
+
+/// `blocked` is only for a hidden apex within the vision range of a squad unit.
+#[test]
+fn the_apex_sign_says_that_the_terrain_hides_the_apex() {
+    let game = |distance: i32| {
+        let mut g = open_game_with_apex(Hex::new(-distance, 0));
+        for r in -3..=3 {
+            g.test_set_terrain(Hex::new(-1, r), Terrain::Rock);
+        }
+        g
+    };
+    for (distance, blocked) in [(VISION_RANGE, true), (VISION_RANGE + 1, false), (10, false)] {
+        let g = game(distance);
+        assert_eq!(g.apex_sign().expect("a hidden apex").blocked, blocked, "{distance}");
+        let text = &lines_with(&g, "APEX SIGN: ")[0];
+        assert_eq!(text.ends_with(", hidden by rock or ridge"), blocked, "{text}");
+        // The JSON has the field only when it is true.
+        let json = g.snapshot()["apex"]["sign"]["blocked"].clone();
+        assert_eq!(json, if blocked { serde_json::json!(true) } else { serde_json::Value::Null });
+    }
 }
 
 #[test]

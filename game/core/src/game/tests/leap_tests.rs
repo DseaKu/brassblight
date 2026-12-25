@@ -299,7 +299,7 @@ fn go_accepts_the_seismograph_hex() {
 #[test]
 fn the_blight_line_names_the_first_round_of_the_rise() {
     let mut g = leap_game();
-    let rest = "mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy at mutation 15)";
+    let rest = "mutation of a squad unit = blight + 2 per own kill + 3 per absorbed pod; a unit turns into an enemy at mutation 15)";
     while g.round() <= 6 {
         let start = if g.round() < 6 {
             "BLIGHT 0/15 (starts to rise in round 6, then rises each round; "

@@ -7,6 +7,7 @@
 use crate::Sprite;
 
 pub mod ada;
+pub mod blight_pod;
 pub mod blightling;
 pub mod brask;
 pub mod brassback;
@@ -47,6 +48,7 @@ pub const ALL: &[(&str, &Sprite)] = &[
     ("wreck", &wreck::SPRITE),
     ("cache", &cache::SPRITE),
     ("trap", &trap::SPRITE),
+    ("blight_pod", &blight_pod::SPRITE),
     ("cursor", &cursor::SPRITE),
     ("highlight", &highlight::SPRITE),
 ];

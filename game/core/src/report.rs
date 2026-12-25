@@ -1,5 +1,5 @@
 //! The results of one squad unit in an expedition (design 6): how and when it left the game, the damage it
-//! took, its mutation and its kills.
+//! took, its mutation, its kills and its absorbed pods.
 
 use serde::Serialize;
 use std::fmt;
@@ -51,15 +51,25 @@ pub struct UnitReport {
     pub mutation_level: u32,
     /// Enemies that the unit destroyed itself.
     pub kills: u32,
+    /// Blight pods that the unit absorbed.
+    pub pods: u32,
 }
 
-/// `Cog [3]: escaped in round 9 | damage taken 12 | mutation 5 (level 1) | kills 1`.
+/// `Cog [3]: escaped in round 9 | damage taken 12 | mutation 5 (level 1) | kills 1 | pods 0`.
 impl fmt::Display for UnitReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} [{}]: {} in round {} | damage taken {} | mutation {} (level {}) | kills {}",
-            self.name, self.id, self.fate, self.round, self.damage_taken, self.mutation, self.mutation_level, self.kills
+            "{} [{}]: {} in round {} | damage taken {} | mutation {} (level {}) | kills {} | pods {}",
+            self.name,
+            self.id,
+            self.fate,
+            self.round,
+            self.damage_taken,
+            self.mutation,
+            self.mutation_level,
+            self.kills,
+            self.pods
         )
     }
 }

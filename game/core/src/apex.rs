@@ -73,6 +73,10 @@ pub struct ApexSign {
     pub direction: &'static str,
     /// `1-3`, `4-6`, `7-9`, `10-12` or `13+` (see `band`).
     pub band: &'static str,
+    /// True when the apex is at most `VISION_RANGE` hexes from `unit`: then rock or ridge hides it. Not in the
+    /// JSON when it is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blocked: bool,
     /// The hex of the apex. `None` (and not in the JSON) without `ShipUpgrade::Seismograph`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<Hex>,

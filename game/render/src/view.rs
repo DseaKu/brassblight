@@ -230,6 +230,9 @@ pub struct SignView {
     /// Only in the sign of the apex, and only with the ship upgrade seismograph: the exact hex.
     #[serde(default)]
     pub pos: Option<Hex>,
+    /// Only in the sign of the apex: it is within the vision range of `unit`, but the terrain hides it.
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 /// The squad-wide blight (mutation clock).
@@ -265,6 +268,16 @@ pub struct WreckView {
     /// The card that `salvage` gives.
     pub content: Card,
     pub salvaged: bool,
+}
+
+/// The sprite id of each hex of `View::pod_marks`.
+pub const POD_SPRITE: &str = "blight_pod";
+
+/// A blight pod. The squad knows its hex and its state from the start, also on an unseen hex.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PodView {
+    pub pos: Hex,
+    pub absorbed: bool,
 }
 
 /// The sprite id of each hex of `View::cache_marks`.
@@ -338,6 +351,9 @@ pub struct View {
     /// Empty when the JSON has no `caches` (older states).
     #[serde(default)]
     pub caches: Vec<CacheView>,
+    /// Empty when the JSON has no `pods` (older states).
+    #[serde(default)]
+    pub pods: Vec<PodView>,
     /// The steam traps on the map. Empty when the JSON has no `traps` (older states).
     #[serde(default)]
     pub traps: Vec<TrapView>,
@@ -400,6 +416,12 @@ impl View {
     /// is not searched, also on an unseen hex, without a unit in sight on it.
     pub fn cache_marks(&self) -> Vec<Hex> {
         self.caches.iter().filter(|c| !c.searched && self.unit_at(c.pos).is_none()).map(|c| c.pos).collect()
+    }
+
+    /// The hexes that show the sprite `POD_SPRITE` (the glyph `*` in the text mode): each full blight pod that
+    /// has no visible unit on it.
+    pub fn pod_marks(&self) -> Vec<Hex> {
+        self.pods.iter().filter(|p| !p.absorbed && self.unit_at(p.pos).is_none()).map(|p| p.pos).collect()
     }
 
     /// The hexes that show the sprite `TRAP_SPRITE` (the glyph `T` in the text mode): each steam trap without a
@@ -602,6 +624,24 @@ mod tests {
         json.as_object_mut().unwrap().remove("wrecks");
         let view: View = serde_json::from_value(json).unwrap();
         assert!(view.wreck_marks().is_empty());
+    }
+
+    #[test]
+    fn pods_have_a_mark_until_absorbed() {
+        let game = Game::new(1);
+        let mut view = View::from_game(&game);
+        let hexes: Vec<Hex> = game.pods().iter().map(|p| p.pos).collect();
+        assert_eq!(view.pod_marks(), hexes, "also on unseen hexes");
+        assert!(brassblight_sprites::sprite(POD_SPRITE).is_some());
+        // A unit on the pod hides the mark; an empty pod has none.
+        view.units[0].pos = hexes[0];
+        view.pods[1].absorbed = true;
+        assert_eq!(view.pod_marks(), hexes[2..]);
+        // An older JSON state without `pods` still reads.
+        let mut json = game.snapshot();
+        json.as_object_mut().unwrap().remove("pods");
+        let view: View = serde_json::from_value(json).unwrap();
+        assert!(view.pod_marks().is_empty());
     }
 
     #[test]

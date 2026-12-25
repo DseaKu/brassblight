@@ -94,6 +94,14 @@ pub fn caches_line(view: &View) -> Option<String> {
     (!caches.is_empty()).then(|| format!("Caches (C): {}", caches.join(", ")))
 }
 
+/// The `Pods:` line of the blight pods, for example `Pods (*): full (5, -2), full (-3, 7), empty (0, 6)`. `None`
+/// without pods.
+pub fn pods_line(view: &View) -> Option<String> {
+    let pods: Vec<String> =
+        view.pods.iter().map(|p| format!("{} {}", if p.absorbed { "empty" } else { "full" }, p.pos)).collect();
+    (!pods.is_empty()).then(|| format!("Pods (*): {}", pods.join(", ")))
+}
+
 /// The `Traps:` line with the hexes of the steam traps, for example `Traps (T): (2, -1), (3, 0)`. `None` without
 /// traps.
 pub fn traps_line(view: &View) -> Option<String> {
@@ -102,7 +110,8 @@ pub fn traps_line(view: &View) -> Option<String> {
 }
 
 /// The goal, with the apex sign while the apex is alive and out of sight, for example `goal:
-/// destroy the Brassback, NE of Cog 10-12`, and with the seismograph also `, seismograph: at (5, -4)`.
+/// destroy the Brassback, NE of Cog 10-12`. An apex in the vision range that the terrain hides adds `, hidden by
+/// rock or ridge`, and the seismograph adds `, seismograph: at (5, -4)`.
 fn goal_text(view: &View) -> String {
     let apex = &view.apex.name;
     if view.apex.state == "dead" {
@@ -111,13 +120,14 @@ fn goal_text(view: &View) -> String {
     let sign = view.apex.sign.as_ref().map(|s| {
         let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
         let exact = s.pos.map(|at| format!(", seismograph: at {at}")).unwrap_or_default();
-        format!(", {} of {who} {}{exact}", s.direction, s.band)
+        let hidden = if s.blocked { ", hidden by rock or ridge" } else { "" };
+        format!(", {} of {who} {}{hidden}{exact}", s.direction, s.band)
     });
     format!("goal: destroy the {apex}{}", sign.unwrap_or_default())
 }
 
 /// The heading above the units. It explains the estimate of `mutation_text`, so that each row stays short.
-const UNITS_HEADING: &str = "UNITS (turns in N = turns into an enemy in N rounds without kills)";
+const UNITS_HEADING: &str = "UNITS (turns in N = turns into an enemy in N rounds without kills or pods)";
 
 /// `  mut 5/15, turns in 10` for a squad unit, `  mut 13/15 unstable, turns in 2` from `MUTATION_LIMIT` on, and
 /// `, turns this round` when its turn in this round is still to come. Empty for enemies.
@@ -191,7 +201,7 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
         // On the apex: the damage with the carapace note, as in the text mode.
         let damage = info.damage.as_ref().filter(|_| hits_apex(action)).map(|d| format!("  {d}")).unwrap_or_default();
         let text = format!("{hint:<22} {} ({} AP){chance}{damage}", info.action, info.ap_cost);
-        out.push(Line { keep: info.warning.is_some(), ..line(text, Style::Normal) });
+        out.push(Line { keep: info.warning.is_some() || *action == Action::Absorb, ..line(text, Style::Normal) });
         if let Some(warning) = &info.warning {
             out.push(line(format!("    ! {warning}"), Style::Bad).kept());
         }
@@ -356,6 +366,9 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         }
         if let Some(text) = caches_line(&view) {
             out.push(line(text, Style::Normal));
+        }
+        if let Some(text) = pods_line(&view) {
+            out.push(line(text, Style::Normal).kept());
         }
         if let Some(text) = traps_line(&view) {
             out.push(line(text, Style::Normal));
@@ -552,6 +565,64 @@ mod tests {
         let perk = View::from_game(&game).units.iter().map(UnitView::perks_text).find(|p| !p.is_empty()).unwrap();
         let lines = game_lines(&game, "", None, false);
         assert!(texts(&lines).iter().any(|l| l.ends_with(&format!("  perks: {perk}"))), "{lines:?}");
+    }
+
+    #[test]
+    fn panel_shows_the_pods() {
+        let s = Session::flying(1);
+        let pods = s.game().pods().to_vec();
+        let expected = format!("Pods (*): {}", pods.iter().map(|p| format!("full {}", p.pos)).collect::<Vec<_>>().join(", "));
+        assert!(texts(&panel_lines(&s)).contains(&expected.as_str()), "{expected}");
+        let mut view = View::from_game(s.game());
+        view.pods.truncate(1);
+        view.pods[0].absorbed = true;
+        assert_eq!(pods_line(&view).unwrap(), format!("Pods (*): empty {}", pods[0].pos));
+        view.pods.clear();
+        assert_eq!(pods_line(&view), None);
+    }
+
+    /// The absorb action has its key in the panel, and its warning is below it, also after the cut of the rows. The
+    /// unit waits on the pod until the blight makes the new mutation 12 or more.
+    #[test]
+    fn panel_shows_absorb_and_its_warning() {
+        let area = TextArea::panel();
+        let (mut plain, mut warned) = (0, 0);
+        for seed in 1..=8 {
+            let mut game = Game::new(seed);
+            let at = game.pods()[0].pos;
+            while game.outcome().is_none() {
+                if let Some(info) = game.legal_actions().into_iter().find(|i| i.action == "absorb") {
+                    let mut rows = wrap_lines(&game_lines(&game, "", None, true), area.cols());
+                    cut_rows(&mut rows, area.max_rows() - 4);
+                    let row = rows.iter().find(|r| r.text.contains(" absorb (1 AP)")).expect("the absorb row");
+                    assert!(row.text.starts_with("key B "), "{row:?}");
+                    assert!(rows.iter().any(|r| r.text.starts_with("Pods (*): ")), "{rows:#?}");
+                    let text = rows.iter().map(|r| r.text.trim()).collect::<Vec<_>>().join(" ");
+                    match &info.warning {
+                        Some(warning) => {
+                            assert!(warning.starts_with("[this pod gives "), "{warning}");
+                            assert!(text.contains(&format!("! {warning}")), "{warning}: {rows:#?}");
+                            warned += 1;
+                        }
+                        None => plain += 1,
+                    }
+                    game.act(&Action::EndTurn).unwrap();
+                } else if game.act(&Action::Go { to: at }).is_err() {
+                    game.act(&Action::EndTurn).unwrap();
+                }
+            }
+        }
+        assert!(plain > 0 && warned > 0, "{plain} {warned}");
+    }
+
+    #[test]
+    fn the_goal_says_that_the_terrain_hides_the_apex() {
+        let mut view = View::from_game(&Game::new(1));
+        assert!(!goal_text(&view).contains("hidden by"), "the apex starts far away");
+        let sign = view.apex.sign.as_mut().unwrap();
+        (sign.blocked, sign.pos) = (true, Some(Hex::new(5, -4)));
+        let text = goal_text(&view);
+        assert!(text.ends_with(", hidden by rock or ridge, seismograph: at (5, -4)"), "{text}");
     }
 
     /// The first game (from seed 1 on) in which a unit searches a perk cache. The squad walks with `go`.

@@ -51,6 +51,12 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "blight_pod"
+description = "Blight pod: a full pod of the blight that a squad unit can absorb, a closed purple bulb with a green glow in its slit, on two green roots (text-mode glyph *). It must read as a plant that does not move at a glance, different from a Blightling, the closed cache and the broken wreck. It lies on top of a terrain tile."
+size = "16x16"
+status = "draft"
+
+[[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"

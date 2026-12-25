@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-25 04:44 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-25 09:16 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0039, session usage 59% + about 36% for a cycle > threshold 85%; waiting until 2026-12-25 08:52 (since 04:44)
+🟢 **RUNNING**: cycle 0039, commit (since 09:16, 0 min)
 
-**Next step:** Slice 23: add blight pods as a chosen source of mutation, and fix four small problems
+**Next step:** Slice 24: add apex tracks, and make three texts clear
 
-**This run:** started 2026-12-25 04:44, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
-**Today:** usage $20.56.  
-**Subscription:** session 59% (resets 2026-12-25 08:50, threshold 85%), week 66% (resets 2026-12-29 04:00, threshold 90%). Measured 04:44.
+**This run:** started 2026-12-25 04:44, 1 cycles finished, usage $9.15 of $40, time 4 h 32 min of 8 h.  
+**Today:** usage $29.71.  
+**Subscription:** session 25% (resets 2026-12-25 13:50, threshold 85%), week 68% (resets 2026-12-29 04:00, threshold 90%). Measured 09:16.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0039 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
 | 0038 | 2026-12-25 04:17 | 26 min | ok | $8.45 (1x) | $1.09 | $0.55 | **$10.09** | Slice 23: add blight pods as a chosen source of mutation, and fix four small problems |
 | 0037 | 2026-12-25 03:52 | 25 min | ok | $8.59 (1x) | $1.31 | $0.57 | **$10.47** | Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts |
 | 0036 | 2026-12-24 23:11 | 28 min | ok | $11.43 (1x) | $1.23 | $0.58 | **$13.25** | Slice 21: add the escape device, record session results, and make three texts clear |
@@ -31,7 +31,7 @@ _Updated 2026-12-25 04:44 (local time on the dev PC). Written by the harness; do
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-25 | 2 | $20.56 | 57 min | 4 h 07 min |
+| 2026-12-25 | 3 | $29.71 | 1 h 23 min | 4 h 07 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
@@ -44,13 +44,13 @@ _Updated 2026-12-25 04:44 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 17 | $117.45 | 57% | 16 min |
+| builder | claude-opus-5-6 / medium | 18 | $124.95 | 58% | 16 min |
 | builder | not recorded (before the ledger) | 3 | $21.75 | 10% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 7% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 17 | $11.23 | 5% | 2 min |
+| builder | opus / medium | 3 | $13.83 | 6% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 18 | $11.84 | 5% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 7% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 0% | 2 min |
-| player | haiku / low | 80 | $23.74 | 11% | 2 min |
+| player | haiku / low | 84 | $24.78 | 11% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---
