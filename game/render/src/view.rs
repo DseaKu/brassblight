@@ -3,7 +3,7 @@
 
 use brassblight_core::cards::ItemUses;
 use brassblight_core::game::turned_glyph;
-use brassblight_core::{Action, Bonus, Card, Game, HitChance, Hex, apex};
+use brassblight_core::{Action, ActionInfo, Bonus, Card, Game, HitChance, Hex, apex};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -455,7 +455,12 @@ impl View {
 
 /// The legal actions of the active unit, parsed back from their text.
 pub fn legal_actions(game: &Game) -> Vec<Action> {
-    game.legal_actions().iter().filter_map(|a| Action::parse(&a.action).ok()).collect()
+    actions_of(&game.legal_actions())
+}
+
+/// The actions of a list that `Game::legal_actions` gave, in the same order.
+pub fn actions_of(infos: &[ActionInfo]) -> Vec<Action> {
+    infos.iter().filter_map(|a| Action::parse(&a.action).ok()).collect()
 }
 
 #[cfg(test)]

@@ -3,12 +3,13 @@
 //! the state (`Game::snapshot`, events, legal actions) and turns the mouse and keys into `Action`s.
 //!
 //! The parts without Bevy live here as plain functions with tests: the places on the screen (`frame`), the
-//! hex-to-pixel maths (`layout`), the simple shapes of the HUD (`paint`), the HUD of an expedition (`hud`), the
+//! camera of the map (`camera`), the hex-to-pixel maths (`layout`), the simple shapes of the HUD (`paint`), the HUD of an expedition (`hud`), the
 //! radial menu (`radial`), the log (`log_view`), the input mapping (`input`), the session that applies input to the
 //! campaign (`session`), the text of the details panel (`panel`), the ship and result screens (`ship`), the market
 //! view (`market`), the text rows with their click areas (`rows`), the view of the JSON state (`view`) and
 //! the sprite sheet for the human review (`sheet`). The Bevy app is in `main.rs`.
 
+pub mod camera;
 pub mod frame;
 pub mod hud;
 pub mod input;

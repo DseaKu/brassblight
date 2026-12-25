@@ -11,6 +11,8 @@ use brassblight_core::{Action, ActionInfo, Game, Hex};
 /// The size of one entry, in points.
 pub const ENTRY_W: i32 = 124;
 pub const ENTRY_H: i32 = 38;
+/// The height of the entries in a menu with a warning: they have a third row.
+pub const TALL_H: i32 = 52;
 /// The free space between two entries at least, in points.
 const ENTRY_GAP: i32 = 6;
 /// The width of the box with the description, in points.
@@ -83,6 +85,28 @@ fn entry(action: Action, info: &ActionInfo) -> Entry {
         cost += &format!("  {damage} dmg");
     }
     Entry { label: label(&action), cost, action, detail: detail_text(info), warning: info.warning.clone() }
+}
+
+/// The short form of a warning of the core, for the entry itself: at most 18 characters.
+fn short_warning(text: &str) -> String {
+    // `3 AP unused, lost; unplayed cards discarded: aim, jab`: one of the two parts, or both.
+    if let Some((ap, _)) = text.split_once(" AP unused, lost") {
+        return format!("{ap} AP{} lost", if text.contains("cards discarded") { ", cards" } else { "" });
+    }
+    [
+        ("cards discarded", "cards lost"),
+        ("[wakes ", "wakes an enemy"),
+        ("turns at the start", "turns into enemy"),
+        ("unstable", "becomes unstable"),
+        ("[AP after this card", "no AP to attack"),
+        ("no target in range", "no target in range"),
+        ("discard the hand", "discards the hand"),
+        ("carries no materials", "loses materials"),
+    ]
+    .into_iter()
+    .find(|(part, _)| text.contains(part))
+    .map_or("has a warning", |(_, short)| short)
+    .to_string()
 }
 
 /// `go` to a hex that is 2 or more hexes away.
@@ -159,6 +183,12 @@ impl Menu {
         let usual = |e: &&Entry| matches!(e.action, Action::Attack { .. } | Action::Move { .. } | Action::Go { .. });
         self.entries.iter().find(usual)
     }
+
+    /// The places of the entries around the hex with the sprite `hex`, in `area`.
+    pub fn ring(&self, frame: &Frame, hex: Rect, area: Rect) -> Ring {
+        let tall = self.entries.iter().any(|e| e.warning.is_some());
+        ring(frame, hex, self.entries.len(), if tall { TALL_H } else { ENTRY_H }, area)
+    }
 }
 
 /// The places of the entries of a menu, in pixels.
@@ -175,10 +205,11 @@ impl Ring {
     }
 }
 
-/// Places `count` entries around the hex with the sprite `hex`, from the top on clockwise. They do not overlap, and
-/// they do not hide the hex. When the ring does not fit in `area`, it moves into it as one block.
-pub fn ring(frame: &Frame, hex: Rect, count: usize, area: Rect) -> Ring {
-    let (w, h, gap) = (frame.px(ENTRY_W), frame.px(ENTRY_H), frame.px(ENTRY_GAP));
+/// Places `count` entries with the height `entry_h` (points) around the hex with the sprite `hex`, from the top on
+/// clockwise. They do not overlap, and they do not hide the hex. When the ring does not fit in `area`, it moves into it
+/// as one block.
+fn ring(frame: &Frame, hex: Rect, count: usize, entry_h: i32, area: Rect) -> Ring {
+    let (w, h, gap) = (frame.px(ENTRY_W), frame.px(entry_h), frame.px(ENTRY_GAP));
     let (cx, cy) = ((hex.x + hex.w / 2) as f32, (hex.y + hex.h / 2) as f32);
     let at = |radius: f32| -> Vec<Rect> {
         (0..count)
@@ -235,7 +266,7 @@ pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: O
         canvas.rows(place.x + pad, place.y + pad, LARGE, lines);
         return;
     }
-    let ring = ring(&frame, hex, menu.entries.len(), area);
+    let ring = menu.ring(&frame, hex, area);
     for (i, (entry, b)) in menu.entries.iter().zip(&ring.boxes).enumerate() {
         let hot = hovered == Some(i);
         canvas.fill(*b, if hot { 'h' } else { 'k' }, 0.96);
@@ -245,9 +276,11 @@ pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: O
             (false, None) => 'b',
         };
         canvas.border(*b, border, 1);
-        let mark = if entry.warning.is_some() { " !" } else { "" };
-        canvas.centered(*b, b.y + frame.px(4), LARGE, 'w', &format!("{}{mark}", entry.label));
+        canvas.centered(*b, b.y + frame.px(4), LARGE, 'w', &entry.label);
         canvas.centered(*b, b.y + frame.px(21), SMALL, if hot { 'w' } else { 'B' }, &entry.cost);
+        if let Some(text) = &entry.warning {
+            canvas.centered(*b, b.y + frame.px(35), SMALL, if hot { 'w' } else { 'C' }, &short_warning(text));
+        }
     }
     if let Some(entry) = hovered.and_then(|i| menu.entries.get(i)) {
         let (place, rows) = detail_box(&frame, entry, ring.bounds);
@@ -281,8 +314,8 @@ mod tests {
             places.extend([(0, 0), (w - size, 0), (0, h - size), (w - size, h - size)].map(|(x, y)| Rect { x, y, w: size, h: size }));
             for hex in places {
                 for count in 1..=12 {
-                    for area in [frame.rect(), frame.middle()] {
-                        let ring = ring(&frame, hex, count, area);
+                    for (area, entry_h) in [(frame.rect(), ENTRY_H), (frame.middle(), ENTRY_H), (frame.middle(), TALL_H)] {
+                        let ring = ring(&frame, hex, count, entry_h, area);
                         assert_eq!(ring.boxes.len(), count);
                         for (i, b) in ring.boxes.iter().enumerate() {
                             assert!(area.contains(b), "{frame:?} {hex:?} {count}: {b:?}");
@@ -308,13 +341,49 @@ mod tests {
             warning: Some("a warning ".repeat(12)),
         };
         for hex in [(12, 0), (12, -12), (0, -12), (-12, 0), (-12, 12), (0, 12), (0, 0)].map(|(q, r)| Hex::new(q, r)) {
-            for count in 1..=12 {
-                let ring = ring(&frame, l.sprite_box(hex), count, frame.middle());
+            for (count, entry_h) in (1..=12).flat_map(|n| [(n, ENTRY_H), (n, TALL_H)]) {
+                let ring = ring(&frame, l.sprite_box(hex), count, entry_h, frame.middle());
                 let (place, rows) = detail_box(&frame, &info("A long description. ".repeat(12)), ring.bounds);
                 assert!(rows.len() > 6 && frame.rect().contains(&place), "{hex} {count}: {place:?}");
                 assert!(!place.overlaps(&ring.bounds), "{hex} {count}: {place:?} {ring:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_warning_has_a_short_form_that_fits_in_the_entry() {
+        for (text, short) in [
+            ("3 AP unused, lost", "3 AP lost"),
+            ("2 AP unused, lost; unplayed cards discarded: aim, jab", "2 AP, cards lost"),
+            ("unplayed cards discarded: aim, jab", "cards lost"),
+            ("[wakes Blightling a, Brassback]", "wakes an enemy"),
+            ("[a kill gives Ada mutation 12: unstable, Regrowth stops]", "becomes unstable"),
+            ("[this pod gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]", "turns into enemy"),
+            ("[AP after this card: 1; attack costs 2]", "no AP to attack"),
+            ("[no target in range now: aim ends with this turn]", "no target in range"),
+        ] {
+            assert_eq!(short_warning(text), short);
+        }
+        // All warnings of random games of the core have a short form. The entry of `End turn` names the lost AP.
+        let columns = crate::paint::cols(&Frame::default(), ENTRY_W, SMALL);
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 1..=4 {
+            let mut game = Game::new(seed);
+            let mut rng = brassblight_core::Rng::new(seed);
+            for _ in 0..80 {
+                let infos = game.legal_actions();
+                for text in infos.iter().filter_map(|i| i.warning.as_ref()) {
+                    let short = short_warning(text);
+                    assert!(short != "has a warning" && short.len() <= columns, "{text}: {short}");
+                    seen.insert(short);
+                }
+                let Some(info) = infos.get(rng.below(infos.len().max(1) as u32) as usize) else { break };
+                if info.action != "extract" {
+                    game.act(&Action::parse(&info.action).unwrap()).unwrap();
+                }
+            }
+        }
+        assert!(seen.contains("3 AP lost") || seen.contains("3 AP, cards lost"), "{seen:?}");
     }
 
     #[test]
@@ -382,6 +451,37 @@ mod tests {
         let m = at(&game, to);
         assert!(labels(&m).contains(&"Search") && labels(&m).contains(&"End turn"), "{m:?}");
         assert!(m.entries.iter().find(|e| e.label == "Search").unwrap().detail.contains("Search the supply cache"));
+    }
+
+    /// The squad walks to a wreck with Patch and fights there: a hurt squad unit next to the active unit has Patch.
+    #[test]
+    fn a_hurt_squad_unit_has_patch() {
+        for seed in 1..=40 {
+            let mut game = Game::new(seed);
+            let Some(wreck) = game.wrecks().iter().find(|w| w.content == Card::Patch).map(|w| w.pos) else { continue };
+            for _ in 0..120 {
+                if game.outcome().is_some() {
+                    break;
+                }
+                let legal = legal_actions(&game);
+                let view = View::from_game(&game);
+                let me = view.active().unwrap();
+                let on_other = |a: &&Action| matches!(a, Action::Play { card: Card::Patch, target: Some(t) } if *t != me.id);
+                if let Some(action) = legal.iter().find(on_other) {
+                    let Action::Play { target: Some(id), .. } = action else { unreachable!() };
+                    let m = menu(&game, &view, view.unit(*id).unwrap().pos);
+                    assert!(m.entries.iter().any(|e| e.action == *action && e.label == "Patch" && e.cost == "1 AP"), "{m:?}");
+                    // No entry for an enemy, and a right click does nothing to a squad unit.
+                    assert!(!labels(&m).contains(&"Attack") && m.default_entry().is_none(), "{m:?}");
+                    return;
+                }
+                let fight = legal.iter().find(|a| matches!(a, Action::Salvage | Action::Attack { .. }));
+                let near = |a: &&Action| matches!(a, Action::Move { to } if to.distance(wreck) < me.pos.distance(wreck));
+                let action = fight.or_else(|| legal.iter().find(near)).unwrap_or(&Action::EndTurn).clone();
+                game.act(&action).unwrap();
+            }
+        }
+        panic!("no game with a hurt squad unit and Patch");
     }
 
     /// Random games: an enemy has its attack and its cards with chance and damage, and a hurt squad unit has Patch.

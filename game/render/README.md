@@ -1,10 +1,20 @@
 # brassblight-render
 
-The render mode of Brassblight: a window with placeholder pixel art and mouse and keyboard input,
-for human players. It plays the same campaign as the text mode (the headless MCP server): the ship,
-then an expedition, then the ship again. All rules live in `brassblight-core`; this crate only draws
-the state and turns input into the same actions that the text mode uses (`analyse minerals`,
-`launch`, `move 1 0`, `attack 4`, `end_turn`, ...).
+The render mode of Brassblight: a window with placeholder pixel art and mouse input, for human players. It plays the
+same campaign as the text mode (the headless MCP server): the ship, then an expedition, then the ship again. All rules
+live in `brassblight-core`. This crate only draws the state and turns input into the same actions that the text mode
+uses (`analyse minerals`, `launch`, `move 1 0`, `attack 4`, `end_turn`, ...).
+
+## UI goals of the owner
+
+These goals apply to all UI steps:
+
+1. The game feels like a regular XCOM game, but from the top.
+2. The game is easy to control. The mouse alone is sufficient. There are few key bindings.
+3. A click on a tile opens a radial menu with all available actions for this tile. The UI uses the radial menu a lot.
+4. A log like in Baldur's Gate 3 opens and closes. The player can check there what happened.
+5. The art style stays as it is. The style comes later.
+6. The window is larger.
 
 ## Build and run
 
@@ -15,8 +25,9 @@ cargo run --release -p brassblight-render              # seed 1
 cargo run --release -p brassblight-render -- --seed 4  # another map and enemy setup
 ```
 
-The first release build compiles Bevy and takes a few minutes. The same seed and the same actions
-always give the same game.
+The first release build compiles Bevy and takes a few minutes. The same seed and the same actions always give the same
+game. The window opens maximized. The player can resize it; the smallest size is 1280x720 points. Texts and buttons
+have the same size in points on each screen.
 
 Options:
 
@@ -26,13 +37,63 @@ Options:
 | `--actions FILE` | Apply these actions first: one action text per line, as in the text mode. The file can have ship actions and more than one expedition. Empty lines and lines starting with `#` are skipped. The program stops with an error at the first illegal action. |
 | `--market` | Open the market view of the ship, after the actions. The program stops with an error when the squad is on an expedition. |
 | `--card KEY` | Select this card or one-use item of the active unit, after the actions, for example `--card leap`. The map then marks the targets. The program stops with an error when the unit does not have the card or when the card has no target. |
+| `--menu Q,R` | Open the radial menu of this hex, after the actions, for example `--menu 3,-2`. The camera moves to the hex when the window does not show it. Only in an expedition. |
+| `--log` | Open the log, after the actions. Only in an expedition. |
+| `--details` | Open the details panel, after the actions. Only in an expedition, and not together with `--log`. |
+| `--overview` | Show the full map (the smallest scale). |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
+| `--size WxH` | The size of the screenshot in pixels, from 320x200 to 8192x8192 (default 1920x1080). Only with `--screenshot PATH`. |
 | `--sprites` | Only with `--screenshot PATH` (otherwise exit code 2): render the sprite sheet and not the state (see "Sprites"). |
 
 **Rule for the start of an actions file:** if the first action is an expedition action (for example
 `move 1 0`), the program does `launch` first. If the first action is a ship action, the program adds
 nothing. This rule is only for the first action: after the end of an expedition, the file needs its
 own `launch`. A file without actions stays on the ship.
+
+## Mouse control
+
+The mouse is sufficient for the full game.
+
+| Input in an expedition | Result |
+|---|---|
+| Left click on a hex | Open the radial menu of this hex. While a card waits for a target: play the card on this hex. |
+| Left click on an entry of the menu | Do this action. |
+| Left click outside of the menu, right click, `Esc` | Close the menu without an action. |
+| Right click on a hex | Do the usual action at once: `attack` on an enemy, else `move` or `go`. If the action has a warning, or if there is no such action, the radial menu opens. |
+| Drag with the left or the middle button | Move the map. A drag never opens a menu and never does an action. |
+| Mouse wheel over the map | Change the scale. |
+| Mouse wheel over the log or the details | Scroll the text. |
+| Click on a squad card or on a sprite of the turn order | Center the camera on this unit and mark it. A second click removes the mark. |
+| Click on an arrow at the window edge | Center the camera on this enemy. |
+| Click on a card or an item | Play it. A card with a target first marks its targets; a click on one of them plays the card. `Esc` or a right click cancels. |
+| Click on a bonus (left side) | Take this bonus of the mutation offer. |
+| `End turn`, `Log`, `Details` | End the turn. Open or close the log or the details. Only one of the two is open at a time. |
+| `Menu` | Open a list with `Restart` and `Close`. `Restart` asks before it deletes the progress. |
+
+On the ship, in the market and on the result screen, a click on a line with a lighter bar does the action of this line.
+
+### The camera
+
+- The camera centers on the active squad unit at the start of its turn. It does not move when an enemy acts, and it
+  does not move during a turn.
+- The scale has 6 steps: 1, 1.33, 1.67, 2, 2.5 and 3 times the smallest scale. The real scale is a whole number of
+  pixels, so in a small window two steps can have the same scale. The game starts with the third step (5 pixels for
+  each sprite pixel at 1920x1080).
+- The smallest scale shows the full map between the bars.
+- The camera has limits: the map never leaves the window. Each hex can come into the space between the HUD parts.
+- An open radial menu closes when the camera moves.
+- An enemy in sight of the squad has an arrow at the window edge when the window does not show it. This is also true
+  when a part of the HUD, for example the open log, hides the enemy.
+
+### Optional keys
+
+The UI shows no key other than `Esc`, but these keys work: `1` - `9` (card or item), `E` (end turn), `X` (extract),
+`V` (escape), `S` (salvage), `C` (search), `B` (absorb), `F` (repair), `Q` / `W` / `T` (bonus 1, 2, 3), and on the ship
+`L` (launch), `M` (market), `P` (next open planet). `R`, then `R` again, restarts the campaign. A key that does not work
+now shows the reason.
+
+`Esc` first cancels a card or a selection, or closes the radial menu. Then it closes the log or the details, or the
+market view.
 
 ## The ship screen
 
@@ -50,54 +111,52 @@ A normal start opens the ship screen. From top to bottom it shows:
   that opens the market view;
 - the result of the last input (the last line, after `>`).
 
-A legal action has `[click]`, `[key L]` or `[key M]` and a lighter bar. An action that is not legal is grey and
-has its reason (`Not legal: ...`) at the end of its row, or on the row below it when the row has no space. A click
-on a grey line only shows the reason again.
+A legal action has `[click]` and a lighter bar. An action that is not legal is grey and has its reason
+(`Not legal: ...`) at the end of its row, or on the row below it when the row has no space. A click on a grey line only
+shows the reason again.
 
-A click on the row of an open planet selects it for the next launch. `P` selects the next open planet. The
-selection costs nothing and stays after an expedition. A click on a locked planet shows the reason in the
-last line: Iron Reach opens after one VICTORY on Rustmoor or Fume Fen.
+A click on the row of an open planet selects it for the next launch. The selection costs nothing and stays after an
+expedition. A click on a locked planet shows the reason in the last line: Iron Reach opens after one VICTORY on Rustmoor
+or Fume Fen.
 
 `fit` needs two clicks: first the upgrade, then the mech. The mech has a line below the selected
 upgrade, and its line in the roster does the same. `Esc` cancels the selection.
 
-The upgrade `escape` is the escape device (see `V` in the controls). `analyse minerals` unlocks its research,
-and the research costs 1 mineral. The device works one time: after an escape the mech does not have it, and the
-other upgrade stays. `fit` puts a new device on the mech.
+The upgrade `escape` is the escape device. `analyse minerals` unlocks its research, and the research costs 1 mineral.
+The device works one time: after an escape the mech does not have it, and the other upgrade stays. `fit` puts a new
+device on the mech.
 
-The upgrade `springs` puts 2 cards `leap` into the deck of the mech (see `1` - `9` in the controls). `analyse bio`
-unlocks its research, and the research costs 1 bio material.
+The upgrade `springs` puts 2 cards `leap` into the deck of the mech. `analyse bio` unlocks its research, and the
+research costs 1 bio material.
 
 `seismograph` is a ship upgrade. `analyse minerals` unlocks its research, and the research costs 2 minerals. It works
 at once and in each later expedition. It has no line in the `fit` list, uses no slot, and stays after a DEFEAT. The
-panel of an expedition then also shows the exact hex of the apex. The stock line shows the ship upgrades that you
+goal in an expedition then also shows the exact hex of the apex. The stock line shows the ship upgrades that you
 have (`SHIP UPGRADES: seismograph`).
 
-The end of an expedition opens a result screen with the outcome, the line of each squad unit and the last events. One key or one
-click then opens the ship screen. This input does nothing else.
+The end of an expedition opens a result screen with the outcome, the line of each squad unit and the last events. One
+click or one key then opens the ship screen. This input does nothing else.
 
 ### The market view
 
-`M`, or a click on the line `[key M] market`, opens the black market. `M`, or a click on the line
-`[key M] ship`, closes it. The view shows the stock, the roster, the 5 mech models and the 3 pilots, each
-with its cost and its values. A line that is not legal is grey and has its reason, as on the ship screen.
+A click on the line `market` opens the black market. A click on the line `ship` or `Esc` closes it. The view shows the
+stock, the roster, the 5 mech models and the 3 pilots, each with its cost and its values. A line that is not legal is
+grey and has its reason, as on the ship screen.
 
 `buy` and `hire` need two clicks, as `fit` does: first the model or the pilot, then the mech. A new mech
 keeps the pilot and the upgrades of the old mech. A new pilot keeps the mech and its upgrades. `Esc`
-cancels the selection; without a selection, `Esc` closes the market view. `L` does `launch` here too.
+cancels the selection; without a selection, `Esc` closes the market view.
 
 ## The expedition screen
 
-- **Screen:** 1600x900 pixels, so that the radius-12 map fits left of the panel at scale 2.
-- **Map (left):** pointy-top hexes in the same axial coordinates `(q, r)` as the text mode. Each
-  sprite is 16x16 pixels, scaled by a whole number (2 at the default size, the largest scale at
-  which the whole map fits) with nearest-neighbour sampling. Terrain: plain, scrub (cover), rock
-  (blocked), ridge (high ground); a mined rock has its own sprite but counts as scrub.
+### The map
+
+- **Hexes:** pointy-top hexes in the same axial coordinates `(q, r)` as the text mode. Each sprite is 16x16 pixels,
+  scaled by a whole number with nearest-neighbour sampling. Terrain: plain, scrub (cover), rock (blocked), ridge (high
+  ground). A mined rock has its own sprite but counts as scrub.
 - **Fog of war:** only what the squad sees is drawn at full brightness. Hexes seen before but not in
-  sight now are dimmed (a dark half-transparent overlay) and show only their terrain; hexes never
-  seen are not drawn at all. Enemies out of sight are not drawn.
-- **Landing zone:** a white ring on each landing-zone hex (always shown, even under the fog). Squad
-  units extract there with `X`.
+  sight now are dimmed and show only their terrain. Hexes never seen are not drawn. Enemies out of sight are not drawn.
+- **Landing zone:** a white ring on each landing-zone hex (always shown, even under the fog). Squad units extract there.
 - **Units:** Ada, Brask and Cog (squad), Blightlings a to f and the apex monster of the planet
   (enemies, only when in sight): the Brassback on Rustmoor, the Sporemaw on Fume Fen, the Gearhorn on
   Iron Reach. Each apex has its own sprite. The small label in the top-left corner is the text-mode glyph
@@ -105,99 +164,66 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   enemies). A squad unit with a `rampart` or `ripper` mech has the sprite of this mech. The other mechs
   have the sprite of the place in the squad (1, 2 or 3), also with a recruit or a new pilot.
 - **Open mutation offer:** a white plus on a dark square in the top-right corner of a squad unit that
-  can choose a bonus, also when the unit is not active. The unit list shows `+ OFFER` for it.
+  can choose a bonus, also when the unit is not active.
 - **Turned pilots:** a squad unit that mutates completely becomes an enemy. All turned pilots
   have the sprite `turned_pilot`, a red ring, a red HP bar and a red label (`X`, `Y` or `Z` for unit 1, 2
-  or 3, as in the text mode). It is drawn only when the squad sees it, like other enemies.
+  or 3, as in the text mode).
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
   mine; green = a legal flank; red = an enemy you can attack (or an enemy target of the card you
   picked; a squad unit that Patch can heal has a green ring); white = the landing zone. While a trap
   or a leap waits for a target, teal = a hex where you can place the trap or to which the unit can leap.
-- **Wrecks:** the sprite `wreck` on the hex of each crashed mech that is not salvaged, from the
-  start and also on hexes never seen. A unit on the hex hides the wreck.
-- **Supply caches:** the sprite `cache` on the hex of each supply cache that is not searched, from the
-  start and also on hexes never seen. A unit on the hex hides the cache.
-- **Steam traps:** the sprite `trap` on the hex of each trap that the squad placed (`T` in the text mode). A
-  unit on the hex hides the trap. The trap stays until an enemy triggers it.
-- **Blight pods:** the sprite `blight_pod` on the hex of each full blight pod (`*` in the text mode), from the
-  start and also on hexes never seen. A unit on the hex hides the pod. An empty pod has no sprite. A pod does not
-  block movement, and enemies ignore it.
+- **Wrecks, supply caches, blight pods:** the sprites `wreck`, `cache` and `blight_pod`, from the start and also on hexes
+  never seen, until a unit salvages, searches or absorbs them. A unit on the hex hides the sprite.
+- **Steam traps:** the sprite `trap` on the hex of each trap that the squad placed. It stays until an enemy triggers it.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance on a dark
   background. The hit chance is as near as possible to the middle of the line. It never covers an HP
-  bar, a glyph, an offer mark or another hit chance. It covers no sprite of a unit if a free place near
-  the line exists. If no such place exists, it can cover a part of a sprite.
-  Dormant enemies and the roaming apex have no line. An enemy that a steam trap stops has no line; the panel
-  shows `no attack [trap at (2, -1) stops it]` for it.
-- **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
-  extracted units, and after an escape also of escaped units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
-  nearest squad unit and distance band, for example `NE of Cog 10-12`, and with the ship upgrade `seismograph` also its
-  exact hex, for example `NE of Cog 10-12, seismograph: at (5, -4)`; `hidden by rock or ridge` means that the apex is at most 5
-  hexes from this unit, but the terrain blocks the line of sight), turn order (the active unit
-  between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand, pile sizes
-  and one-use items (each kind with its number key and the uses left, for example `Items: [3] trap x2`),
-  the open mutation offer of the active unit (each bonus with its key and its full effect),
-  the units in sight (each squad unit with its mutation and the turn estimate, for example
-  `mut 5/15, turns in 10`, its perks, for example `perks: boiler`, and its one-use items, for example
-  `items: trap x2`; a unit that is not active shows `AP -/3`, because its AP has no use now), the materials that
-  the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6),
-  the `BLIGHT WARNING` lines of the text mode (a unit that turns into an enemy soon, or before it can
-  reach the landing zone; for a unit with the escape device the line also names `escape`), the apex with its values (HP, damage, speed, range, carapace) while it is alive,
-  with a note if it has a carapace, threats, a `Signs:` line when hidden enemies are
-  within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
-  several hidden enemies share one sign; never a hex), the `FAR SIGN` line of the text mode when no
-  sign shows, a `Wrecks (W):` line with the
-  content (`harpoon`, `patch` or `salvaged`) and the hex of each wreck, a `Caches (C):` line with the
-  content (`surge`, `trap`, `boiler`, `barrel` or `searched`) and the hex of each supply cache,
-  a `Pods (*):` line with the state (`full` or `empty`) and the hex of each blight pod,
-  a `Traps (T):` line with the hex of each steam trap (only when there are traps),
-  the notes of the text mode for the active unit (`HAND NOTE`, `NOTE`, `OPEN TURN` and `RETURN`),
-  the legal actions with the click or key that does each one (an attack, jab or harpoon on the apex also
-  shows its damage and the carapace note, for example `2 damage (carapace 1: damage -1)`,
-  `3 damage, carapace 1 ignored: Ada has mutation level 1`, or
-  `1 damage, carapace 1 does not reduce this hit (minimum 1 damage)`), up to 10 of the last
-  events (fewer when the panel is full), and the result of your last input. The text mode also has a `LANDING ZONE` line; the
-  panel does not show it, because the map shows the landing zone.
-- **Warnings:** a line that starts with `!` below a legal action is the warning of the text mode, with the
-  same words: a kill or a blight pod that makes the unit unstable or turns it, `[wakes ...]`, an Aim without a later
-  attack, the hand that `salvage` discards, what an `escape` loses, and the AP and cards that `end_turn` loses. When the panel is too
-  small, the moves, climbs, mines and flanks without a warning share one line (`click the hex: ...`), and the
-  target hexes of a trap share another line (`key 3, click the hex: ...`). The target hexes of a leap share one line
-  for each different warning. The notes
-  and the warnings stay.
-- **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), DEFEAT (all squad
-  units are destroyed or turned) or RETREAT (all other cases with at least 1 unit that extracted or escaped;
-  not a win). An escape does not count for VICTORY. The materials (minerals, bio material, apex parts) go to
-  the ship only when at least 1 unit extracted at the landing zone. An escape alone or a DEFEAT loses them, but
-  the stock of the ship stays. A VICTORY also gives the pay of the planet.
-- **Mutation:** the mutation of a squad unit is the blight + 2 for each of its own kills + 3 for each blight
-  pod that it absorbed. From 12 on
-  the panel shows `unstable`: Regrowth stops. `turns in 3` is the turn estimate: without new kills or pods, the unit
-  turns into an enemy in 3 rounds, at the start of its turn. Each kill and each pod makes the estimate shorter. The panel
-  shows `turns this round` when the unit turns in this round. The blight takes no HP. The JSON state also has
-  `turns_in` (the estimate), `items`, `mutation_level`, `mutations` and `mutation_offer` for each squad unit, and `rounds_left`, the rounds
-  until the blight is 15.
+  bar, a glyph, an offer mark or another hit chance. Dormant enemies and the roaming apex have no line. An enemy that a
+  steam trap stops has no line.
 
-## Controls
+### The radial menu
 
-| Input | Action |
-|---|---|
-| Left click on a line with a lighter bar | Do this action: a ship action, or a bonus of the mutation offer. |
-| `L` | On the ship: `launch`, the start of the next expedition. |
-| `M` | On the ship: open or close the market view. |
-| `P` | On the ship: select the next open planet for the next launch. |
-| `Q`, `W`, `T` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). A click on the line of the bonus does the same. Without an offer the key does nothing and the panel says why. |
-| Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex; otherwise, on a hex that is 2 or more hexes away, `go q r`: walk toward it, up to the AP of the unit. This also works on the unseen hex of a wreck, of a supply cache, of a full blight pod or of the apex as the seismograph shows it. The last line shows the result or the reason why `go` does not work. While a card waits for a target, a far click does not walk. |
-| `1` - `9` | Play the card in that hand slot, or a one-use item: the items have the numbers after the hand, as the `Hand:` line shows. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. Leap (only from the mech upgrade `springs`) waits for a click on a highlighted hex: a free hex exactly 2 hexes away that the squad has seen, not a rock and not a ridge. The hex between can be a rock, a ridge or a unit. The panel shows its key only when the active unit has the card in the hand. Surge and Trap are one-use items from a supply cache, not cards: each play costs 1 AP and removes 1 use, and only the unit that searched the cache can play them. With Surge this unit gets 2 AP (net +1 AP after the cost) in this turn. Trap waits for a click on a highlighted hex: an adjacent passable hex without a unit and without a trap. The trap snaps when an enemy moves onto its hex or next to it: the enemy takes 6 damage (the carapace does not count) and its turn ends. Squad units do not trigger it. |
-| `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
-| `C` | Search the supply cache under the active unit (1 AP). Each search gives this unit +4 HP, up to its max HP. An item cache gives this unit 3 uses of a one-use item (`surge` or `trap`); the hand does not change. A perk cache gives this unit a perk for this expedition: `boiler` (+1 max AP from the next turn of the unit on; -2 speed at once: speed sets only the turn order, which changes from the next round) or `barrel` (+1 attack range). Each cache works once. Elsewhere the key does nothing and the panel says why. |
-| `B` | Absorb the blight pod under the active unit (1 AP): this unit gets +3 mutation for this expedition, and the squad gets +1 bio material. Each pod works once. The unit reaches its next mutation level earlier, but it also turns into an enemy earlier. Elsewhere the key does nothing and the panel says why. |
-| `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy and a roaming apex are not awake). Otherwise the key does nothing and the panel says why. |
-| `Esc` | Drop a card that waits for a target, or an upgrade, a mech model or a pilot that waits for a mech. Without a selection, close the market view. |
-| `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the apex is dead: then the turn does not end by itself. |
-| `V` | Escape (1 AP): the active unit leaves the map at once, from any hex. The panel shows the key only when the mech of the active unit has the escape device. The device works one time. An escape carries no materials and does not count for VICTORY. Without the device the key does nothing and the panel says why. |
-| `E` | End the turn. |
-| `R`, then `R` | Restart the full campaign with the same seed. All progress is lost, so the first `R` only asks. Any other input cancels the restart and does nothing else. On the result screen, `R` opens the ship screen, as any other key does. |
+The menu has all actions that the active unit can do now for the hex:
+
+- a free hex: `Move`, `Go`, `Climb`, `Flank`, `Mine`, `Leap`, `Trap`;
+- an enemy: `Attack` and each card with this enemy as a target, with the hit chance and the damage;
+- another squad unit: each card or item with this unit as a target;
+- the active unit: `Search`, `Salvage`, `Absorb`, `Repair`, `Extract`, `Escape`, the cards and items without a target,
+  and `End turn`.
+
+Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
+example `3 AP lost` or `wakes an enemy`. The mouse on an entry shows the full description and the full warning. A hex
+without an action shows the reason, for example `Out of range`.
+
+### The HUD
+
+- **Top bar:** the turn order (`?` for an enemy out of sight, a brass border for the active unit), the round, the goal,
+  the blight counter and the button `Menu`. The goal names the apex of the planet. While it is alive and out of sight,
+  the goal shows its sign: direction, nearest squad unit and distance band, for example `NE of Cog 10-12`. `hidden by
+  rock or ridge` means that the apex is near, but the terrain blocks the line of sight.
+- **Left side:** one card for each squad unit: sprite, name, HP, AP, mutation, and the time until the blight makes it an
+  enemy, for example `blight: enemy in 19 rounds`. This is an estimate without new kills or pods: each of them makes the
+  time shorter. From mutation 12 on, the word is `unstable`, and Regrowth stops. A unit that is not active shows
+  `AP -/3`, because its AP has no use now. The mutation offer of the active unit is below the cards.
+- **Bottom bar:** the active unit, its cards and one-use items, and the buttons `End turn`, `Log` and `Details`. A grey
+  card does not work now: its tooltip and a click on it show the reason, for example `Not now: no target.`
+- **Right side:** the warnings (a `BLIGHT WARNING`, a lethal attack, the way back) and, for a short time, the last events
+  and messages. The messages have at most 4 rows. The log has all events.
+- **Tooltips:** the mouse on a hex shows the terrain and its effect, the content (wreck, cache, pod, trap) and the unit
+  with its values. For an enemy it also shows the next attack.
+- **Log:** all events of the expedition with a heading for each round. The newest event is at the bottom. The colours
+  show squad actions, enemy actions, damage and warnings.
+- **Details:** the full state as text, for example the units with perks and items, the threats, the signs of hidden
+  enemies, the wrecks, caches, pods and traps with their hexes, the notes of the text mode for the active unit, all legal
+  actions with their warnings, the last 10 events and the result of the last input.
+
+### The end of an expedition
+
+The outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), DEFEAT (all squad units are destroyed or
+turned) or RETREAT (all other cases with at least 1 unit that extracted or escaped; not a win). An escape does not count
+for VICTORY. The materials (minerals, bio material, apex parts) go to the ship only when at least 1 unit extracted at the
+landing zone. An escape alone or a DEFEAT loses them, but the stock of the ship stays. A VICTORY also gives the pay of
+the planet.
 
 Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy the
 apex monster of the planet, then extract the squad at the landing zone. Blightling kills are optional: they
@@ -208,18 +234,19 @@ give mutation, and mutation levels cut through the carapace of the apex.
 ```sh
 cargo run --release -p brassblight-render -- --seed 4 --screenshot /tmp/bb.png
 cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --screenshot /tmp/bb.png
-cargo run --release -p brassblight-render -- --market --screenshot /tmp/bb.png
+cargo run --release -p brassblight-render -- --seed 4 --actions moves.txt --menu 3,-4 --screenshot /tmp/bb.png
+cargo run --release -p brassblight-render -- --market --size 1280x720 --screenshot /tmp/bb.png
 ```
 
-The first command shows the ship screen, and the last command shows the market view. To see the map, use an actions file: the line `launch` alone
-shows the start of expedition 1. The PNG shows the state after the last action. After the end of an
-expedition this is the result screen; a ship action after it shows the ship screen.
+The first command shows the ship screen, and the last command shows the market view. To see the map, use an actions file:
+the line `launch` alone shows the start of expedition 1. The PNG shows the state after the last action. After the end of
+an expedition this is the result screen; a ship action after it shows the ship screen.
 
 This mode is for the asset reviewer agents. It needs no user input and no display: it does not
 open a window (it works without `DISPLAY` or `WAYLAND_DISPLAY`, for example over SSH), renders
-into an offscreen 1600x900 image, waits at least 120 frames and 1.5 seconds (so that the sprite
-shaders are compiled; with a shorter wait only the text shows), saves one PNG and exits with code 0. It still needs a
-GPU driver that `wgpu` can use (Vulkan, for example); without one, Bevy stops with an error and
+into an offscreen image of 1920x1080 pixels (or `--size`) at scale factor 1, waits at least 120 frames and 1.5 seconds
+(so that the sprite shaders are compiled; with a shorter wait only the text shows), saves one PNG and exits with code 0.
+It still needs a GPU driver that `wgpu` can use (Vulkan, for example); without one, Bevy stops with an error and
 the exit code is not 0.
 
 Exit codes: 0 = saved, 1 = rendering or saving failed, 2 = bad arguments or a bad actions file.

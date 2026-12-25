@@ -3,9 +3,11 @@
 //! `right_click_at`, `wheel` and `key`; every change of the state goes through `Campaign::ship_act` and
 //! `Campaign::expedition_act`, exactly as in the text mode.
 
+use crate::camera::Camera;
 use crate::frame::Frame;
 use crate::hud::{self, Button, Hit};
 use crate::input::{Key, KeyCommand, key_command, slot_of, target_action, target_prompt, wrong_target};
+use crate::layout::Layout;
 use crate::panel::Click;
 use crate::radial;
 use crate::rows::screen_rows;
@@ -35,10 +37,12 @@ pub struct Options {
     pub menu: Option<Hex>,
     /// Open this panel (after the actions).
     pub panel: Option<Panel>,
+    /// Show the full map: the smallest scale.
+    pub overview: bool,
 }
 
 pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--card KEY] [--menu Q,R] \
-                         [--log | --details] [--screenshot PATH [--size WxH] [--sprites]]";
+                         [--log | --details] [--overview] [--screenshot PATH [--size WxH] [--sprites]]";
 
 /// Two whole numbers with `sep` between them, for example `3,-2`.
 fn pair(text: &str, sep: char) -> Option<(i32, i32)> {
@@ -67,6 +71,7 @@ impl Options {
                     opts.card = Some(card.ok_or_else(|| format!("--card needs a card key, not '{v}'. {USAGE}"))?);
                 }
                 "--sprites" => opts.sprites = true,
+                "--overview" => opts.overview = true,
                 "--size" => {
                     let v = value()?;
                     let size = pair(&v, 'x').filter(|(w, h)| (320..=8192).contains(w) && (200..=8192).contains(h));
@@ -179,10 +184,36 @@ pub enum System {
 
 /// How long the last events and the note show, in seconds.
 const TOAST_SECONDS: f32 = 8.0;
+/// A press of a mouse button is a drag when the mouse moves more than this, in points. Else it is a click.
+const DRAG_START: f32 = 5.0;
+
+/// The mouse buttons that move the map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grab {
+    /// A short press is a click.
+    Left,
+    /// A short press does nothing.
+    Middle,
+}
+
+/// A mouse button that is down on the map. The positions are in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    button: Grab,
+    start: (f32, f32),
+    last: (f32, f32),
+    /// The mouse moved more than `DRAG_START`, so it is no click.
+    moved: bool,
+}
 
 pub struct Session {
     /// The size of the window.
     pub frame: Frame,
+    /// The scale and the place of the map.
+    pub camera: Camera,
+    drag: Option<Drag>,
+    /// The round and the active unit after the last action, to find the start of a turn.
+    turn: Option<(u32, u32)>,
     /// The mouse, in pixels. `None` outside the window.
     pub pointer: Option<(f32, f32)>,
     /// What is under the mouse.
@@ -201,8 +232,9 @@ pub struct Session {
     pub note: Option<String>,
     /// The seconds in which the last events and the note still show.
     toast: f32,
-    /// The part of a row that the mouse wheel moved.
+    /// The part of a row and the part of a scale step that the mouse wheel moved.
     wheel_rest: f32,
+    zoom_rest: f32,
     pub campaign: Campaign,
     pub seed: u64,
     /// Every hex the squad has seen as rock in this expedition, to draw a mined rock with its own
@@ -229,6 +261,9 @@ impl Session {
     pub fn new(seed: u64) -> Session {
         Session {
             frame: Frame::default(),
+            camera: Camera::default(),
+            drag: None,
+            turn: None,
             pointer: None,
             hit: Hit::Nothing,
             menu: None,
@@ -239,6 +274,7 @@ impl Session {
             note: None,
             toast: 0.0,
             wheel_rest: 0.0,
+            zoom_rest: 0.0,
             campaign: Campaign::new(seed),
             seed,
             known_rocks: BTreeSet::new(),
@@ -256,8 +292,87 @@ impl Session {
     pub fn set_frame(&mut self, frame: Frame) {
         if self.frame != frame {
             self.frame = frame;
-            self.dirty = true;
+            self.camera.clamp(&frame, self.panel.is_some());
+            (self.menu, self.drag, self.dirty) = (None, None, true);
         }
+    }
+
+    /// The places of the hexes on the screen, from the camera.
+    pub fn map_layout(&self) -> Layout {
+        self.camera.layout(&self.frame)
+    }
+
+    /// Changes the camera. When the map moves, an open radial menu closes. Only a new scale draws the map again.
+    fn change_camera(&mut self, change: impl FnOnce(&mut Camera, &Frame, bool)) {
+        let before = self.map_layout();
+        change(&mut self.camera, &self.frame, self.panel.is_some());
+        let after = self.map_layout();
+        if after != before {
+            (self.menu, self.hud_dirty) = (None, true);
+            self.dirty |= after.scale != before.scale;
+        }
+    }
+
+    /// Puts `hex` in the middle of the free part of the window.
+    pub fn center_on(&mut self, hex: Hex) {
+        self.change_camera(|c, frame, panel| c.center_on(hex, frame, panel));
+    }
+
+    /// Shows the full map.
+    pub fn show_all(&mut self) {
+        self.change_camera(|c, frame, panel| c.show_all(frame, panel));
+    }
+
+    /// Centers the camera on the unit with this id, when the squad sees it.
+    fn center_on_unit(&mut self, id: u32) {
+        let pos = self.campaign.expedition().and_then(|g| View::from_game(g).unit(id).map(|u| u.pos));
+        if let Some(pos) = pos {
+            self.center_on(pos);
+        }
+    }
+
+    /// A mouse button goes down at `(x, y)`, in points. On the map the session waits for `mouse_up`: only then it is
+    /// clear if this is a click or a drag. On the HUD, a menu and the ship the left button works at once.
+    pub fn mouse_down(&mut self, button: Grab, x: f32, y: f32) {
+        if self.drag.is_some() {
+            return;
+        }
+        let at = self.frame.to_pixels(x, y);
+        if self.system == System::Closed && hud::on_map(self, at.0, at.1) {
+            self.drag = Some(Drag { button, start: at, last: at, moved: false });
+        } else if button == Grab::Left {
+            self.click_at(x, y);
+        }
+    }
+
+    /// The mouse is at `(x, y)` now, in points. With a button down, the map follows the mouse.
+    pub fn drag_to(&mut self, x: f32, y: f32) {
+        let Some(mut drag) = self.drag else { return };
+        let (x, y) = self.frame.to_pixels(x, y);
+        let far = |a: f32, b: f32| (a - b).abs() > DRAG_START * self.frame.sf;
+        drag.moved |= far(x, drag.start.0) || far(y, drag.start.1);
+        if drag.moved && (x, y) != drag.last {
+            let (dx, dy) = (x - drag.last.0, y - drag.last.1);
+            drag.last = (x, y);
+            // Also when the camera is at its limit: a drag closes the menu.
+            (self.menu, self.hud_dirty) = (None, true);
+            self.change_camera(|c, frame, panel| c.drag(dx, dy, frame, panel));
+        }
+        self.drag = Some(drag);
+    }
+
+    /// The mouse button goes up. A short press of the left button is a click on the place where it went down.
+    pub fn mouse_up(&mut self, button: Grab) {
+        let Some(drag) = self.drag.take_if(|d| d.button == button) else { return };
+        self.hud_dirty = true;
+        if button == Grab::Left && !drag.moved {
+            self.click_at(drag.start.0 / self.frame.sf, drag.start.1 / self.frame.sf);
+        }
+    }
+
+    /// True while the player moves the map.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some_and(|d| d.moved)
     }
 
     /// The mouse is at this position in points now, or outside the window.
@@ -267,7 +382,9 @@ impl Session {
             return;
         }
         self.pointer = pointer;
-        let hit = pointer.map_or(Hit::Nothing, |(x, y)| hud::hit(self, x, y));
+        // No tooltip and no hover ring while the map moves.
+        let pointed = pointer.filter(|_| !self.dragging());
+        let hit = pointed.map_or(Hit::Nothing, |(x, y)| hud::hit(self, x, y));
         if hit != self.hit {
             self.hit = hit;
             self.hud_dirty = true;
@@ -295,13 +412,29 @@ impl Session {
         self.toast > 0.0
     }
 
-    /// The mouse wheel turns by `rows` rows; more than 0 is up.
-    pub fn wheel(&mut self, rows: f32) {
-        let Some(panel) = self.panel.filter(|_| self.campaign.expedition().is_some()) else { return };
+    /// The mouse wheel turns; more than 0 is up. Over the open panel it scrolls by `rows` rows. Over the map it changes
+    /// the scale by `steps` steps. Over the other parts of the HUD it does nothing.
+    pub fn wheel(&mut self, rows: f32, steps: f32) {
+        let Some((x, y)) = self.pointer.filter(|_| self.system == System::Closed) else { return };
+        if !hud::on_map(self, x, y) {
+            return self.scroll_panel(rows, x, y);
+        }
+        self.zoom_rest += steps;
+        let whole = self.zoom_rest.trunc();
+        self.zoom_rest -= whole;
+        if whole != 0.0 {
+            self.change_camera(|c, frame, panel| c.zoom(whole.clamp(-20.0, 20.0) as i32, (x, y), frame, panel));
+        }
+    }
+
+    /// Scrolls the panel when it is under the point `(x, y)`, in pixels.
+    fn scroll_panel(&mut self, rows: f32, x: f32, y: f32) {
+        let Some(view) = hud::build(self).and_then(|h| h.panel).filter(|p| p.rect.has(x, y)) else { return };
+        let Some(panel) = self.panel else { return };
         self.wheel_rest += if panel == Panel::Log { rows } else { -rows };
         let whole = self.wheel_rest.trunc();
         self.wheel_rest -= whole;
-        let max = hud::build(self).and_then(|h| h.panel).map_or(0, |p| p.scroll_max);
+        let max = view.scroll_max;
         let scroll = (self.scroll.min(max) as i64 + whole as i64).clamp(0, max as i64) as usize;
         if scroll != self.scroll {
             self.scroll = scroll;
@@ -313,6 +446,7 @@ impl Session {
     pub fn toggle_panel(&mut self, panel: Panel) {
         self.panel = if self.panel == Some(panel) { None } else { Some(panel) };
         (self.scroll, self.wheel_rest, self.hud_dirty) = (0, 0.0, true);
+        self.change_camera(|c, frame, panel| c.clamp(frame, panel));
     }
 
     /// Opens a panel for a screenshot. An error on the ship.
@@ -331,6 +465,16 @@ impl Session {
         }
         (self.menu, self.hud_dirty) = (Some(hex), true);
         Ok(())
+    }
+
+    /// Opens the radial menu of `hex` for a screenshot. The camera moves when the hex is not in the free part of the
+    /// window.
+    pub fn show_menu(&mut self, hex: Hex) -> Result<(), String> {
+        let area = self.frame.clear_area(self.panel.is_some());
+        if Self::on_map(hex) && !area.contains(&self.map_layout().sprite_box(hex)) {
+            self.center_on(hex);
+        }
+        self.open_menu(hex)
     }
 
     fn close_menu(&mut self) {
@@ -408,16 +552,22 @@ impl Session {
         (self.menu, self.focus) = (None, None);
         self.dirty = true;
         (self.toast, self.note) = (TOAST_SECONDS, None);
-        match self.campaign.expedition() {
-            Some(game) => {
+        match self.campaign.expedition().map(View::from_game) {
+            Some(view) => {
                 self.market_open = false;
                 if !was_out {
                     self.known_rocks.clear();
                     (self.panel, self.scroll) = (None, 0);
                 }
-                self.known_rocks.extend(View::from_game(game).rocks());
+                self.known_rocks.extend(view.rocks());
+                // At the start of a turn the camera goes to the active squad unit. It follows no enemy.
+                let turn = view.active().filter(|u| u.is_squad()).map(|u| ((view.round, u.id), u.pos));
+                if let Some((turn, pos)) = turn.filter(|(turn, _)| self.turn != Some(*turn)) {
+                    self.turn = Some(turn);
+                    self.center_on(pos);
+                }
             }
-            None => self.show_result = was_out,
+            None => (self.show_result, self.turn) = (was_out, None),
         }
         match result {
             Ok(text) => {
@@ -484,10 +634,22 @@ impl Session {
     fn press(&mut self, button: Button) {
         self.hud_dirty = true;
         match button {
-            Button::Unit(id) => self.focus = if self.focus == Some(id) { None } else { Some(id) },
+            Button::Unit(id) => {
+                self.focus = if self.focus == Some(id) { None } else { Some(id) };
+                self.center_on_unit(id);
+            }
+            Button::Arrow(id) => {
+                self.focus = Some(id);
+                self.center_on_unit(id);
+            }
             Button::Card(i) => {
                 let hand = self.campaign.expedition().map(View::from_game).and_then(|v| v.active().map(|u| u.playable()));
                 let card = hand.and_then(|h| h.get(i).copied());
+                let problem = self.campaign.expedition().zip(card).and_then(|(game, card)| hud::card_problem(game, card));
+                if let Some(why) = problem {
+                    // The same words as in the tooltip.
+                    return self.say(why);
+                }
                 // A second click on the card that waits for a target cancels it.
                 self.key(if card.is_some() && self.pending == card { Key::Cancel } else { Key::Slot(i + 1) });
             }
@@ -540,7 +702,7 @@ impl Session {
             }
             return;
         }
-        if self.focus.is_some() && !matches!(hit, Hit::Button(Button::Unit(_))) {
+        if self.focus.is_some() && !matches!(hit, Hit::Button(Button::Unit(_) | Button::Arrow(_))) {
             (self.focus, self.hud_dirty) = (None, true);
         }
         match hit {
@@ -623,6 +785,7 @@ impl Session {
         let waits = self.pending.is_some() || self.selected.is_some();
         if key == Key::Cancel && !waits && self.campaign.expedition().is_some() && (self.panel.is_some() || self.focus.is_some()) {
             (self.panel, self.focus, self.hud_dirty) = (None, None, true);
+            self.change_camera(|c, frame, panel| c.clamp(frame, panel));
             return;
         }
         let command = match self.campaign.expedition() {
@@ -730,6 +893,7 @@ mod tests {
         let o = Options::parse(args("--screenshot a.png --size 1280x720 --menu 3,-2 --log")).unwrap();
         assert_eq!((o.size, o.menu, o.panel), (Some((1280, 720)), Some(Hex::new(3, -2)), Some(Panel::Log)));
         assert_eq!(Options::parse(args("--details")).unwrap().panel, Some(Panel::Details));
+        assert!(!o.overview && Options::parse(args("--overview")).unwrap().overview);
         for (bad, text) in [
             ("--size 1280x720", "--size works only with --screenshot PATH"),
             ("--screenshot a.png --size 1280", "--size needs WxH"),
@@ -1371,7 +1535,7 @@ mod tests {
             .expect("a move");
         s.dirty = false;
         // A click on the screen point of the hex.
-        let (x, y) = s.point_of(s.frame.map_layout().sprite_box(to));
+        let (x, y) = s.point_of(s.map_layout().sprite_box(to));
         s.right_click_at(x, y);
         assert!(s.dirty);
         assert!(s.message.starts_with("Ada moves to "), "{}", s.message);
@@ -1393,7 +1557,7 @@ mod tests {
             .find(|h| Session::flying(1).campaign.expedition_act(&Action::Go { to: *h }).is_ok())
             .expect("a hex for go");
         let (mut clicked, mut text) = (Session::flying(1), Session::flying(1));
-        let (x, y) = clicked.point_of(clicked.frame.map_layout().sprite_box(to));
+        let (x, y) = clicked.point_of(clicked.map_layout().sprite_box(to));
         clicked.right_click_at(x, y);
         text.apply_all(&[format!("go {} {}", to.q, to.r)]).unwrap();
         assert!(clicked.message.starts_with(&format!("Ada goes toward {to}")), "{}", clicked.message);

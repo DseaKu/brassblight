@@ -73,8 +73,8 @@ impl Frame {
         Rect { x: 0, y, w: self.w, h: self.h - y - self.px(BOTTOM_H) }
     }
 
-    /// The map: the largest whole-number scale at which the whole map fits between the bars. The two side columns
-    /// stay free, so that no part of the HUD hides a hex while the panel is closed.
+    /// The full map: the largest whole-number scale at which it fits between the bars. The two side columns stay free.
+    /// The scale steps of `Camera` start with this scale.
     pub fn map_layout(&self) -> Layout {
         let (middle, side) = (self.middle(), self.px(SIDE_W));
         let layout = Layout::fit(Game::MAP_RADIUS, side, middle.y, self.w - 2 * side, middle.h);
@@ -98,6 +98,13 @@ impl Frame {
             (self.w - map.x - map.w - 2 * gap).clamp(self.px(SIDE_W) - 2 * gap, self.px(MESSAGE_W))
         };
         Rect { x: self.w - gap - w, y: middle.y + gap, w, h: middle.h - 2 * gap }
+    }
+
+    /// The space between the bars and the two columns. No part of the HUD hides a hex here, only an arrow at the edge.
+    pub fn clear_area(&self, panel_open: bool) -> Rect {
+        let (middle, x) = (self.middle(), self.px(SIDE_W));
+        let w = self.right_column(panel_open).x - self.px(GAP) - x;
+        Rect { x, w: w.max(1), ..middle }
     }
 }
 

@@ -19,6 +19,8 @@ pub enum Shape {
     Sprite(&'static str),
     /// One row of text from the top-left corner of the rectangle: the font size in pixels and the palette key.
     Text { text: String, size: f32, key: char },
+    /// An arrow in the middle of the rectangle: its direction in radians (0 = right, clockwise) and the palette key.
+    Arrow(f32, char),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +59,10 @@ impl Canvas {
 
     pub fn sprite(&mut self, rect: Rect, id: &'static str) {
         self.paints.push(Paint { rect, shape: Shape::Sprite(id) });
+    }
+
+    pub fn arrow(&mut self, rect: Rect, angle: f32, key: char) {
+        self.paints.push(Paint { rect, shape: Shape::Arrow(angle, key) });
     }
 
     /// Four lines around the inside of `rect`, `width` points wide.

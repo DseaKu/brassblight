@@ -10,20 +10,26 @@ use crate::panel::{Click, Line, goal_text, panel_rows, threat_text};
 use crate::radial::{self, detail_text};
 use crate::rows::{TextArea, wrap};
 use crate::session::{Panel, Session, System};
-use crate::view::{UnitView, View, legal_actions};
+use crate::view::{UnitView, View, actions_of, legal_actions};
 use brassblight_core::game::{COVER_SCRUB, HEIGHT_BONUS, MUTATION_LIMIT};
-use brassblight_core::{Action, Card, Game, Hex};
+use brassblight_core::{Action, ActionInfo, Card, Game, Hex};
 
-/// How many of the last events show for a short time when the log is closed.
+/// How many of the last events show at most for a short time when the log is closed, and how many rows they have
+/// together with the note.
 pub const TOAST_EVENTS: usize = 3;
+pub const TOAST_ROWS: usize = 4;
+/// The size of the arrow to an enemy that is out of the window, in points.
+const ARROW_SIZE: (i32, i32) = (50, 28);
 /// The height of the panel at least, in points, also with many messages above and below it.
 const PANEL_MIN_H: i32 = 300;
 
 /// A part of the HUD that a click uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
-    /// Show this unit on the map.
+    /// Show this unit on the map: the camera centers on it.
     Unit(u32),
+    /// The arrow at the window edge to this enemy, which is in sight of the squad but out of the window.
+    Arrow(u32),
     /// Play the card or the one-use item in this place of `UnitView::playable`.
     Card(usize),
     /// Take this bonus of the mutation offer.
@@ -104,13 +110,29 @@ fn bar(canvas: &mut Canvas, rect: Rect, value: u32, max: u32, key: char) {
     }
 }
 
-/// `turns in 4`, or `unstable, turns in 2`. Empty without the estimate.
+/// `1 round`, `4 rounds`.
+fn rounds(n: u32) -> String {
+    format!("{n} round{}", if n == 1 { "" } else { "s" })
+}
+
+/// When the blight makes a squad unit an enemy: `blight: enemy in 4 rounds`, or `unstable: enemy in 2 rounds`. Empty
+/// without the estimate.
 fn turns_text(unit: &UnitView) -> String {
-    let unstable = if unit.mutation.is_some_and(|m| m >= MUTATION_LIMIT) { "unstable, " } else { "" };
+    let state = if unit.mutation.is_some_and(|m| m >= MUTATION_LIMIT) { "unstable" } else { "blight" };
     match unit.turns_in {
-        Some(0) => "turns this round".to_string(),
-        Some(n) => format!("{unstable}turns in {n}"),
+        Some(0) => format!("{state}: enemy this round"),
+        Some(n) => format!("{state}: enemy in {}", rounds(n)),
         None => String::new(),
+    }
+}
+
+/// Cuts `rows` to `max` rows with at most `cols` characters. Dots show that a part is missing.
+fn shorten(rows: &mut Vec<(String, char)>, max: usize, cols: usize) {
+    if rows.len() > max {
+        rows.truncate(max);
+        if let Some((text, _)) = rows.last_mut() {
+            *text = text.chars().take(cols.saturating_sub(4)).collect::<String>() + " ...";
+        }
     }
 }
 
@@ -248,23 +270,40 @@ fn can_play(legal: &[Action], card: Card) -> bool {
     })
 }
 
-/// The tooltip of a card button: the rules text, and why the card does not work now.
-fn card_tip(game: &Game, card: Card, playable: bool) -> Vec<(String, char)> {
+/// Why the active unit cannot play `card` now, for example `Not now: no target.` The tooltip of the grey card and the
+/// message after a click on it have the same words. `None` for a card that works.
+pub fn card_problem(game: &Game, card: Card) -> Option<String> {
+    problem_with(game, &legal_actions(game), card)
+}
+
+fn problem_with(game: &Game, legal: &[Action], card: Card) -> Option<String> {
+    if can_play(legal, card) {
+        return None;
+    }
+    let why = if game.active_ap().is_some_and(|(ap, _)| ap < card.ap_cost()) {
+        "not enough AP".to_string()
+    } else if card.needs_target() || card.needs_hex() {
+        "no target".to_string()
+    } else {
+        game.why_not(&Action::Play { card, target: None }).unwrap_or_else(|| "not legal".to_string())
+    };
+    Some(format!("Not now: {why}."))
+}
+
+/// The tooltip of a card button: the rules text, and `problem`, the reason why the card does not work now.
+fn card_tip(infos: &[ActionInfo], card: Card, problem: Option<String>) -> Vec<(String, char)> {
     let rules = card.rules_text();
     let text = rules.split_once(" AP): ").map_or(rules.as_str(), |(_, rest)| rest);
     let mut out = vec![(format!("{} ({} AP): {text}", card.name(), card.ap_cost()), 'w')];
-    let action = Action::Play { card, target: None };
-    if playable {
-        let info = game.legal_actions().into_iter().find(|i| i.action == action.to_string());
-        out.extend(info.and_then(|i| i.warning).map(|w| (format!("! {w}"), 'C')));
-        if card.needs_target() || card.needs_hex() {
-            out.push(("Click the card, then a marked target.".to_string(), 'T'));
-        }
-    } else if card.needs_target() || card.needs_hex() {
-        let short = game.active_ap().is_some_and(|(ap, _)| ap < card.ap_cost());
-        out.push((if short { "Not enough AP." } else { "No target now." }.to_string(), 'C'));
-    } else {
-        out.extend(game.why_not(&action).map(|why| (format!("Not now: {why}."), 'C')));
+    if let Some(why) = problem {
+        out.push((why, 'C'));
+        return out;
+    }
+    let action = Action::Play { card, target: None }.to_string();
+    let warning = infos.iter().find(|i| i.action == action).and_then(|i| i.warning.as_ref());
+    out.extend(warning.map(|w| (format!("! {w}"), 'C')));
+    if card.needs_target() || card.needs_hex() {
+        out.push(("Click the card, then a marked target.".to_string(), 'T'));
     }
     out
 }
@@ -273,6 +312,9 @@ struct Builder<'a> {
     session: &'a Session,
     game: &'a Game,
     view: View,
+    /// The legal actions, and the same list with the texts of the core.
+    legal: Vec<Action>,
+    infos: Vec<ActionInfo>,
     canvas: Canvas,
     parts: Vec<(&'static str, Rect)>,
     widgets: Vec<Widget>,
@@ -354,7 +396,7 @@ impl Builder<'_> {
             self.canvas.fill(rect, if hot { 'd' } else { 'k' }, 0.95);
             self.canvas.border(rect, if u.active { 'B' } else { 'i' }, if u.active { 2 } else { 1 });
             let size = f.px(44);
-            self.canvas.sprite(Rect { x: rect.x + f.px(6), y: rect.y + (h - size) / 2, w: size, h: size }, u.sprite_id());
+            self.canvas.sprite(Rect { x: rect.x + f.px(6), y: rect.y + f.px(6), w: size, h: size }, u.sprite_id());
             let (x, row) = (rect.x + f.px(56), f.px(16));
             let top = rect.y + f.px(5);
             self.canvas.text(x, top, LARGE, 'w', u.label());
@@ -367,13 +409,18 @@ impl Builder<'_> {
             let mutation = u.mutation.map(|m| format!("  mut {m}/{}", self.view.blight.limit)).unwrap_or_default();
             self.canvas.text(x, top + 2 * row, NORMAL, 'w', format!("AP {}{mutation}", u.ap_text()));
             let danger = u.turns_in.is_some_and(|n| n <= 3);
-            self.canvas.text(x, top + 3 * row, NORMAL, if danger { 'C' } else { 's' }, turns_text(&u));
-            let tip = vec![(format!("Click to show {} at {} on the map.", u.name, u.pos), 'w')];
+            // Below the sprite, so that the text has the full width of the card.
+            self.canvas.text(rect.x + f.px(6), top + 3 * row, NORMAL, if danger { 'C' } else { 's' }, turns_text(&u));
+            let mut tip = vec![(format!("Click to show {} at {} on the map.", u.name, u.pos), 'w')];
+            if let Some(n) = u.turns_in {
+                let when = if n == 0 { "in this round".to_string() } else { format!("in {}", rounds(n)) };
+                let text = format!("The blight turns {} into an enemy {when}. Each kill and each pod makes this time shorter.", u.name);
+                tip.push((text, 'P'));
+            }
             self.widget(rect, Button::Unit(u.id), tip);
         }
 
-        let legal = legal_actions(self.game);
-        let offer: Vec<Action> = offered(&legal).cloned().collect();
+        let offer: Vec<Action> = offered(&self.legal).cloned().collect();
         let Some(active) = self.view.active().filter(|_| !offer.is_empty()) else { return };
         let title = format!("{}: choose a bonus", active.name);
         let head = Rect { x: column.x, y, w: column.w, h: f.px(20) };
@@ -381,12 +428,11 @@ impl Builder<'_> {
         self.canvas.fill(head, 'k', 0.95);
         self.canvas.text(head.x + f.px(6), head.y + f.px(3), NORMAL, 'G', title);
         y += head.h + f.px(4);
-        let infos = self.game.legal_actions();
         for action in offer {
-            let Some(info) = infos.iter().find(|i| i.action == action.to_string()) else { continue };
+            let Some(info) = self.infos.iter().find(|i| i.action == action.to_string()) else { continue };
             // `Choose the bonus Thick Hide: +4 max HP ...`: the name, then the full effect.
-            let text = info.description.trim_start_matches("Choose the bonus ");
-            let (name, effect) = text.split_once(": ").unwrap_or((text, ""));
+            let text = info.description.trim_start_matches("Choose the bonus ").to_string();
+            let (name, effect) = text.split_once(": ").unwrap_or((&text, ""));
             let rows = wrapped(&f, column.w - f.px(14), SMALL, &[(effect.to_string(), 'w')]);
             let h = f.px(22) + self.canvas.row_h(SMALL) * rows.len() as i32 + f.px(4);
             let rect = Rect { x: column.x, y, w: column.w, h };
@@ -428,9 +474,9 @@ impl Builder<'_> {
         let (gap, bw, bh) = (f.px(6), f.px(86), f.px(46));
         let by = area.y + (area.h - bh) / 2;
         let end_x = f.w - f.px(8) - 3 * bw - 2 * gap;
-        let info = self.game.legal_actions().into_iter().find(|i| i.action == Action::EndTurn.to_string());
+        let info = self.infos.iter().find(|i| i.action == Action::EndTurn.to_string());
         let mut end_tip: Vec<(String, char)> = info.iter().map(|i| (detail_text(i), 'w')).collect();
-        end_tip.extend(info.and_then(|i| i.warning).map(|w| (format!("! {w}"), 'C')));
+        end_tip.extend(info.and_then(|i| i.warning.as_ref()).map(|w| (format!("! {w}"), 'C')));
         let panel = self.session.panel;
         for (i, (label, what, active, tip)) in [
             ("End turn", Button::EndTurn, false, end_tip),
@@ -452,11 +498,11 @@ impl Builder<'_> {
         let count = cards.len().max(1) as i32;
         let cw = f.px(112).min((space - gap * (count - 1)) / count);
         let ch = f.px(56);
-        let legal = legal_actions(self.game);
         let waits = self.session.pending.and_then(|card| cards.iter().position(|c| *c == card));
         for (i, card) in cards.into_iter().enumerate() {
             let rect = Rect { x: cards_x + (cw + gap) * i as i32, y: area.y + (area.h - ch) / 2, w: cw, h: ch };
-            let playable = can_play(&legal, card);
+            let problem = problem_with(self.game, &self.legal, card);
+            let playable = problem.is_none();
             let (hot, waits) = (self.hot(&rect), waits == Some(i));
             self.canvas.fill(rect, if hot { 'h' } else { 'd' }, if playable { 1.0 } else { 0.5 });
             let border = if waits { 'w' } else if playable { 'B' } else { 'i' };
@@ -466,7 +512,7 @@ impl Builder<'_> {
             self.canvas.centered(rect, rect.y + f.px(10), LARGE, key, &format!("{}{}", card.name(), uses.unwrap_or_default()));
             let cost = format!("{} AP", card.ap_cost());
             self.canvas.centered(rect, rect.y + f.px(30), SMALL, if playable { 'B' } else { 's' }, &cost);
-            let tip = card_tip(self.game, card, playable);
+            let tip = card_tip(&self.infos, card, problem);
             self.widget(rect, Button::Card(i), tip);
         }
     }
@@ -504,10 +550,8 @@ impl Builder<'_> {
         }
 
         let mut bottom = column.y + column.h;
-        let mut rows = wrapped(&f, text_w, NORMAL, &self.toasts());
+        let rows = self.toasts(text_w, free.min(TOAST_ROWS));
         if !rows.is_empty() {
-            // The newest rows are the last ones.
-            rows.drain(..rows.len().saturating_sub(free));
             let h = row * rows.len() as i32 + 2 * pad;
             bottom -= h;
             self.message_box("last events", Rect { y: bottom, h, ..column }, 'b', rows);
@@ -554,22 +598,88 @@ impl Builder<'_> {
         Some(PanelView { rect, area, rows, scroll_max })
     }
 
-    /// The last events (not with the open log) and the note of the session.
-    fn toasts(&self) -> Vec<(String, char)> {
-        let mut out = Vec::new();
-        if self.session.toast_shown() {
-            if self.session.panel != Some(Panel::Log) {
-                let events = self.game.events();
-                let squad = squad_names(self.session);
-                let last = &events[events.len().saturating_sub(TOAST_EVENTS)..];
-                out.extend(last.iter().map(|e| (e.text.clone(), style_key(event_style(&e.text, &squad)))));
-            }
-            out.extend(self.session.note.iter().map(|text| (format!("> {text}"), 'B')));
+    /// The rows of the last events (not with the open log) and of the note of the session, at most `max` rows with the
+    /// width `w`. The note comes first, then the newest events that fit completely.
+    fn toasts(&self, w: i32, max: usize) -> Vec<(String, char)> {
+        let f = self.session.frame;
+        let shown = self.session.toast_shown();
+        let mut texts: Vec<(String, char)> = Vec::new();
+        texts.extend(self.session.note.iter().filter(|_| shown).map(|text| (format!("> {text}"), 'B')));
+        texts.extend(self.session.pending.map(|card| (crate::input::target_prompt(card), 'w')));
+        let mut out = wrapped(&f, w, NORMAL, &texts);
+        shorten(&mut out, max, cols(&f, w, NORMAL));
+        if !shown || self.session.panel == Some(Panel::Log) {
+            return out;
         }
-        if let Some(card) = self.session.pending {
-            out.push((crate::input::target_prompt(card), 'w'));
+        let squad = squad_names(self.session);
+        for e in self.game.events().iter().rev().take(TOAST_EVENTS) {
+            let mut rows = wrapped(&f, w, NORMAL, &[(e.text.clone(), style_key(event_style(&e.text, &squad)))]);
+            // Only the newest event can be cut, when it alone is too long.
+            if out.is_empty() {
+                shorten(&mut rows, max, cols(&f, w, NORMAL));
+            }
+            if out.len() + rows.len() > max {
+                break;
+            }
+            rows.append(&mut out);
+            out = rows;
         }
         out
+    }
+
+    /// True when the player sees the middle of `hex`: it is between the bars, and no part of the HUD is on it. The
+    /// messages that show only for a short time do not count.
+    fn shows(&self, hex: Hex) -> bool {
+        let (x, y) = self.session.map_layout().hex_center(hex);
+        let (x, y) = (x as f32, y as f32);
+        let hides = |(name, r): &(&str, Rect)| *name != "last events" && r.has(x, y);
+        self.session.frame.middle().has(x, y) && !self.parts.iter().any(hides)
+    }
+
+    /// An arrow at the window edge for each enemy in sight that the window does not show. It needs the places of all
+    /// other parts, because it takes the nearest free place.
+    fn arrows(&mut self) {
+        let f = self.session.frame;
+        let (w, h) = (f.px(ARROW_SIZE.0), f.px(ARROW_SIZE.1));
+        let hidden: Vec<UnitView> = self.view.units.iter().filter(|u| !u.is_squad() && !self.shows(u.pos)).cloned().collect();
+        if hidden.is_empty() {
+            return;
+        }
+        // The places for the top-left corner: along the window edge, and along the edge of the space between the parts.
+        let mut places: Vec<(i32, i32)> = Vec::new();
+        for area in [f.middle(), f.clear_area(self.session.panel.is_some())] {
+            let r = area.grown(-f.px(4));
+            let (right, bottom, step) = (r.x + r.w - w, r.y + r.h - h, f.px(6).max(1) as usize);
+            places.extend((r.x..=right).step_by(step).flat_map(|x| [(x, r.y), (x, bottom)]));
+            places.extend((r.y..=bottom).step_by(step).flat_map(|y| [(r.x, y), (right, y)]));
+        }
+        let m = f.middle();
+        let (cx, cy) = (m.x + m.w / 2, m.y + m.h / 2);
+        for u in hidden {
+            let (tx, ty) = self.session.map_layout().hex_center(u.pos);
+            // Where the line from the middle of the window to the enemy crosses the window edge.
+            let (dx, dy) = ((tx - cx) as f32, (ty - cy) as f32);
+            let part = |d: f32, half: i32| if d == 0.0 { 1.0 } else { half as f32 / d.abs() };
+            let k = part(dx, m.w / 2).min(part(dy, m.h / 2)).min(1.0);
+            let (ex, ey) = (cx + (dx * k) as i32, cy + (dy * k) as i32);
+            let far = |(x, y): &(i32, i32)| (x + w / 2 - ex).pow(2) + (y + h / 2 - ey).pow(2);
+            let free = |(x, y): &&(i32, i32)| {
+                let r = Rect { x: *x, y: *y, w, h }.grown(f.px(2));
+                !self.parts.iter().any(|(_, p)| p.overlaps(&r))
+            };
+            let Some(&(x, y)) = places.iter().filter(free).min_by_key(|p| far(p)) else { continue };
+            let rect = Rect { x, y, w, h };
+            self.parts.push(("arrow", rect));
+            let hot = self.hot(&rect);
+            self.canvas.fill(rect, if hot { 'h' } else { 'k' }, 0.95);
+            self.canvas.border(rect, 'r', if hot { 2 } else { 1 });
+            let size = f.px(22);
+            self.canvas.sprite(Rect { x: x + f.px(3), y: y + (h - size) / 2, w: size, h: size }, u.sprite_id());
+            let angle = ((ty - y - h / 2) as f32).atan2((tx - x - w / 2) as f32);
+            self.canvas.arrow(Rect { x: x + f.px(27), y: y + (h - f.px(20)) / 2, w: f.px(20), h: f.px(20) }, angle, 'C');
+            let tip = format!("{} is out of the view. Click to show it on the map.", u.label());
+            self.widget(rect, Button::Arrow(u.id), vec![(tip, 'w')]);
+        }
     }
 }
 
@@ -577,12 +687,32 @@ impl Builder<'_> {
 pub fn build(session: &Session) -> Option<Hud> {
     let game = session.campaign.expedition()?;
     let canvas = Canvas::new(session.frame);
-    let mut b = Builder { session, game, view: View::from_game(game), canvas, parts: Vec::new(), widgets: Vec::new() };
+    let infos = game.legal_actions();
+    let (view, legal) = (View::from_game(game), actions_of(&infos));
+    let mut b = Builder { session, game, view, legal, infos, canvas, parts: Vec::new(), widgets: Vec::new() };
     b.top_bar();
     b.left_column();
     b.bottom_bar();
     let panel = b.right_column();
+    b.arrows();
     Some(Hud { parts: b.parts, widgets: b.widgets, panel, paints: b.canvas.paints })
+}
+
+/// The open radial menu with the places of its entries.
+fn open_menu(session: &Session) -> Option<(radial::Menu, radial::Ring)> {
+    let (game, hex) = (session.campaign.expedition()?, session.menu?);
+    let menu = radial::menu(game, &View::from_game(game), hex);
+    let ring = menu.ring(&session.frame, session.map_layout().sprite_box(hex), session.frame.middle());
+    Some((menu, ring))
+}
+
+/// True when the point `(x, y)` (pixels) is on the map of an expedition or on the free space around it: not on a part
+/// of the HUD and not on an entry of the radial menu. There the mouse moves the map and changes its scale.
+pub fn on_map(session: &Session, x: f32, y: f32) -> bool {
+    if open_menu(session).is_some_and(|(_, ring)| ring.entry_at(x, y).is_some()) {
+        return false;
+    }
+    build(session).is_some_and(|hud| !hud.parts.iter().any(|(_, r)| r.has(x, y)))
 }
 
 /// What is at the point `(x, y)`, in pixels. An open menu takes the mouse first, then the HUD, then the map.
@@ -591,13 +721,10 @@ pub fn hit(session: &Session, x: f32, y: f32) -> Hit {
         let widget = widgets.into_iter().find(|w| w.rect.has(x, y));
         return widget.map_or(if rect.has(x, y) { Hit::Blocked } else { Hit::Nothing }, |w| Hit::Button(w.button));
     }
-    let Some(game) = session.campaign.expedition() else {
+    if session.campaign.expedition().is_none() {
         return if menu_button(session).has(x, y) { Hit::Button(Button::Menu) } else { Hit::Nothing };
-    };
-    let layout = session.frame.map_layout();
-    if let Some(hex) = session.menu {
-        let menu = radial::menu(game, &View::from_game(game), hex);
-        let ring = radial::ring(&session.frame, layout.sprite_box(hex), menu.entries.len(), session.frame.middle());
+    }
+    if let Some((_, ring)) = open_menu(session) {
         return ring.entry_at(x, y).map_or(Hit::Nothing, Hit::Entry);
     }
     let Some(hud) = build(session) else { return Hit::Nothing };
@@ -611,7 +738,7 @@ pub fn hit(session: &Session, x: f32, y: f32) -> Hit {
     if hud.parts.iter().any(|(_, r)| r.has(x, y)) {
         return Hit::Blocked;
     }
-    let hex = layout.pixel_to_hex(x, y);
+    let hex = session.map_layout().pixel_to_hex(x, y);
     if Session::on_map(hex) { Hit::Map(hex) } else { Hit::Nothing }
 }
 
@@ -635,7 +762,7 @@ fn tooltip(canvas: &mut Canvas, anchor: Rect, tip: &[(String, char)]) {
 pub fn overlay(session: &Session) -> Vec<Paint> {
     let mut canvas = Canvas::new(session.frame);
     let hud = build(session);
-    let layout = session.frame.map_layout();
+    let layout = session.map_layout();
     if let (Some(game), Some(hud)) = (session.campaign.expedition(), &hud) {
         let view = View::from_game(game);
         if let Some(u) = session.focus.and_then(|id| view.unit(id)) {

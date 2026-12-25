@@ -28,7 +28,7 @@ use brassblight_render::layout::{self, LABEL_FONT, Layout, Rect, screen_to_world
 use brassblight_render::paint::{Shape, style_key};
 use brassblight_render::panel::Click;
 use brassblight_render::rows::screen_rows;
-use brassblight_render::session::{Options, Session, parse_actions};
+use brassblight_render::session::{Grab, Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
 use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
 use brassblight_sprites::palette;
@@ -47,6 +47,8 @@ const MAX_FRAMES: u32 = 5000;
 const START_SIZE: (u32, u32) = (1440, 860);
 /// The points of one row for a mouse wheel or a touchpad that sends pixels.
 const WHEEL_ROW: f32 = 15.0;
+/// The points of one scale step of the map for a touchpad. One finger movement sends many pixels.
+const WHEEL_STEP: f32 = 80.0;
 /// The lowest place of the HUD. All parts of the map are below it. The camera sees up to 1000.
 const HUD_Z: f32 = 20.0;
 
@@ -84,6 +86,11 @@ struct ScreenshotJob {
 #[derive(Component)]
 struct Drawn;
 
+/// The parent of all parts of the map, with the origin of the layout at the time of the drawing. When the camera moves
+/// at the same scale, only this entity moves.
+#[derive(Component)]
+struct MapRoot((i32, i32));
+
 /// The HUD, the menus and the tooltips; drawn again also when only the mouse moves to another part.
 #[derive(Component)]
 struct DrawnHud;
@@ -106,6 +113,11 @@ fn fail(msg: &str) -> AppExit {
 /// The session with all options of the command line.
 fn start_session(opts: &Options) -> Result<Session, String> {
     let mut session = Session::new(opts.seed);
+    if opts.screenshot.is_some() {
+        // Before the actions, because the camera needs the size.
+        let size = opts.size.unwrap_or(SHOT_SIZE);
+        session.set_frame(Frame::new(size.0, size.1, 1.0));
+    }
     if let Some(path) = &opts.actions {
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let applied = parse_actions(&text).and_then(|actions| session.apply_all(&actions));
@@ -120,8 +132,11 @@ fn start_session(opts: &Options) -> Result<Session, String> {
     if let Some(panel) = opts.panel {
         session.open_panel(panel).map_err(|e| format!("--log or --details: {e}"))?;
     }
+    if opts.overview {
+        session.show_all();
+    }
     if let Some(hex) = opts.menu {
-        session.open_menu(hex).map_err(|e| format!("--menu: {e}"))?;
+        session.show_menu(hex).map_err(|e| format!("--menu: {e}"))?;
     }
     Ok(session)
 }
@@ -131,7 +146,7 @@ fn main() -> AppExit {
         Ok(o) => o,
         Err(e) => return fail(&e),
     };
-    let mut session = match start_session(&opts) {
+    let session = match start_session(&opts) {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
@@ -140,7 +155,6 @@ fn main() -> AppExit {
     let size = opts.size.unwrap_or(SHOT_SIZE);
     match &opts.screenshot {
         Some(path) => {
-            session.set_frame(Frame::new(size.0, size.1, 1.0));
             // No window and no display: render into an offscreen image.
             app.add_plugins(
                 DefaultPlugins
@@ -264,18 +278,30 @@ fn read_input(
     session.set_frame(Frame::new(window.physical_width() as i32, window.physical_height() as i32, window.scale_factor()));
     session.tick(time.delta_secs());
     let cursor = window.cursor_position().map(|p| (p.x, p.y));
+    let grabs = [(MouseButton::Left, Grab::Left), (MouseButton::Middle, Grab::Middle)];
     if let Some((x, y)) = cursor {
-        if mouse.just_pressed(MouseButton::Left) {
-            session.click_at(x, y);
-        } else if mouse.just_pressed(MouseButton::Right) {
+        session.drag_to(x, y);
+        for (button, grab) in grabs {
+            if mouse.just_pressed(button) {
+                session.mouse_down(grab, x, y);
+            }
+        }
+        if mouse.just_pressed(MouseButton::Right) && !session.dragging() {
             session.right_click_at(x, y);
         }
     }
+    // Also when the mouse is outside of the window.
+    for (button, grab) in grabs {
+        if !mouse.pressed(button) {
+            session.mouse_up(grab);
+        }
+    }
     if scroll.delta.y != 0.0 {
-        session.wheel(match scroll.unit {
-            MouseScrollUnit::Line => scroll.delta.y,
-            MouseScrollUnit::Pixel => scroll.delta.y / WHEEL_ROW,
-        });
+        let y = scroll.delta.y;
+        match scroll.unit {
+            MouseScrollUnit::Line => session.wheel(y, y),
+            MouseScrollUnit::Pixel => session.wheel(y / WHEEL_ROW, y / WHEEL_STEP),
+        }
     }
     for code in keys.get_just_pressed() {
         if let Some(key) = key_of(*code) {
@@ -390,6 +416,22 @@ impl Place {
         )
     }
 
+    /// The three lines of an arrow in the middle of `r`. `angle` is clockwise on the screen, 0 is right.
+    fn arrow(&self, r: Rect, angle: f32, color: Color, z: f32) -> [(Sprite, Transform); 3] {
+        let (size, center) = (self.size(r).x, self.center(r, z));
+        let turn = Quat::from_rotation_z(-angle);
+        let line = |at: Vec3, length: f32, tilt: f32| {
+            let shape = Sprite::from_color(color, Vec2::new(length * size, 0.14 * size));
+            (shape, Transform::from_translation(center + turn * (at * size)).with_rotation(turn * Quat::from_rotation_z(tilt)))
+        };
+        let tilt = std::f32::consts::FRAC_PI_4;
+        [
+            line(Vec3::ZERO, 0.8, 0.0),
+            line(Vec3::new(0.25, 0.13, 0.0), 0.45, -tilt),
+            line(Vec3::new(0.25, -0.13, 0.0), 0.45, tilt),
+        ]
+    }
+
     /// A solid rectangle.
     fn fill(&self, r: Rect, color: Color, z: f32) -> impl Bundle + use<> {
         (Sprite::from_color(color, self.size(r)), Transform::from_translation(self.center(r, z)))
@@ -425,8 +467,16 @@ fn redraw(
     sprites: Res<SpriteImages>,
     drawn: Query<Entity, With<Drawn>>,
     drawn_hud: Query<Entity, With<DrawnHud>>,
+    mut root: Query<(&MapRoot, &mut Transform)>,
 ) {
     let session = &mut session.0;
+    if !session.dirty && session.hud_dirty {
+        let (x, y) = session.map_layout().origin;
+        for (from, mut transform) in &mut root {
+            let moved = Vec2::new((x - from.0.0) as f32, (from.0.1 - y) as f32) / session.frame.sf;
+            transform.translation = moved.extend(0.0);
+        }
+    }
     if session.dirty {
         for e in &drawn {
             commands.entity(e).despawn();
@@ -454,6 +504,12 @@ fn draw_hud(commands: &mut Commands, session: &Session, sprites: &SpriteImages) 
             Shape::Fill(key, alpha) => commands.spawn((place.fill(r, pal(key).with_alpha(alpha), z), DrawnHud)),
             Shape::Sprite(id) => commands.spawn((place.sprite(r, sprites.get(id), Color::WHITE, z), DrawnHud)),
             Shape::Text { text, size, key } => commands.spawn((place.text(r.x, r.y, size, pal(key), text, z), DrawnHud)),
+            Shape::Arrow(angle, key) => {
+                for line in place.arrow(r, angle, pal(key), z) {
+                    commands.spawn((line, DrawnHud));
+                }
+                continue;
+            }
         };
     }
 }
@@ -461,12 +517,15 @@ fn draw_hud(commands: &mut Commands, session: &Session, sprites: &SpriteImages) 
 /// Draws the map, units, markers and threats of the running expedition.
 fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &SpriteImages) {
     let place = Place(session.frame);
-    let layout: Layout = session.frame.map_layout();
+    let layout: Layout = session.map_layout();
     let s = layout.scale;
     let view = View::from_game(game);
     let white = Color::WHITE;
-    let on_hex = |h: Hex, image: Handle<Image>, tint: Color, z: f32| (place.sprite(layout.sprite_box(h), image, tint, z), Drawn);
-    let fill = |r: Rect, color: Color, z: f32| (place.fill(r, color, z), Drawn);
+    // Everything on the map is a child of this entity. It takes its children with it when it despawns.
+    let root = commands.spawn((MapRoot(layout.origin), Transform::default(), Visibility::default(), Drawn)).id();
+    let on_hex =
+        |h: Hex, image: Handle<Image>, tint: Color, z: f32| (place.sprite(layout.sprite_box(h), image, tint, z), ChildOf(root));
+    let fill = |r: Rect, color: Color, z: f32| (place.fill(r, color, z), ChildOf(root));
 
     // Terrain under the fog: unseen hexes are not drawn (background); remembered hexes get a
     // half-transparent dark overlay in the shape of the hex (the same sprite, tinted black).
@@ -543,7 +602,7 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
         commands.spawn((
             Sprite::from_color(pal('r').with_alpha(0.85), Vec2::new(d.length(), s as f32 / session.frame.sf)),
             Transform::from_translation(((a + b) / 2.0).extend(1.5)).with_rotation(Quat::from_rotation_z(d.y.atan2(d.x))),
-            Drawn,
+            ChildOf(root),
         ));
         if let Some(hit) = t.target_hit() {
             let text = format!("{}%", hit.chance);
@@ -554,7 +613,7 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
     let marks: Vec<(Hex, bool)> = view.units.iter().map(|u| (u.pos, u.has_offer())).collect();
     for (text, label) in chances.into_iter().zip(layout.threat_labels(&lines, &marks)) {
         commands.spawn(fill(label, pal('k'), 6.0));
-        commands.spawn((place.label(label, LABEL_FONT * session.frame.sf, pal('C'), text, 6.1), Drawn));
+        commands.spawn((place.label(label, LABEL_FONT * session.frame.sf, pal('C'), text, 6.1), ChildOf(root)));
     }
 
     // Units, HP bars and map labels.
@@ -572,7 +631,7 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
         let hp_color = if u.is_squad() { pal('G') } else { pal('r') };
         commands.spawn(fill(layout::Rect { w: hp_w, ..bar }, hp_color, 3.1));
         let color = pal(if turned { 'r' } else { 'w' });
-        commands.spawn((place.label(layout.glyph_box(u.pos), 4.0 * s as f32, color, u.glyph(), 5.0), Drawn));
+        commands.spawn((place.label(layout.glyph_box(u.pos), 4.0 * s as f32, color, u.glyph(), 5.0), ChildOf(root)));
         // Top-right corner: a squad unit with an open mutation offer, also when it is not active.
         if u.has_offer() {
             // A white plus on a dark square, so that it does not mix with the colours of the mechs.
@@ -611,7 +670,7 @@ fn move_cursor(
     let session = &session.0;
     match session.hover() {
         Some(h) => {
-            let (place, hex) = (Place(session.frame), session.frame.map_layout().sprite_box(h));
+            let (place, hex) = (Place(session.frame), session.map_layout().sprite_box(h));
             transform.translation = place.center(hex, 9.0);
             sprite.custom_size = Some(place.size(hex));
             **visibility = Visibility::Visible;

@@ -4,11 +4,11 @@
 use crate::input::{input_hint, offered, target_prompt};
 use crate::rows::{TextArea, wrap_lines};
 use crate::session::{Choice, Session};
-use crate::view::{ThreatView, UnitView, View, legal_actions};
+use crate::view::{ThreatView, UnitView, View, actions_of};
 use brassblight_core::apex::APEX_ID;
 use brassblight_core::cards::{card_keys, item_text};
 use brassblight_core::game::MUTATION_LIMIT;
-use brassblight_core::{Action, ApexKind, Card, Game, Hex, ShipAction};
+use brassblight_core::{Action, ActionInfo, ApexKind, Card, Game, Hex, ShipAction};
 
 /// How many of the last events the panel shows at most. The log shows all events.
 pub const EVENTS_SHOWN: usize = 10;
@@ -181,20 +181,19 @@ fn hits_apex(action: &Action) -> bool {
 }
 
 /// The notes of the text mode for the active unit, then the list of the legal actions with their warnings.
-fn action_lines(game: &Game, view: &View) -> Vec<Line> {
-    let legal = legal_actions(game);
+/// `legal` and `infos` are the same list.
+fn action_lines(game: &Game, view: &View, legal: &[Action], infos: &[ActionInfo]) -> Vec<Line> {
     if legal.is_empty() {
         return Vec::new();
     }
     let notes = game.action_notes().into_iter().chain(game.open_turn_note()).chain(game.return_hint());
     let mut out: Vec<Line> = notes.map(|text| line(text, Style::Accent).kept()).collect();
 
-    let infos = game.legal_actions();
     let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
     let here = view.active().map_or(Hex::new(0, 0), |u| u.pos);
     out.push(line("LEGAL ACTIONS (click a hex to open its menu)", Style::Heading).kept());
     // The offer above has the mutate actions.
-    for (action, info) in legal.iter().zip(&infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
+    for (action, info) in legal.iter().zip(infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
         let hint = input_hint(action, &units, here);
         let chance = info.hit_chance.map(|c| format!("  {c}%")).unwrap_or_default();
         // On the apex: the damage with the carapace note, as in the text mode.
@@ -267,8 +266,9 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
         let items = if a.items.is_empty() { String::new() } else { format!("   Items: {}", item_text(&a.items)) };
         out.push(line(format!("Hand: {}{}{items}", card_keys(a.hand()), piles.unwrap_or_default()), Style::Normal));
     }
-    let legal = legal_actions(game);
+    // One time for all lines: the core needs much time for this list.
     let infos = game.legal_actions();
+    let legal = actions_of(&infos);
     if offered(&legal).next().is_some() {
         out.push(line("MUTATION OFFER (0 AP: click the line)", Style::Heading));
         // The offer has the same order in `offered` and in `infos`.
@@ -346,7 +346,7 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
             out.push(line(text, Style::Normal));
         }
     }
-    out.extend(action_lines(game, &view));
+    out.extend(action_lines(game, &view, &legal, &infos));
     out
 }
 
@@ -385,6 +385,7 @@ pub fn panel_rows(session: &Session, area: &TextArea) -> Vec<Line> {
 mod tests {
     use super::*;
     use crate::input::Key;
+    use crate::view::legal_actions;
     use brassblight_core::cache::ITEM_USES;
     use brassblight_core::{Planet, Upgrade};
 
@@ -767,12 +768,42 @@ mod tests {
     }
 
     /// Random games, hunts and games with traps (seeds 9-12): all rows of the notes and of the actions with a
-    /// warning are in the panel.
+    /// warning are in the panel. Each part has its own seeds, so that the parts run at the same time.
     #[test]
-    fn the_panel_never_cuts_a_warning_or_a_note() {
+    fn the_panel_never_cuts_a_warning_or_a_note_part_1() {
+        check_that_nothing_is_cut(1..=2, 0);
+    }
+
+    #[test]
+    fn the_panel_never_cuts_a_warning_or_a_note_part_2() {
+        check_that_nothing_is_cut(3..=4, 0);
+    }
+
+    #[test]
+    fn the_panel_never_cuts_a_warning_or_a_note_part_3() {
+        check_that_nothing_is_cut(5..=6, 0);
+    }
+
+    #[test]
+    fn the_panel_never_cuts_a_warning_or_a_note_part_4() {
+        check_that_nothing_is_cut(7..=8, 0);
+    }
+
+    #[test]
+    fn the_panel_never_cuts_a_warning_or_a_note_with_traps_part_1() {
+        check_that_nothing_is_cut(9..=10, 25);
+    }
+
+    #[test]
+    fn the_panel_never_cuts_a_warning_or_a_note_with_traps_part_2() {
+        check_that_nothing_is_cut(11..=12, 25);
+    }
+
+    /// `traps` is the number of states with a trap at least.
+    fn check_that_nothing_is_cut(seeds: std::ops::RangeInclusive<u64>, traps: usize) {
         let area = details_area();
         let (mut kept, mut with_traps) = (0, 0);
-        for seed in 1..=12 {
+        for seed in seeds {
             for planet in [Planet::Rustmoor, Planet::Fumefen] {
                 let mut s = Session::new(seed);
                 if planet == Planet::Fumefen {
@@ -804,7 +835,7 @@ mod tests {
                 }
             }
         }
-        assert!(kept > 500 && with_traps > 50, "{kept} {with_traps}");
+        assert!(kept > 150 && with_traps >= traps, "{kept} {with_traps}");
     }
 
     #[test]

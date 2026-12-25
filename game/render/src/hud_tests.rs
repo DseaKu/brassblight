@@ -5,6 +5,7 @@ use crate::frame::Frame;
 use crate::input::{Key, hex_of};
 use crate::paint::Shape;
 use crate::rows::CHAR_W;
+use crate::session::Grab;
 use brassblight_core::{Campaign, Rng};
 use std::collections::BTreeSet;
 
@@ -18,15 +19,26 @@ fn view(s: &Session) -> View {
 }
 
 fn hex_rect(s: &Session, hex: Hex) -> Rect {
-    s.frame.map_layout().sprite_box(hex)
+    s.map_layout().sprite_box(hex)
 }
 
+/// Centers the camera on `hex`, as a player does before a click on a hex that is out of the window.
+fn point_at(s: &mut Session, hex: Hex) -> (f32, f32) {
+    if s.menu.is_none() {
+        s.center_on(hex);
+    }
+    s.point_of(hex_rect(s, hex))
+}
+
+/// A short press of the left button.
 fn left(s: &mut Session, hex: Hex) {
-    s.click_rect(hex_rect(s, hex));
+    let (x, y) = point_at(s, hex);
+    s.mouse_down(Grab::Left, x, y);
+    s.mouse_up(Grab::Left);
 }
 
 fn right(s: &mut Session, hex: Hex) {
-    let (x, y) = s.point_of(hex_rect(s, hex));
+    let (x, y) = point_at(s, hex);
     s.right_click_at(x, y);
 }
 
@@ -36,9 +48,7 @@ fn unit_hexes(s: &Session) -> Vec<(u32, Hex)> {
 
 /// The open radial menu with the places of its entries.
 fn open_menu(s: &Session) -> (radial::Menu, radial::Ring) {
-    let menu = radial::menu(s.game(), &view(s), s.menu.expect("an open menu"));
-    let ring = radial::ring(&s.frame, hex_rect(s, menu.hex), menu.entries.len(), s.frame.middle());
-    (menu, ring)
+    super::open_menu(s).expect("an open menu")
 }
 
 /// Clicks the entry with `action` in the open menu.
@@ -131,6 +141,8 @@ fn the_hud_never_hides_a_hex_with_a_closed_panel() {
             s.key(Key::EndTurn);
         }
         assert_eq!(count_parts(&s, "offer"), 3);
+        // At the smallest scale: the full map.
+        s.show_all();
         for t in view(&s).tiles {
             let (x, y) = s.point_of(hex_rect(&s, t.hex()));
             s.mouse_move(Some((x, y)));
@@ -146,7 +158,8 @@ fn the_mouse_finds_the_hex_after_a_resize() {
     let hex = Hex::new(4, -7);
     for (w, h, sf) in [(1280, 720, 1.0), (3024, 1800, 2.0), (1920, 1080, 1.0), (2560, 1440, 2.0), (1500, 1000, 1.0)] {
         s.set_frame(Frame::new(w, h, sf));
-        let (x, y) = s.frame.map_layout().hex_center(hex);
+        s.center_on(hex);
+        let (x, y) = s.map_layout().hex_center(hex);
         let (x, y) = (x as f32 / sf, y as f32 / sf);
         s.mouse_move(Some((x, y)));
         assert_eq!(s.hover(), Some(hex), "{w} {h} {sf}");
@@ -159,11 +172,42 @@ fn the_mouse_finds_the_hex_after_a_resize() {
 }
 
 /// In random games each legal action has a place for the mouse: an entry of the radial menu, or the button of a bonus.
-/// A click on this place, on a card or on `End turn` does exactly this action.
+/// A click on this place, on a card or on `End turn` does exactly this action. Each part has its own seeds, so that the
+/// parts run at the same time.
 #[test]
-fn each_legal_action_is_available_with_the_mouse() {
+fn each_legal_action_is_available_with_the_mouse_part_1() {
+    check_each_legal_action(&[1], [30, 0, 0, 3]);
+}
+
+#[test]
+fn each_legal_action_is_available_with_the_mouse_part_2() {
+    check_each_legal_action(&[2], [30, 0, 0, 1]);
+}
+
+#[test]
+fn each_legal_action_is_available_with_the_mouse_part_3() {
+    check_each_legal_action(&[3], [30, 2, 0, 0]);
+}
+
+#[test]
+fn each_legal_action_is_available_with_the_mouse_part_4() {
+    check_each_legal_action(&[4], [30, 3, 0, 0]);
+}
+
+#[test]
+fn each_legal_action_is_available_with_the_mouse_part_5() {
+    check_each_legal_action(&[5], [30, 1, 0, 1]);
+}
+
+#[test]
+fn each_legal_action_is_available_with_the_mouse_part_6() {
+    check_each_legal_action(&[6], [30, 1, 1, 1]);
+}
+
+/// `least` has the smallest number of actions by a menu, actions by a card, bonuses and `go` actions for these seeds.
+fn check_each_legal_action(seeds: &[u64], least: [usize; 4]) {
     let (mut by_menu, mut by_card, mut bonuses, mut gos) = (0, 0, 0, 0);
-    for seed in 1..=6 {
+    for &seed in seeds {
         let mut s = Session::new(seed);
         let script = "analyse bio; research springs; fit springs 1; fit springs 2; launch";
         let mut text = Campaign::new(seed);
@@ -181,7 +225,8 @@ fn each_legal_action_is_available_with_the_mouse() {
             let place = |a: &Action| hex_of(a, &units, here);
             let hexes: BTreeSet<Hex> = legal.iter().filter_map(place).collect();
             for hex in hexes {
-                left(&mut s, hex);
+                let (x, y) = point_at(&mut s, hex);
+                s.click_at(x, y);
                 let (menu, ring) = open_menu(&s);
                 for action in legal.iter().filter(|a| place(a) == Some(hex)) {
                     let i = menu.entries.iter().position(|e| e.action == *action).unwrap_or_else(|| panic!("{action}"));
@@ -235,7 +280,8 @@ fn each_legal_action_is_available_with_the_mouse() {
             assert_eq!((s.menu, s.pending), (None, None));
         }
     }
-    assert!(by_menu > 50 && by_card > 5 && bonuses > 0 && gos > 5, "{by_menu} {by_card} {bonuses} {gos}");
+    let found = [by_menu, by_card, bonuses, gos];
+    assert!(found.iter().zip(least).all(|(n, least)| *n >= least), "{found:?}");
 }
 
 #[test]
@@ -309,31 +355,44 @@ fn a_right_click_does_the_default_action_or_opens_the_menu() {
     panic!("attacks {attacks}, moves {moves}, warnings {warned}");
 }
 
-/// A click on a part of the HUD without a button does nothing, and no click on the HUD gives an action on the map.
+/// A click on a part of the HUD without a button does nothing, and no click on the HUD gives an action on the map. One
+/// test for each window size, so that they run at the same time.
 #[test]
-fn a_click_on_the_hud_gives_no_map_action() {
-    for frame in frames() {
-        for panel in [None, Some(Panel::Log), Some(Panel::Details)] {
-            let mut s = Session::flying(1);
-            s.set_frame(frame);
-            s.panel = panel;
-            let before = s.campaign.snapshot();
-            let mut blocked = 0;
-            for (name, r) in build(&s).unwrap().parts {
-                for i in 0..40 {
-                    let (x, y) = ((r.x + r.w * (i % 8) / 8) as f32 + 1.0, (r.y + r.h * (i / 8) / 5) as f32 + 1.0);
-                    let found = hit(&s, x, y);
-                    assert!(!matches!(found, Hit::Map(_) | Hit::Nothing), "{name} {found:?}");
-                    if found == Hit::Blocked {
-                        s.click_at(x / frame.sf, y / frame.sf);
-                        s.right_click_at(x / frame.sf, y / frame.sf);
-                        blocked += 1;
-                    }
+fn a_click_on_the_hud_gives_no_map_action_in_the_smallest_window() {
+    check_clicks_on_the_hud(frames()[0]);
+}
+
+#[test]
+fn a_click_on_the_hud_gives_no_map_action_at_1920x1080() {
+    check_clicks_on_the_hud(frames()[1]);
+}
+
+#[test]
+fn a_click_on_the_hud_gives_no_map_action_at_scale_factor_2() {
+    check_clicks_on_the_hud(frames()[2]);
+}
+
+fn check_clicks_on_the_hud(frame: Frame) {
+    for panel in [None, Some(Panel::Log), Some(Panel::Details)] {
+        let mut s = Session::flying(1);
+        s.set_frame(frame);
+        s.panel = panel;
+        let before = s.campaign.snapshot();
+        let mut blocked = 0;
+        for (name, r) in build(&s).unwrap().parts {
+            for i in 0..40 {
+                let (x, y) = ((r.x + r.w * (i % 8) / 8) as f32 + 1.0, (r.y + r.h * (i / 8) / 5) as f32 + 1.0);
+                let found = hit(&s, x, y);
+                assert!(!matches!(found, Hit::Map(_) | Hit::Nothing), "{name} {found:?}");
+                if found == Hit::Blocked {
+                    s.click_at(x / frame.sf, y / frame.sf);
+                    s.right_click_at(x / frame.sf, y / frame.sf);
+                    blocked += 1;
                 }
             }
-            assert!(blocked > 30, "{blocked}");
-            assert_eq!((s.campaign.snapshot() == before, s.menu, s.panel), (true, None, panel));
         }
+        assert!(blocked > 30, "{blocked}");
+        assert_eq!((s.campaign.snapshot() == before, s.menu, s.panel), (true, None, panel));
     }
 }
 
@@ -364,17 +423,27 @@ fn log_and_details_are_never_open_together_and_the_wheel_scrolls() {
     let last_event = s.game().events().last().unwrap().text.clone();
     let newest = shown(&s);
     assert!(newest.ends_with(&last_event), "{newest}");
-    s.wheel(1000.0);
+    let area = build(&s).unwrap().panel.unwrap().rect;
+    let on_panel = s.point_of(area);
+    let map = s.map_layout();
+    // The wheel scrolls only with the mouse on the panel, and it does not change the map then.
+    s.mouse_move(Some((400.0, 5.0)));
+    s.wheel(1000.0, 60.0);
+    assert_eq!(s.scroll, 0);
+    s.mouse_move(Some(on_panel));
+    s.wheel(1000.0, 60.0);
+    assert_eq!(s.map_layout(), map);
     assert!(s.scroll > 0 && shown(&s).contains("The squad lands on the planet"), "{}", shown(&s));
-    s.wheel(-0.5);
-    s.wheel(-1000.0);
+    s.wheel(-0.5, 0.0);
+    s.wheel(-1000.0, 0.0);
     assert_eq!((s.scroll, shown(&s)), (0, newest));
     // The details start at the top.
     s.click_button(&Button::Details);
     assert!(shown(&s).starts_with("BRASSBLIGHT "));
-    s.wheel(1.0);
+    s.mouse_move(Some(on_panel));
+    s.wheel(1.0, 0.0);
     assert_eq!(s.scroll, 0);
-    s.wheel(-1000.0);
+    s.wheel(-1000.0, 0.0);
     assert!(s.scroll > 0 && shown(&s).contains("> "), "{}", shown(&s));
 }
 
@@ -383,16 +452,11 @@ fn log_and_details_are_never_open_together_and_the_wheel_scrolls() {
 fn the_last_events_show_for_a_short_time() {
     let mut s = Session::flying(1);
     s.apply_all(&["end_turn".to_string()]).unwrap();
+    // The newest events that fit completely in 4 rows, in their order.
     let events: Vec<String> = s.game().events().iter().rev().take(TOAST_EVENTS).rev().map(|e| e.text.clone()).collect();
-    let hud = build(&s).unwrap();
-    let area = hud.parts.iter().find(|(name, _)| *name == "last events").unwrap().1;
-    let mut text = Vec::new();
-    for p in hud.paints.iter().filter(|p| area.has(p.rect.x as f32, p.rect.y as f32)) {
-        if let Shape::Text { text: row, .. } = &p.shape {
-            text.push(row.trim());
-        }
-    }
-    assert_eq!(text.join(" "), events.join(" "));
+    let text = message_rows(&s);
+    let shown = text.join(" ");
+    assert!(!shown.is_empty() && (0..TOAST_EVENTS).any(|i| events[i..].join(" ") == shown), "{shown}: {events:?}");
     s.toggle_panel(Panel::Log);
     assert_eq!(count_parts(&s, "last events"), 0);
     s.toggle_panel(Panel::Log);
@@ -402,6 +466,264 @@ fn the_last_events_show_for_a_short_time() {
     // An action shows them again.
     s.apply_all(&["end_turn".to_string()]).unwrap();
     assert_eq!(count_parts(&s, "last events"), 1);
+}
+
+/// The rows of the box with the last events and the note.
+fn message_rows(s: &Session) -> Vec<String> {
+    let hud = build(s).unwrap();
+    let Some((_, area)) = hud.parts.iter().find(|(name, _)| *name == "last events") else { return Vec::new() };
+    let inside = hud.paints.iter().filter(|p| area.has(p.rect.x as f32, p.rect.y as f32));
+    let text = |p: &Paint| if let Shape::Text { text, .. } = &p.shape { Some(text.trim().to_string()) } else { None };
+    inside.filter_map(text).collect()
+}
+
+/// The box never has more than 4 rows. A note comes before the events, and a long note ends with dots.
+#[test]
+fn the_messages_have_4_rows_at_most() {
+    let mut most = 0;
+    for frame in frames() {
+        let mut s = Session::flying(1);
+        s.set_frame(frame);
+        for _ in 0..25 {
+            if s.campaign.expedition().is_none() {
+                break;
+            }
+            let rows = message_rows(&s).len();
+            assert!((1..=TOAST_ROWS).contains(&rows), "{rows}");
+            most = most.max(rows);
+            s.note = Some("A short note.".to_string());
+            assert!(message_rows(&s).last().unwrap().ends_with("> A short note."), "{:?}", message_rows(&s));
+            s.note = Some("A long note. ".repeat(40));
+            let rows = message_rows(&s);
+            assert!(rows.len() == TOAST_ROWS && rows[0].starts_with("> A long") && rows[3].ends_with(" ..."), "{rows:?}");
+            s.key(Key::EndTurn);
+        }
+    }
+    assert!(most >= 3, "{most}");
+}
+
+/// A drag with the left or the middle button moves the map. It gives no menu and no action, also with a card that
+/// waits for a target. A short press still opens the menu.
+#[test]
+fn a_drag_moves_the_map_and_gives_no_action_and_no_menu() {
+    for frame in frames() {
+        let mut s = Session::flying(1);
+        s.set_frame(frame);
+        let before = s.campaign.snapshot();
+        let here = view(&s).active().unwrap().pos;
+        let (x, y) = point_at(&mut s, here);
+        for (button, pending) in [(Grab::Left, None), (Grab::Middle, None), (Grab::Left, Some(Card::Patch))] {
+            s.center_on(here);
+            s.pending = pending;
+            let from = s.map_layout().origin;
+            s.mouse_down(button, x, y);
+            for i in 1..=10 {
+                s.drag_to(x + 6.0 * i as f32, y - 3.0 * i as f32);
+                s.mouse_move(Some((x + 6.0 * i as f32, y - 3.0 * i as f32)));
+                assert_eq!(s.hit, Hit::Nothing, "no tooltip while the map moves");
+            }
+            s.mouse_up(button);
+            let to = s.map_layout().origin;
+            let moved = [(to.0 - from.0) as f32 / frame.sf - 60.0, (to.1 - from.1) as f32 / frame.sf + 30.0];
+            assert!(moved.iter().all(|d| d.abs() <= 1.0), "{frame:?}: {from:?} {to:?}");
+            assert_eq!((s.menu, s.pending, s.campaign.snapshot() == before), (None, pending, true));
+        }
+        s.pending = None;
+        // The same hex is under the mouse after the drag: the click and the map use the same camera.
+        s.mouse_move(Some((x + 60.0, y - 30.0)));
+        assert_eq!(s.hover(), Some(here));
+        // A small movement of the hand is still a click. The middle button does not click.
+        for (button, menu) in [(Grab::Middle, None), (Grab::Left, Some(here))] {
+            s.mouse_down(button, x + 60.0, y - 30.0);
+            s.drag_to(x + 62.0, y - 29.0);
+            s.mouse_up(button);
+            assert_eq!(s.menu, menu);
+        }
+        // An open menu closes when the camera moves, with a drag and with the wheel.
+        s.mouse_down(Grab::Left, 700.0, 600.0);
+        s.drag_to(730.0, 600.0);
+        assert_eq!(s.menu, None);
+        s.mouse_up(Grab::Left);
+        s.open_menu(here).unwrap();
+        s.mouse_move(Some((700.0, 600.0)));
+        let scale = s.map_layout().scale;
+        s.wheel(1.0, 1.0);
+        assert!(s.map_layout().scale > scale && s.menu.is_none());
+        assert!(s.campaign.snapshot() == before);
+        // A press on a part of the HUD moves nothing.
+        let map = s.map_layout();
+        s.mouse_down(Grab::Left, 400.0, 5.0);
+        s.drag_to(500.0, 90.0);
+        s.mouse_up(Grab::Left);
+        assert_eq!((s.map_layout(), s.menu), (map, None));
+    }
+}
+
+/// A click gives the correct hex for each scale step, for a moved camera, and at the scale factors 1 and 2.
+#[test]
+fn a_click_gives_the_correct_hex_at_each_scale_and_place_of_the_camera() {
+    for frame in frames() {
+        let mut s = Session::flying(1);
+        s.set_frame(frame);
+        s.show_all();
+        let mut scales = BTreeSet::new();
+        for _ in 0..crate::camera::STEPS {
+            scales.insert(s.map_layout().scale);
+            for center in [Hex::new(0, 0), Hex::new(5, -9), Hex::new(-12, 6), Hex::new(12, 0)] {
+                s.center_on(center);
+                // Two hexes around the middle of the view, on their real place.
+                for hex in [center, Hex::new(center.q - center.q.signum(), center.r)] {
+                    let (x, y) = s.map_layout().hex_center(hex);
+                    let (x, y) = (x as f32 / frame.sf, y as f32 / frame.sf);
+                    s.mouse_down(Grab::Left, x, y);
+                    s.mouse_up(Grab::Left);
+                    assert_eq!(s.menu, Some(hex), "{frame:?} {:?}", s.camera);
+                    s.key(Key::Cancel);
+                }
+            }
+            s.center_on(Hex::new(0, 0));
+            let middle = s.point_of(hex_rect(&s, Hex::new(0, 0)));
+            s.mouse_move(Some(middle));
+            s.wheel(1.0, 1.0);
+        }
+        assert!(scales.len() >= 5, "{scales:?}");
+    }
+}
+
+/// The camera centers on the active squad unit at the start of its turn. An action in the turn does not move it.
+#[test]
+fn the_camera_goes_to_the_unit_at_the_start_of_its_turn() {
+    let mut s = Session::flying(1);
+    let mut rng = Rng::new(5);
+    let (mut turns, mut same) = (0, 0);
+    let mut last = None;
+    for _ in 0..80 {
+        let Some(game) = s.campaign.expedition() else { break };
+        let v = View::from_game(game);
+        let unit = v.active().unwrap();
+        let turn = Some((v.round, unit.id));
+        let before = s.map_layout();
+        if turn != last {
+            let mut centered = s.camera;
+            centered.center_on(unit.pos, &s.frame, false);
+            assert_eq!(before, centered.layout(&s.frame), "{}", unit.label());
+            assert!(s.frame.clear_area(false).contains(&hex_rect(&s, unit.pos)));
+            turns += 1;
+        }
+        last = turn;
+        // The player looks at another place, and then does an action.
+        s.center_on(Hex::new(3, 3));
+        let moved = s.map_layout();
+        let action = pick(s.game(), &mut rng);
+        s.apply_all(&[action.to_string()]).unwrap();
+        let next = s.campaign.expedition().map(View::from_game).and_then(|v| Some((v.round, v.active_unit?)));
+        if next == turn {
+            assert_eq!(s.map_layout(), moved, "{action}");
+            same += 1;
+        }
+    }
+    assert!(turns > 10 && same > 10, "{turns} {same}");
+}
+
+/// A click on a squad card centers the camera on this unit.
+#[test]
+fn a_click_on_a_unit_card_centers_the_camera() {
+    let mut s = Session::flying(1);
+    s.center_on(Hex::new(12, -12));
+    let away = s.map_layout();
+    let card = hud_card(&s, 2);
+    s.click_rect(card);
+    let mut centered = s.camera;
+    centered.center_on(view(&s).unit(2).unwrap().pos, &s.frame, false);
+    assert_eq!(s.map_layout(), centered.layout(&s.frame));
+    assert_ne!(s.map_layout(), away);
+}
+
+/// An enemy in sight and out of the window has an arrow, and a click on it shows the enemy. An enemy in the window has
+/// no arrow.
+#[test]
+fn an_enemy_out_of_the_window_has_an_arrow() {
+    let arrows = |s: &Session| -> BTreeSet<u32> {
+        let hud = build(s).unwrap();
+        hud.widgets.iter().filter_map(|w| if let Button::Arrow(id) = w.button { Some(id) } else { None }).collect()
+    };
+    let (mut outside, mut inside) = (0, 0);
+    for seed in 1..=6 {
+        let mut s = Session::flying(seed);
+        s.set_frame(frames()[seed as usize % 3]);
+        let mut rng = Rng::new(seed);
+        for _ in 0..80 {
+            if s.campaign.expedition().is_none() || (outside > 30 && inside > 30) {
+                break;
+            }
+            let v = view(&s);
+            let enemies: Vec<&UnitView> = v.units.iter().filter(|u| !u.is_squad()).collect();
+            if enemies.is_empty() {
+                assert!(arrows(&s).is_empty());
+            } else {
+                // The largest scale, with the camera at each corner of the map.
+                let zoomed = s.camera;
+                let (x, y) = s.point_of(s.frame.clear_area(false));
+                s.mouse_move(Some((x, y)));
+                s.wheel(0.0, 20.0);
+                for (q, r) in [(12, 0), (-12, 0), (0, -12), (0, 12)] {
+                    s.center_on(Hex::new(q, r));
+                    check_places(&s);
+                    let shown = arrows(&s);
+                    for u in &enemies {
+                        let (cx, cy) = s.map_layout().hex_center(u.pos);
+                        let in_window = s.frame.rect().has(cx as f32, cy as f32);
+                        let in_view = s.frame.clear_area(false).has(cx as f32, cy as f32);
+                        assert!(in_window || shown.contains(&u.id), "{} has no arrow", u.label());
+                        assert!(!in_view || !shown.contains(&u.id), "{} has an arrow", u.label());
+                        outside += usize::from(!in_window);
+                        inside += usize::from(in_view);
+                    }
+                    if let Some(id) = shown.first() {
+                        s.click_button(&Button::Arrow(*id));
+                        assert!(!arrows(&s).contains(id));
+                        let pos = v.unit(*id).unwrap().pos;
+                        assert!(s.frame.clear_area(false).contains(&hex_rect(&s, pos)));
+                    }
+                }
+                // The full map: no arrow.
+                s.show_all();
+                assert!(arrows(&s).is_empty());
+                s.camera = zoomed;
+            }
+            let here = v.active().unwrap().pos;
+            let away = |a: &&Action| matches!(a, Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0)));
+            let step = legal_actions(s.game()).iter().find(away).cloned().filter(|_| enemies.is_empty());
+            let action = step.unwrap_or_else(|| pick(s.game(), &mut rng));
+            s.apply_all(&[action.to_string()]).unwrap();
+        }
+    }
+    assert!(outside > 10 && inside > 10, "{outside} {inside}");
+}
+
+/// A grey card gives its reason in the tooltip. A click on it shows the same words.
+#[test]
+fn a_grey_card_has_one_name_for_its_reason() {
+    let mut s = Session::flying(1);
+    let mut found = 0;
+    for _ in 0..12 {
+        let hand = view(&s).active().unwrap().playable();
+        for (i, card) in hand.into_iter().enumerate() {
+            let hud = build(&s).unwrap();
+            let tip = &hud.widgets.iter().find(|w| w.button == Button::Card(i)).unwrap().tip;
+            let why = card_problem(s.game(), card);
+            let hint = tip.iter().find(|(text, _)| text.starts_with("Not now: "));
+            assert_eq!(hint.map(|(text, _)| text.clone()), why, "{tip:?}");
+            if let Some(why) = why {
+                let before = s.campaign.snapshot();
+                s.click_button(&Button::Card(i));
+                assert_eq!((s.note.as_ref(), s.campaign.snapshot() == before), (Some(&why), true));
+                found += 1;
+            }
+        }
+        s.key(Key::EndTurn);
+    }
+    assert!(found > 3, "{found}");
 }
 
 /// The restart needs only the mouse, on the ship and in an expedition, and it asks first.
@@ -470,7 +792,7 @@ fn the_tooltip_has_the_terrain_the_content_and_the_values_of_the_unit() {
     assert!(tip(&s, v.caches[0].pos).contains(&format!("Supply cache: {}", v.caches[0].content)));
     assert!(tip(&s, v.pods[0].pos).contains("Blight pod: full"));
     let ada = tip(&s, v.unit(1).unwrap().pos);
-    for part in ["Ada [1]  HP 10/10  AP 3/3", "damage 3, range 4, speed 5", "Landing zone", "mutation 0/15  turns in 19"] {
+    for part in ["Ada [1]  HP 10/10  AP 3/3", "damage 3, range 4, speed 5", "Landing zone", "mutation 0/15  blight: enemy in 19 rounds"] {
         assert!(ada.contains(part), "{part}: {ada}");
     }
     let scrub = v.tiles.iter().find(|t| v.terrain(t.hex()) == Some("scrub")).unwrap().hex();
