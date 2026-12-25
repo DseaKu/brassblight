@@ -61,6 +61,20 @@ pub fn distance_band(d: i32) -> Option<&'static str> {
     }
 }
 
+/// The distance bands of a far sign (beyond `SENSE_RANGE`): 3 hexes each, the last one open.
+pub const FAR_BANDS: [&str; 3] = ["7-9", "10-12", "13+"];
+
+/// The distance band of a far sign: `7-9`, `10-12` or `13+` (`FAR_BANDS`). `None` within
+/// `SENSE_RANGE` (a normal sign covers those distances).
+pub fn far_band(d: i32) -> Option<&'static str> {
+    match d {
+        _ if d <= SENSE_RANGE => None,
+        _ if d <= SENSE_RANGE + 3 => Some(FAR_BANDS[0]),
+        _ if d <= SENSE_RANGE + 6 => Some(FAR_BANDS[1]),
+        _ => Some(FAR_BANDS[2]),
+    }
+}
+
 /// The fog state of one hex, as the squad knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,6 +294,19 @@ mod tests {
         assert_eq!(bands[1..4], [Some("1-3"); 3]);
         assert_eq!(bands[4..7], [Some("4-6"); 3]);
         assert_eq!(bands[7..], [None; 4]);
+    }
+
+    #[test]
+    fn far_band_edges() {
+        assert_eq!(far_band(6), None);
+        assert_eq!(far_band(0), None);
+        assert_eq!((far_band(7), far_band(9)), (Some("7-9"), Some("7-9")));
+        assert_eq!((far_band(10), far_band(12)), (Some("10-12"), Some("10-12")));
+        assert_eq!((far_band(13), far_band(24)), (Some("13+"), Some("13+")));
+        // A far band never overlaps a normal band.
+        for d in 0..=30 {
+            assert!(!(distance_band(d).is_some() && far_band(d).is_some()), "{d}");
+        }
     }
 
     #[test]

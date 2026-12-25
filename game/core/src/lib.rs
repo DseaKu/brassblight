@@ -9,7 +9,10 @@ pub mod rng;
 pub mod vision;
 
 pub use cards::{Card, Deck};
-pub use game::{Action, ActionInfo, BatchWatch, Event, Faction, Game, HitChance, Outcome, SPEED_RULE};
+pub use game::{
+    Action, ActionInfo, BatchWatch, BlightWarning, Event, FAR_SIGN_RULE, Faction, FarSign, Game, HitChance, Outcome,
+    SPEED_RULE,
+};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain};
 pub use rng::Rng;

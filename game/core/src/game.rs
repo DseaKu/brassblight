@@ -327,6 +327,38 @@ pub struct Sign {
     pub count: u32,
 }
 
+/// The far sign (the FAR SIGN line): after the first kill, when no normal sign shows, the squad
+/// unit nearest to a hidden enemy senses a trace of the nearest one, with a direction and a far
+/// distance band (`vision::far_band`). It never holds the position, the id or the state of an
+/// enemy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FarSign {
+    /// Id of the squad unit that senses the trace.
+    pub unit: u32,
+    /// `E`, `NE`, `NW`, `W`, `SW` or `SE` (see `vision::direction`).
+    pub direction: &'static str,
+    /// `7-9`, `10-12` or `13+` hexes (`vision::FAR_BANDS`).
+    pub band: &'static str,
+}
+
+/// A BLIGHT WARNING: a squad unit on the map that the blight kills before it can reach the
+/// landing zone, or that dies in the current or the next round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BlightWarning {
+    pub unit: u32,
+    pub hp: u32,
+    /// The round at whose turn start the blight burns the unit's last HP.
+    pub death_round: u32,
+    /// The round of the turn in which the unit reaches the nearest landing hex (`go` rule); the
+    /// round of its next turn when it stands on the landing zone already.
+    pub arrival_round: u32,
+    /// Turns the unit needs to reach the landing zone (0 when it stands on it).
+    pub turns: u32,
+    /// False when no known `go` path reaches a landing hex: `turns` then counts hex distance (a
+    /// lower bound).
+    pub known_path: bool,
+}
+
 /// What the squad saw before an action of a batch (`Game::batch_watch`), to find out whether the
 /// batch must stop (`Game::batch_stop_reason`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,6 +396,14 @@ impl HandFate {
         }
     }
 }
+
+/// The far sign rule, for the SENSING rules and the MCP instructions.
+pub const FAR_SIGN_RULE: &str = "After the first kill, if no sign shows, a far sign shows the nearest hidden enemy. \
+                                 The FAR SIGN line names the squad unit nearest to it, the direction and a band of \
+                                 7-9, 10-12 or 13+ hexes, never the exact hex.";
+
+/// What minerals are for, on the SQUAD MINERALS line.
+pub const MINERALS_NOTE: &str = "kept if the squad extracts: they go to the ship (not used in this fight)";
 
 /// Squad-wide blight (the mutation clock): it rises by 1 at the start of each round after this one.
 pub const MUTATION_PER_ROUND_AFTER: u32 = 3;
@@ -518,6 +558,10 @@ struct Snapshot {
     threats: Vec<ThreatView>,
     /// Signs of hidden enemies (direction and distance band only), in the order of the SIGNS line.
     signs: Vec<Sign>,
+    /// The far sign (after the first kill, when `signs` is empty); `null` when absent.
+    far_sign: Option<FarSign>,
+    /// One entry per BLIGHT WARNING line, in the same order; empty when there is none.
+    blight_warnings: Vec<BlightWarning>,
     map_radius: i32,
     vision_range: i32,
     alert_range: i32,
@@ -1151,16 +1195,19 @@ impl Game {
         let units = if n == 1 { "unit" } else { "units" };
         match self.outcome {
             Some(Outcome::Victory) => format!(
-                "{} Blightlings destroyed ({} required) and {n} squad {units} extracted.",
+                "{} Blightlings destroyed ({} required) and {n} squad {units} extracted. Minerals carried home: {}.",
                 self.kills,
-                Self::KILLS_REQUIRED
+                Self::KILLS_REQUIRED,
+                self.minerals
             ),
             Some(Outcome::Retreat) => format!(
-                "{n} squad {units} extracted after only {} of {} required kills. A retreat is not a win.",
+                "{n} squad {units} extracted after only {} of {} required kills. A retreat is not a win. Minerals \
+                 carried home: {}.",
                 self.kills,
-                Self::KILLS_REQUIRED
+                Self::KILLS_REQUIRED,
+                self.minerals
             ),
-            Some(Outcome::Defeat) => "all squad units are destroyed.".to_string(),
+            Some(Outcome::Defeat) => format!("all squad units are destroyed. Minerals lost: {}.", self.minerals),
             None => String::new(),
         }
     }
@@ -1653,6 +1700,145 @@ impl Game {
         format!("SIGNS: {}\n", parts.join("; "))
     }
 
+    /// The far sign: after the first kill, when no normal sign shows (`signs` is empty) and at
+    /// least one living enemy is out of sight, the hidden enemy nearest to any living squad unit
+    /// (tie: lowest squad unit id, then lowest enemy id) gives one sign to that squad unit: the
+    /// direction and the far band (`vision::far_band`). `None` otherwise and when the game is
+    /// over. No randomness.
+    pub(crate) fn far_sign(&self) -> Option<FarSign> {
+        if self.outcome.is_some() || self.kills == 0 || !self.signs().is_empty() {
+            return None;
+        }
+        let side = |f: Faction| self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == f).collect());
+        let squad = side(Faction::Squad);
+        let hidden: Vec<Entity> = side(Faction::Enemy).into_iter().filter(|e| !self.in_sight(*e)).collect();
+        let (_, unit, enemy) = squad
+            .iter()
+            .flat_map(|s| hidden.iter().map(move |h| (*s, *h)))
+            .map(|(s, h)| (self.pos(s).distance(self.pos(h)), s, h))
+            .min_by_key(|(d, s, h)| (*d, self.unit(*s).id, self.unit(*h).id))?;
+        let (from, at) = (self.pos(unit), self.pos(enemy));
+        Some(FarSign {
+            unit: self.unit(unit).id,
+            direction: vision::direction(from, at)?,
+            band: vision::far_band(from.distance(at))?,
+        })
+    }
+
+    /// `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away` with a newline, or an empty
+    /// string when there is no far sign.
+    fn far_sign_text(&self) -> String {
+        let Some(s) = self.far_sign() else {
+            return String::new();
+        };
+        let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
+        format!("FAR SIGN: {who} senses a trace to the {}, {} hexes away\n", s.direction, s.band)
+    }
+
+    /// The first round in which the blight is at `MUTATION_LIMIT` (the current round when it is
+    /// there already).
+    fn blight_limit_round(&self) -> u32 {
+        self.round + self.blight_rounds_left()
+    }
+
+    /// The round of the next turn start of squad unit `e`: this round when its turn is still to
+    /// come, the next round when it is active (its turn has started) or has acted already.
+    fn next_turn_start_round(&self, e: Entity) -> u32 {
+        match self.order.iter().position(|x| *x == e) {
+            Some(i) if i > self.active => self.round,
+            _ => self.round + 1,
+        }
+    }
+
+    /// The round at whose turn start the blight destroys squad unit `e` (at `BLIGHT_BURN` HP per
+    /// turn from the first round at the limit), with no other damage.
+    fn blight_death_round(&self, e: Entity) -> u32 {
+        let first_burn = self.blight_limit_round().max(self.next_turn_start_round(e));
+        first_burn + self.vitals(e).hp.div_ceil(BLIGHT_BURN) - 1
+    }
+
+    /// `(turns, arrival round, known path)` of squad unit `e` to the nearest landing hex, with the
+    /// `go` path rule (known hexes without rock or ridge, around units in sight; `Action::MOVE_AP`
+    /// per step). The first turn is the rest of the active unit's turn (its AP now), else the
+    /// unit's next turn with full AP. A unit on the landing zone needs 0 turns; its arrival round
+    /// is the round of the turn in which it can extract. With no known path the hex distance
+    /// counts (a lower bound).
+    fn landing_eta(&self, e: Entity) -> (u32, u32, bool) {
+        let active = e == self.active_unit();
+        let first_round = if active { self.round } else { self.next_turn_start_round(e) };
+        let here = self.pos(e);
+        if self.is_landing(here) {
+            return (0, first_round, true);
+        }
+        let reach = self.go_search(e);
+        let by_path = self.landing.iter().filter_map(|h| reach.get(h).map(|(s, _)| *s)).min();
+        let known = by_path.is_some();
+        let steps = by_path
+            .unwrap_or_else(|| self.landing.iter().map(|h| h.distance(here)).min().unwrap_or(0).max(0) as u32);
+        let need = steps * Action::MOVE_AP;
+        let max_ap = self.stats(e).max_ap.max(Action::MOVE_AP);
+        let first_ap = if active { self.vitals(e).ap } else { max_ap };
+        let turns = if need <= first_ap { 1 } else { 1 + (need - first_ap).div_ceil(max_ap) };
+        (turns, first_round + turns - 1, known)
+    }
+
+    /// The BLIGHT WARNING entries, by squad unit id: each squad unit on the map that reaches the
+    /// landing zone only in or after the round of its blight death (it dies at the start of that
+    /// turn), or that dies in the current or the next round. Empty when the game is over.
+    pub(crate) fn blight_warnings(&self) -> Vec<BlightWarning> {
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        let squad = self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect());
+        squad
+            .into_iter()
+            .filter_map(|e| {
+                let death_round = self.blight_death_round(e);
+                let (turns, arrival_round, known_path) = self.landing_eta(e);
+                (arrival_round >= death_round || death_round <= self.round + 1).then(|| BlightWarning {
+                    unit: self.unit(e).id,
+                    hp: self.vitals(e).hp,
+                    death_round,
+                    arrival_round,
+                    turns,
+                    known_path,
+                })
+            })
+            .collect()
+    }
+
+    /// `BLIGHT WARNING: Cog [3] 2 HP dies in round 18; needs 3 turns to reach the landing zone
+    /// (round 19)`, one line per `blight_warnings` entry, each with a newline.
+    fn blight_warnings_text(&self) -> String {
+        let mut out = String::new();
+        for w in self.blight_warnings() {
+            let who = self.entity_by_id(w.unit).map(|u| self.label(u)).unwrap_or_default();
+            let reach = if w.turns == 0 {
+                format!("stands on the landing zone (extract in round {})", w.arrival_round)
+            } else {
+                let s = if w.turns == 1 { "" } else { "s" };
+                let least = if w.known_path { "" } else { "at least " };
+                format!("needs {least}{} turn{s} to reach the landing zone (round {})", w.turns, w.arrival_round)
+            };
+            out += &format!("BLIGHT WARNING: {who} {} HP dies in round {}; {reach}\n", w.hp, w.death_round);
+        }
+        out
+    }
+
+    /// `LANDING ZONE: (0, 0) (1, 0) ...; Ada [1] stands on (0, 0), Cog [3] stands on (0, 1)` with a
+    /// newline: every landing hex (in `Hex` order), then each unit in sight that stands on one
+    /// (by id), because the map draws the unit over the `L`.
+    fn landing_zone_text(&self) -> String {
+        let hexes: Vec<String> = self.landing.iter().map(|h| h.to_string()).collect();
+        let on: Vec<String> = self
+            .by_id(self.units.iter().copied().filter(|e| self.in_sight(*e) && self.is_landing(self.pos(*e))).collect())
+            .into_iter()
+            .map(|e| format!("{} stands on {}", self.label(e), self.pos(e)))
+            .collect();
+        let on = if on.is_empty() { String::new() } else { format!("; {}", on.join(", ")) };
+        format!("LANDING ZONE: {}{on}\n", hexes.join(" "))
+    }
+
     /// Ids of living units of the other faction at hex distance `1..=range` of `e`, sorted. For a
     /// squad unit only enemies in sight count.
     fn foes_in_range(&self, e: Entity, range: u32) -> Vec<u32> {
@@ -1903,8 +2089,11 @@ impl Game {
                         // A card for a later attack (aim) warns when the AP after it cannot pay
                         // for an attack.
                         let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
+                        // One note at most; the AP warning comes first.
                         if card.needs_later_attack() && after < Action::ATTACK_AP {
                             text += &format!(" [AP after this card: {after}; attack costs {}]", Action::ATTACK_AP);
+                        } else if card.needs_later_attack() && self.foes_in_range(me, self.stats(me).range).is_empty() {
+                            text += " [no target in range now: aim ends with this turn]";
                         }
                         text
                     }
@@ -1985,7 +2174,16 @@ impl Game {
                 why.extend(problem);
             }
             let why = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
-            notes.push(format!("HAND NOTE: at end of turn these cards would be discarded: {}{why}", card_keys(&deck.hand)));
+            let mut note = format!("HAND NOTE: at end of turn these cards would be discarded: {}{why}", card_keys(&deck.hand));
+            // With fewer AP the hand would be kept (no awake enemy was in sight at the turn start).
+            if self.hand_fate(Action::ATTACK_AP - 1) != HandFate::Discard {
+                note += &format!(
+                    " (with fewer than {} AP left, the cards are kept when no awake enemy was in sight at the start \
+                     of the turn)",
+                    Action::ATTACK_AP
+                );
+            }
+            notes.push(note);
         }
         if (1..Action::ATTACK_AP).contains(&ap) {
             let mut line = format!("NOTE: {ap} AP left; an attack costs {}.", Action::ATTACK_AP);
@@ -2467,7 +2665,7 @@ impl Game {
              NW (q, r-1), W (q-1, r), SW (q-1, r+1), SE (q, r+1); a hex on the border of two sectors counts for \
              the next sector counter-clockwise (E, NE, NW, W, SW, SE, E); hidden enemies with the same unit, direction and band \
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
-             means no hidden enemy within {SENSE_RANGE} hexes.\n",
+             means no hidden enemy within {SENSE_RANGE} hexes. {FAR_SIGN_RULE}\n",
             Self::ALERT_RANGE
         )
     }
@@ -2478,7 +2676,9 @@ impl Game {
             "BLIGHT: a squad-wide level (BLIGHT x/{MUTATION_LIMIT} in the first line) that rises by 1 at the start of \
              each round from round {} (round {} = 1) up to {MUTATION_LIMIT}; no randomness. At {MUTATION_LIMIT} the \
              squad is overrun by the blight: each squad unit loses {BLIGHT_BURN} HP at the start of each of its turns \
-             and is destroyed at 0 HP. Extracted units are safe.\n",
+             and is destroyed at 0 HP. Extracted units are safe. A BLIGHT WARNING line under ENEMIES names each \
+             squad unit that the blight destroys before it can reach the landing zone (or in this or the next \
+             round), with its death round and the turns it needs to reach the landing zone with go.\n",
             MUTATION_PER_ROUND_AFTER + 1,
             MUTATION_PER_ROUND_AFTER + 1
         )
@@ -2572,6 +2772,8 @@ impl Game {
                 })
                 .collect(),
             signs: self.signs(),
+            far_sign: self.far_sign(),
+            blight_warnings: self.blight_warnings(),
             map_radius: self.map.radius,
             vision_range: VISION_RANGE,
             alert_range: Self::ALERT_RANGE,
@@ -2654,6 +2856,8 @@ impl Game {
             );
         }
         out += &self.enemies_line();
+        // Squad units the blight kills before they can extract; no line when there are none.
+        out += &self.blight_warnings_text();
         out
     }
 
@@ -2763,11 +2967,13 @@ impl Game {
         if hidden > 0 && self.outcome.is_none() {
             out += &format!("  ? {hidden} more enemies out of sight ('unknown enemy' in the turn order)\n");
         }
-        out += &format!("SQUAD MINERALS: {} (collected by mining; no use in this fight yet)\n", self.minerals);
+        out += &format!("SQUAD MINERALS: {} (collected by mining; {MINERALS_NOTE})\n", self.minerals);
         // What each enemy in sight will attack next; nothing when the game is over.
         out += &self.threats_text();
         // Signs of hidden enemies nearby; no line when there are none.
         out += &self.signs_text();
+        // After the first kill with no sign: a far sign of the nearest hidden enemy.
+        out += &self.far_sign_text();
 
         out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
                 the first glyph of a row is the first q listed)\n";
@@ -2809,6 +3015,8 @@ impl Game {
             };
             out += &format!("  r={r:>3} | {}  {suffix}\n", line.trim_end());
         }
+        // A unit on the landing zone hides its `L`, so the hexes are listed under the map.
+        out += &self.landing_zone_text();
         out
     }
 
@@ -3019,6 +3227,11 @@ impl Game {
     /// Sets the blight level outside the normal clock.
     pub(crate) fn test_set_blight(&mut self, level: u32) {
         self.blight = level;
+    }
+
+    /// Sets the round number outside the normal clock (the blight level is not changed).
+    pub(crate) fn test_set_round(&mut self, round: u32) {
+        self.round = round;
     }
 
     /// Sets whether an enemy was in sight at the start of the active unit's turn.
@@ -3956,7 +4169,7 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"VICTORY: 3 Blightlings destroyed (3 required) and 3 squad units extracted.")
+            Some(&"VICTORY: 3 Blightlings destroyed (3 required) and 3 squad units extracted. Minerals carried home: 0.")
         );
         assert!(g.legal_actions().is_empty());
         assert_eq!(g.act(&Action::EndTurn), Err("The game is over: victory.".to_string()));
@@ -3979,7 +4192,7 @@ mod tests {
         assert_eq!(g.outcome(), Some(Outcome::Victory));
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"VICTORY: 3 Blightlings destroyed (3 required) and 1 squad unit extracted.")
+            Some(&"VICTORY: 3 Blightlings destroyed (3 required) and 1 squad unit extracted. Minerals carried home: 0.")
         );
     }
 
@@ -3995,7 +4208,8 @@ mod tests {
         assert_eq!(Outcome::Retreat.to_string(), "retreat");
         assert_eq!(
             g.test_event_texts().last(),
-            Some(&"RETREAT: 3 squad units extracted after only 2 of 3 required kills. A retreat is not a win.")
+            Some(&"RETREAT: 3 squad units extracted after only 2 of 3 required kills. A retreat is not a win. Minerals \
+                   carried home: 0.")
         );
         assert_eq!(g.act(&Action::EndTurn), Err("The game is over: retreat.".to_string()));
         assert!(g.render_text().starts_with("GAME OVER: RETREAT | round 1 | 3 squad units extracted after only 2"));
@@ -5814,7 +6028,10 @@ mod tests {
         assert!(text.contains("SQUAD MINERALS: 0"), "{text}");
         let minerals = lines
             .iter()
-            .position(|l| *l == "SQUAD MINERALS: 0 (collected by mining; no use in this fight yet)")
+            .position(|l| {
+                *l == "SQUAD MINERALS: 0 (collected by mining; kept if the squad extracts: they go to the ship (not used \
+                       in this fight))"
+            })
             .expect("a SQUAD MINERALS line");
         // After the UNITS list, before the map.
         let units = lines.iter().position(|l| l.starts_with("UNITS (")).expect("UNITS");
@@ -5829,7 +6046,7 @@ mod tests {
         let before = rocks(&g);
         g.test_act("mine 1 -1");
         let text = g.render_text();
-        assert!(text.contains("SQUAD MINERALS: 1 (collected by mining; no use in this fight yet)\n"), "{text}");
+        assert!(text.contains(&format!("SQUAD MINERALS: 1 (collected by mining; {MINERALS_NOTE})\n")), "{text}");
         assert_eq!(g.snapshot()["minerals"], 1);
         assert_eq!(rocks(&g), before - 1);
         assert_eq!(g.map.get(ROCK), Some(Terrain::Scrub));
@@ -6616,7 +6833,7 @@ mod tests {
         let text = g.render_text();
         assert!(!text.lines().any(|l| l.starts_with("THREATS")), "{text}");
         // SQUAD MINERALS is still followed by the blank line and MAP.
-        assert!(text.contains("no use in this fight yet)\n\nMAP "), "{text}");
+        assert!(text.contains("(not used in this fight))\n\nMAP "), "{text}");
         assert_eq!(g.snapshot()["threats"], serde_json::json!([]));
     }
 
@@ -6728,7 +6945,7 @@ mod tests {
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
         assert_eq!(
             texts,
-            [msg.as_str(), "VICTORY: 3 Blightlings destroyed (3 required) and 1 squad unit extracted."]
+            [msg.as_str(), "VICTORY: 3 Blightlings destroyed (3 required) and 1 squad unit extracted. Minerals carried home: 0."]
         );
         assert!(!texts.iter().any(|t| t.contains("ends the turn")), "{texts:?}");
     }
@@ -7120,7 +7337,9 @@ mod tests {
         let text = g.render_text();
         assert!(text.contains("\nSENSING: each hidden enemy within 6 hexes of the squad leaves a sign"), "{text}");
         assert!(text.contains("band (1-3 or 4-6 hexes)") && text.contains("'(N hidden)'"), "{text}");
-        assert!(!text.contains("7-9"), "{text}");
+        // 7-9 is a far band only (the FAR SIGN rule), never on the SIGNS line.
+        assert!(!signs_line(&g).unwrap().contains("7-9"), "{text}");
+        assert!(text.contains(FAR_SIGN_RULE), "{text}");
     }
 
     #[test]
@@ -7427,7 +7646,7 @@ mod tests {
             assert!(texts.contains(&format!("The blight burns {name}: -1 HP.").as_str()), "{texts:?}");
             assert!(texts.contains(&format!("{name} is destroyed.").as_str()), "{texts:?}");
         }
-        assert_eq!(*texts.last().unwrap(), "DEFEAT: all squad units are destroyed.");
+        assert_eq!(*texts.last().unwrap(), "DEFEAT: all squad units are destroyed. Minerals lost: 0.");
         // The views still work after the game is over.
         assert!(g.render_text().starts_with("GAME OVER: DEFEAT"));
         assert_eq!(g.snapshot()["outcome"], "defeat");
@@ -8244,5 +8463,388 @@ mod tests {
             kills.len()
         );
         assert!(!kills.is_empty(), "{per_seed:?}");
+    }
+
+    // ----- Slice 6: far sign, blight warning, landing hexes, aim target note, minerals text -----
+
+    fn far_sign_line(g: &Game) -> Option<String> {
+        g.render_text().lines().find(|l| l.starts_with("FAR SIGN: ")).map(str::to_string)
+    }
+
+    #[test]
+    fn no_far_sign_before_the_first_kill() {
+        let mut g = open_game();
+        // Blightling a 10 hexes west of Ada: hidden, beyond the sense range, so no normal sign.
+        g.test_place(4, Hex::new(-10, 0));
+        assert!(g.signs().is_empty());
+        assert_eq!(g.kills(), 0);
+        assert_eq!(g.far_sign(), None);
+        assert!(g.snapshot()["far_sign"].is_null());
+        assert_eq!(far_sign_line(&g), None);
+    }
+
+    #[test]
+    fn far_sign_names_the_nearest_hidden_enemy_after_the_first_kill() {
+        let mut g = open_game();
+        g.test_place(4, Hex::new(-10, 0));
+        g.test_damage(9, 99);
+        assert_eq!(g.kills(), 1);
+        assert!(g.signs().is_empty());
+        // Ada is 10 hexes from Blightling a; every other pair is farther (the rest stand 11+ east).
+        assert_eq!(g.far_sign(), Some(FarSign { unit: 1, direction: "W", band: "10-12" }));
+        assert_eq!(far_sign_line(&g).unwrap(), "FAR SIGN: Ada [1] senses a trace to the W, 10-12 hexes away");
+        assert_eq!(g.snapshot()["far_sign"], serde_json::json!({ "unit": 1, "direction": "W", "band": "10-12" }));
+        // The signs field is unchanged.
+        assert_eq!(g.snapshot()["signs"], serde_json::json!([]));
+        // Cog comes nearer: Cog senses it, 8 hexes away.
+        g.test_place(3, Hex::new(-5, 3));
+        assert!(g.signs().is_empty());
+        assert_eq!(g.far_sign(), Some(FarSign { unit: 3, direction: "W", band: "7-9" }));
+        let line = far_sign_line(&g).unwrap();
+        assert_eq!(line, "FAR SIGN: Cog [3] senses a trace to the W, 7-9 hexes away");
+        // No coordinates, no enemy name.
+        assert!(!line.contains('(') && !line.contains("Blightling") && !line.contains("-10"), "{line}");
+        // The compact text has it too, right after the minerals and threats.
+        assert!(g.render_text_compact().contains(&format!("\n{line}\n")));
+        // A tie of distance goes to the lowest squad unit id: Ada and Cog both 8 away.
+        g.test_place(1, Hex::new(-2, 0));
+        assert_eq!(g.far_sign().unwrap().unit, 1);
+        // The rule is in the rules text.
+        assert!(g.render_text().contains(FAR_SIGN_RULE));
+        assert!(FAR_SIGN_RULE.starts_with("After the first kill, if no sign shows, a far sign shows the nearest hidden enemy."));
+    }
+
+    #[test]
+    fn no_far_sign_while_a_normal_sign_shows() {
+        let mut g = open_game();
+        g.test_place(4, Hex::new(-10, 0));
+        g.test_damage(9, 99);
+        assert!(g.far_sign().is_some());
+        // Blightling b 6 hexes west of Ada: hidden, sensed.
+        g.test_place(5, Hex::new(-6, 0));
+        assert_eq!(g.signs().len(), 1);
+        assert_eq!(g.far_sign(), None);
+        assert!(g.snapshot()["far_sign"].is_null());
+        assert_eq!(far_sign_line(&g), None);
+        // Every enemy in sight: nothing to sense.
+        let mut g = open_game();
+        g.test_damage(9, 99);
+        for (id, h) in [(4, Hex::new(-5, 0)), (5, Hex::new(5, 0)), (6, Hex::new(0, -5)), (7, Hex::new(0, 5)), (8, Hex::new(-5, 5))] {
+            g.test_place(id, h);
+        }
+        assert!(g.units.iter().all(|e| g.in_sight(*e)));
+        assert_eq!(g.far_sign(), None);
+    }
+
+    fn warning_lines(g: &Game) -> Vec<String> {
+        g.render_text().lines().filter(|l| l.starts_with("BLIGHT WARNING: ")).map(str::to_string).collect()
+    }
+
+    /// The JSON warnings match the text lines (unit, HP, death round, arrival round).
+    fn assert_warnings_match(g: &Game) {
+        let json = g.snapshot()["blight_warnings"].as_array().unwrap().clone();
+        let lines = warning_lines(g);
+        assert_eq!(json.len(), lines.len(), "{lines:?}");
+        for (w, line) in json.iter().zip(&lines) {
+            let label = g.label(g.test_entity(w["unit"].as_u64().unwrap() as u32));
+            let head = format!("BLIGHT WARNING: {label} {} HP dies in round {}; ", w["hp"], w["death_round"]);
+            assert!(line.starts_with(&head), "{line} / {w}");
+            assert!(line.ends_with(&format!("round {})", w["arrival_round"])), "{line} / {w}");
+        }
+    }
+
+    #[test]
+    fn blight_warning_names_units_that_die_before_they_return() {
+        // Round 16 at the limit. Ada is active (her turn has started), Cog and Brask still to come.
+        let mut g = open_game();
+        g.test_set_round(16);
+        g.test_set_blight(MUTATION_LIMIT);
+        g.test_place(3, Hex::new(-8, 0));
+        g.test_set_hp(3, 1);
+        g.test_place(2, Hex::new(-2, 6));
+        g.test_set_hp(2, 5);
+        assert_eq!(active_name(&g), "Ada");
+        // Cog: 1 HP, burned at its turn start this round; 7 steps = 3 turns (rounds 16, 17, 18).
+        // Brask: 5 HP, dies in round 20; 4 steps = 2 turns (round 17): no warning. Ada on (0, 0).
+        assert_eq!(warning_lines(&g), ["BLIGHT WARNING: Cog [3] 1 HP dies in round 16; needs 3 turns to reach the landing zone (round 18)"]);
+        assert_eq!(
+            g.snapshot()["blight_warnings"],
+            serde_json::json!([{ "unit": 3, "hp": 1, "death_round": 16, "arrival_round": 18, "turns": 3, "known_path": true }])
+        );
+        assert_warnings_match(&g);
+        let cog = g.test_entity(3);
+        let brask = g.test_entity(2);
+        assert_eq!(g.blight_death_round(brask), 20);
+        assert_eq!(g.landing_eta(brask), (2, 17, true));
+        // The same HP: Ada (her turn already started) dies one round later than Cog.
+        g.test_set_hp(1, 3);
+        g.test_set_hp(3, 3);
+        assert_eq!(g.blight_death_round(cog), 18);
+        assert_eq!(g.blight_death_round(g.test_entity(1)), 19);
+        // Ada far out with 1 HP: dies in round 17, the next round; her AP now count for this turn.
+        g.test_place(1, Hex::new(0, -8));
+        g.test_set_hp(1, 1);
+        g.test_set_ap(1, 1);
+        let lines = warning_lines(&g);
+        // 7 steps: 1 now (1 AP), then 3 and 3: 3 turns, rounds 16-18.
+        assert_eq!(lines[0], "BLIGHT WARNING: Ada [1] 1 HP dies in round 17; needs 3 turns to reach the landing zone (round 18)");
+        assert_warnings_match(&g);
+        // A unit that dies in the next round is named even when it can arrive: Brask with 2 HP
+        // (dies in round 17) on the landing zone.
+        g.test_place(2, Hex::new(1, 0));
+        g.test_set_hp(2, 2);
+        assert!(
+            warning_lines(&g).contains(
+                &"BLIGHT WARNING: Brask [2] 2 HP dies in round 17; stands on the landing zone (extract in round 16)".to_string()
+            ),
+            "{:?}",
+            warning_lines(&g)
+        );
+        assert_warnings_match(&g);
+        // No pronoun, no enemy name.
+        for l in warning_lines(&g) {
+            for word in [" her ", " his ", " she ", " he ", " it ", "Blightling"] {
+                assert!(!l.contains(word), "{l}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_blight_warning_for_a_healthy_unit_below_the_limit() {
+        let mut g = open_game();
+        g.test_set_round(12);
+        g.test_set_blight(8);
+        g.test_place(1, Hex::new(-8, 0));
+        // The limit comes in round 16: 10 HP last until round 25; 3 turns back.
+        assert_eq!(g.blight_limit_round(), 16);
+        assert_eq!(g.blight_death_round(g.test_entity(1)), 25);
+        assert!(warning_lines(&g).is_empty());
+        assert_eq!(g.snapshot()["blight_warnings"], serde_json::json!([]));
+        assert_warnings_match(&g);
+        // The real clock: round 15 is the first round at the limit, from the constants.
+        assert_eq!(MUTATION_PER_ROUND_AFTER + MUTATION_LIMIT, 15);
+        let mut g = open_game();
+        g.test_set_round(10);
+        g.test_set_blight(blight_for_round(10));
+        assert_eq!(g.blight_limit_round(), 15);
+    }
+
+    #[test]
+    fn landing_zone_line_lists_the_hexes_and_the_units_on_them() {
+        let mut g = open_game();
+        let line = |g: &Game| g.render_text().lines().find(|l| l.starts_with("LANDING ZONE: ")).unwrap().to_string();
+        let hexes: Vec<String> = Game::landing_zone().iter().map(|h| h.to_string()).collect();
+        assert_eq!(hexes.len(), 12);
+        assert_eq!(
+            line(&g),
+            format!(
+                "LANDING ZONE: {}; Ada [1] stands on (0, 0), Brask [2] stands on (1, 0), Cog [3] stands on (0, 1)",
+                hexes.join(" ")
+            )
+        );
+        // Ada walks off; Cog extracts: only Brask is named.
+        g.test_place(1, Hex::new(-4, 0));
+        g.test_remove(3);
+        assert_eq!(line(&g), format!("LANDING ZONE: {}; Brask [2] stands on (1, 0)", hexes.join(" ")));
+        g.test_place(2, Hex::new(4, 0));
+        assert_eq!(line(&g), format!("LANDING ZONE: {}", hexes.join(" ")));
+        // Under the map, in the compact text too.
+        let text = g.render_text_compact();
+        let at = text.find("\nLANDING ZONE: ").unwrap();
+        assert!(text.rfind("\n  r= 12 | ").unwrap() < at, "{text}");
+    }
+
+    #[test]
+    fn aim_notes_when_no_target_is_in_range() {
+        let note = "[no target in range now: aim ends with this turn]";
+        let mut g = open_game();
+        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
+        // No enemy in sight: the target note.
+        let aim = info_for(&g, "play aim");
+        assert!(aim.description.ends_with(&format!(" {note}")), "{}", aim.description);
+        assert!(!info_for(&g, "play brace").description.contains(note));
+        // A dormant enemy in sight within Ada's range: no note.
+        g.test_place(9, Hex::new(-4, 0));
+        g.test_set_dormant(9);
+        assert!(g.in_sight(g.test_entity(9)));
+        assert!(!info_for(&g, "play aim").description.contains("[no target"), "{}", info_for(&g, "play aim").description);
+        // An enemy in sight but out of range: the note again.
+        g.test_place(9, Hex::new(-5, 0));
+        assert!(info_for(&g, "play aim").description.ends_with(note));
+        // 2 AP: aim leaves 1 AP: the AP warning only.
+        g.test_set_ap(1, 2);
+        let d = info_for(&g, "play aim").description;
+        assert!(d.ends_with("[AP after this card: 1; attack costs 2]"), "{d}");
+        assert!(!d.contains("[no target"), "{d}");
+    }
+
+    #[test]
+    fn hand_note_says_when_fewer_ap_keep_the_cards() {
+        use Card::{Aim, Jab};
+        let sentence = format!(
+            "(with fewer than {} AP left, the cards are kept when no awake enemy was in sight at the start of the turn)",
+            Action::ATTACK_AP
+        );
+        let mut g = Game::new(1);
+        enemy_in_sight_far(&mut g);
+        g.test_set_hand(1, &[Aim, Jab]);
+        // An awake enemy was in sight at the turn start: fewer AP still discard, no sentence.
+        g.test_set_awake_enemy_at_turn_start(true);
+        assert_eq!(g.hand_fate(Action::ATTACK_AP - 1), HandFate::Discard);
+        let notes = g.action_notes();
+        assert!(notes[0].starts_with("HAND NOTE: ") && !notes[0].contains(&sentence), "{notes:?}");
+        // It came into sight during the turn: with fewer AP the hand is kept, so the note says so.
+        g.test_set_awake_enemy_at_turn_start(false);
+        assert_eq!(g.hand_fate(Action::ATTACK_AP - 1), HandFate::KeepNewSight);
+        let notes = g.action_notes();
+        assert_eq!(
+            notes[0],
+            format!("HAND NOTE: at end of turn these cards would be discarded: aim, jab (jab needs an adjacent enemy) {sentence}")
+        );
+    }
+
+    #[test]
+    fn outcome_texts_name_the_minerals() {
+        let mut g = Game::new(1);
+        g.minerals = 2;
+        three_kills(&mut g);
+        for _ in 0..3 {
+            g.test_act("extract");
+        }
+        assert_eq!(g.outcome(), Some(Outcome::Victory));
+        assert!(g.test_event_texts().last().unwrap().ends_with(" extracted. Minerals carried home: 2."));
+        assert!(g.render_text().lines().next().unwrap().contains("Minerals carried home: 2."));
+
+        let mut g = Game::new(1);
+        g.minerals = 3;
+        g.test_damage(4, 99);
+        for _ in 0..3 {
+            g.test_act("extract");
+        }
+        assert_eq!(g.outcome(), Some(Outcome::Retreat));
+        assert!(g.test_event_texts().last().unwrap().ends_with("A retreat is not a win. Minerals carried home: 3."));
+        assert!(g.render_text().starts_with("GAME OVER: RETREAT"));
+        assert!(g.render_text().lines().next().unwrap().contains("Minerals carried home: 3."));
+
+        let mut g = Game::new(1);
+        g.minerals = 1;
+        for id in 1..=3 {
+            g.test_damage(id, 99);
+        }
+        assert_eq!(g.outcome(), Some(Outcome::Defeat));
+        assert!(g.render_text().lines().next().unwrap().contains("all squad units are destroyed. Minerals lost: 1."));
+    }
+
+    /// `sign_policy`, but with no normal sign it walks toward the far sign (the same way
+    /// `sign_policy` walks toward a sign). Attacks come first, as in `sign_policy`.
+    fn far_sign_policy(g: &Game) -> Action {
+        let Some(far) = g.far_sign() else { return sign_policy(g) };
+        if g.legal_actions_raw().iter().any(|a| matches!(a, Action::Attack { .. })) {
+            return sign_policy(g);
+        }
+        let me = g.active_unit();
+        let (here, ap) = (g.pos(me), g.vitals(me).ap);
+        g.go_reachable()
+            .into_iter()
+            .filter(|(h, (steps, _))| *h != here && *steps <= ap && vision::direction(here, *h) == Some(far.direction))
+            .min_by_key(|(h, (steps, _))| (Reverse(*steps), *h))
+            .map_or_else(|| sign_policy(g), |(to, _)| Action::Go { to })
+    }
+
+    /// Ids of the enemies in sight now.
+    fn ids_in_sight(g: &Game) -> BTreeSet<u32> {
+        g.enemies_in_sight().into_iter().map(|e| g.unit(e).id).collect()
+    }
+
+    /// Plays `sign_policy` on `seed` until the first kill (at most round 30). Returns the game
+    /// right after the action of the first kill, and the ids of every enemy seen until then.
+    fn play_to_first_kill(seed: u64) -> Option<(Game, BTreeSet<u32>)> {
+        let mut g = Game::new(seed);
+        let mut seen = ids_in_sight(&g);
+        for _ in 0..1000 {
+            if g.outcome().is_some() || g.round() > 30 {
+                return None;
+            }
+            let action = sign_policy(&g);
+            g.act(&action).unwrap_or_else(|e| panic!("seed {seed}: {action}: {e}"));
+            seen.extend(ids_in_sight(&g));
+            if g.kills() > 0 {
+                return Some((g, seen));
+            }
+        }
+        None
+    }
+
+    /// Rounds from now until an enemy that is not in `seen` (a second enemy, not seen before the
+    /// first kill) comes into sight, with `policy` (at most 20 rounds).
+    fn rounds_to_next_sight(mut g: Game, seen: &BTreeSet<u32>, policy: fn(&Game) -> Action) -> Option<u32> {
+        let start = g.round();
+        for _ in 0..1000 {
+            if !ids_in_sight(&g).is_subset(seen) {
+                return Some(g.round() - start);
+            }
+            if g.outcome().is_some() || g.round() > start + 20 {
+                return None;
+            }
+            let action = policy(&g);
+            g.act(&action).unwrap();
+        }
+        None
+    }
+
+    /// Slice 6 numbers 1 and 2 (run with `--nocapture`).
+    #[test]
+    fn slice6_far_sign_measurements() {
+        let mut shown = 0;
+        let (mut with, mut without) = (Vec::new(), Vec::new());
+        let mut per_seed = Vec::new();
+        for seed in 1..=20 {
+            let Some((g, seen)) = play_to_first_kill(seed) else {
+                per_seed.push((seed, None, None, None));
+                continue;
+            };
+            let far = g.far_sign().is_some();
+            shown += far as u32;
+            let a = rounds_to_next_sight(g.test_clone(), &seen, far_sign_policy);
+            let b = rounds_to_next_sight(g.test_clone(), &seen, sign_policy);
+            with.extend(a.map(|r| r as i32));
+            without.extend(b.map(|r| r as i32));
+            per_seed.push((seed, Some(far), a, b));
+        }
+        println!("slice 6: far sign right after the first kill in {shown} of 20 seeds");
+        println!(
+            "slice 6: rounds from the first kill to the first sight of an enemy not seen before it: with far sign {:?} in {} seeds, without {:?} \
+             in {} seeds (min, median, max); per seed (seed, far sign, with, without) {per_seed:?}",
+            (!with.is_empty()).then(|| spread(with.clone())),
+            with.len(),
+            (!without.is_empty()).then(|| spread(without.clone())),
+            without.len()
+        );
+        assert!(per_seed.iter().any(|(_, f, _, _)| f.is_some()), "no seed reached a kill: {per_seed:?}");
+    }
+
+    /// Slice 6 number 3: BLIGHT WARNING lines in a game that reaches round 18 with one unit left
+    /// far from the landing zone (Ada, 10 hexes out with 5 HP; Brask and Cog extract at once).
+    #[test]
+    fn slice6_blight_warning_measurement() {
+        let mut g = open_game();
+        g.test_place(1, Hex::new(-10, 0));
+        g.test_set_hp(1, 5);
+        let mut lines = Vec::new();
+        while g.outcome().is_none() && g.round() <= 18 {
+            if active_name(&g) == "Ada" {
+                let w = warning_lines(&g);
+                assert_warnings_match(&g);
+                lines.extend(w.into_iter().map(|l| (g.round(), l)));
+                g.test_act("end_turn");
+            } else {
+                g.test_act("extract");
+            }
+        }
+        // 5 HP: burned in rounds 15-18, dies in round 19; 9 steps back = 3 turns.
+        println!("slice 6: {} BLIGHT WARNING lines up to round 18: {lines:?}", lines.len());
+        assert!(lines.iter().all(|(r, _)| *r >= 17), "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1].1, "BLIGHT WARNING: Ada [1] 1 HP dies in round 19; needs 3 turns to reach the landing zone (round 20)");
     }
 }

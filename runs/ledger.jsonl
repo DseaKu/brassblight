@@ -154,3 +154,10 @@
 {"cache_read_tokens":371896,"cache_write_tokens":41836,"cost_usd":0.3411116,"cycle":21,"effort":"high","end":1797273545,"input_tokens":24,"label":"logic-lead","limit_wait_s":0,"model":"sonnet","ok":true,"output_tokens":13653,"role":"logic-lead","seconds":105,"session_pct":45.0,"start":1797273439,"ts":1797273545,"turns":25,"type":"agent","week_pct":79.0}
 {"cycle":21,"end":1797273545,"result":"ok","start":1797272579,"title":"Slice 6: far sign after the first kill, blight death warning, landing hexes, minerals text","ts":1797273545,"type":"cycle"}
 {"cycle":21,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1797273553,"type":"run_stop"}
+{"cycle":0,"ts":1797274927,"type":"run_start"}
+{"cycle":22,"ts":1797274927,"type":"cycle_start"}
+{"cache_read_tokens":5325739,"cache_write_tokens":183946,"cost_usd":3.604799799999999,"cycle":22,"effort":"medium","end":1797275497,"input_tokens":86,"label":"builder-1","limit_wait_s":0,"model":"opus","ok":true,"output_tokens":53387,"role":"builder","seconds":570,"session_pct":71.0,"start":1797274927,"ts":1797275497,"turns":79,"type":"agent","week_pct":81.0}
+{"cycle":22,"label":"player-1","message":"session usage 71% >= threshold 70%","seconds":14994,"ts":1797275526,"type":"limit_wait"}
+{"cycle":22,"label":"player-2","message":"session usage 71% >= threshold 70%","seconds":14994,"ts":1797275526,"type":"limit_wait"}
+{"cycle":22,"label":"player-3","message":"session usage 71% >= threshold 70%","seconds":14994,"ts":1797275526,"type":"limit_wait"}
+{"cycle":22,"label":"player-4","message":"session usage 71% >= threshold 70%","seconds":14994,"ts":1797275526,"type":"limit_wait"}
