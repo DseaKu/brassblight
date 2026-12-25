@@ -611,6 +611,15 @@ impl Event {
     }
 }
 
+/// The cost of a `go` (`Game::go_preview`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoPreview {
+    /// The steps of the whole way.
+    pub steps: u32,
+    /// The AP that the unit uses in this turn: the whole way, or as many steps as its AP allow.
+    pub ap_cost: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ActionInfo {
     pub action: String,
@@ -3196,6 +3205,31 @@ impl Game {
             return Err(format!("the first step, '{first}', is not possible: {}", self.illegal_reason(&first)));
         }
         Ok(path)
+    }
+
+    /// What a `go` of the active unit to `to` costs, or the reason why it is not possible. Changes nothing. For the
+    /// render mode: `go` is not in `legal_actions`. The walk can stop earlier, for example when an enemy comes into
+    /// sight.
+    pub fn go_preview(&self, to: Hex) -> Result<GoPreview, String> {
+        if let Some(outcome) = self.outcome {
+            return Err(format!("the game is over: {outcome}"));
+        }
+        let steps = self.go_path(to)?.len() as u32;
+        let ap = self.vitals(self.active_unit()).ap;
+        Ok(GoPreview { steps, ap_cost: (steps * Action::MOVE_AP).min(ap) })
+    }
+
+    /// Why `action` is not legal now, with the text of a rejection in `act`. `None` for a legal action. Changes
+    /// nothing. For the render mode.
+    pub fn why_not(&self, action: &Action) -> Option<String> {
+        if let Some(outcome) = self.outcome {
+            return Some(format!("the game is over: {outcome}"));
+        }
+        let legal = match action {
+            Action::Go { to } => self.go_path(*to).is_ok(),
+            _ => self.legal_actions_raw().contains(action),
+        };
+        (!legal).then(|| self.illegal_reason(action))
     }
 
     /// Why `go` finds no path to the free hex `to` (known, or an open wreck, cache or pod: then unseen hexes are open).
@@ -9534,6 +9568,42 @@ mod tests {
         assert!(!action_texts(&g).iter().any(|a| a.starts_with("go")));
         let rules = g.render_text().lines().find(|l| l.starts_with("RULES: ")).unwrap().to_string();
         assert!(rules.contains("go q r = repeated move toward a known hex, up to your AP"), "{rules}");
+    }
+
+    /// The preview of a `go` has the steps and the AP of the real walk, or the reason of the rejection, and it changes
+    /// nothing. `why_not` agrees with `act` for each hex.
+    #[test]
+    fn the_go_preview_and_why_not_agree_with_act() {
+        let (mut walks, mut rejections) = (0, 0);
+        // All hexes near the start, and some far ones.
+        let near = |h: &Hex| h.distance(Hex::new(0, 0)) <= 3 || (h.q % 6 == 0 && h.r % 6 == 0);
+        for h in Game::new(1).map.iter().map(|(h, _)| h).filter(near).collect::<Vec<_>>() {
+            let mut g = Game::new(1);
+            let before = g.snapshot();
+            let action = Action::Go { to: h };
+            let (preview, why) = (g.go_preview(h), g.why_not(&action));
+            assert_eq!(g.snapshot(), before);
+            let ap = g.active_ap().unwrap().0;
+            match g.act(&action) {
+                Ok(text) => {
+                    let p = preview.unwrap();
+                    assert!(why.is_none() && p.ap_cost == p.steps.min(ap), "{h}: {p:?}");
+                    // The walk uses the AP of the preview, or it stops earlier.
+                    let walked: u32 = text.split_once(": ").unwrap().1.split(' ').next().unwrap().parse().unwrap();
+                    assert!(walked >= 1 && walked <= p.ap_cost, "{h}: {text}");
+                    walks += 1;
+                }
+                Err(text) => {
+                    let why = why.unwrap();
+                    assert!(text.contains(&why) && preview == Err(why), "{h}: {text}");
+                    rejections += 1;
+                }
+            }
+        }
+        assert!(walks > 5 && rejections > 5, "{walks} {rejections}");
+        let g = Game::new(1);
+        assert_eq!(g.why_not(&Action::EndTurn), None);
+        assert!(g.why_not(&Action::Attack { target: 99 }).unwrap().contains("no living unit in sight"));
     }
 
     #[test]

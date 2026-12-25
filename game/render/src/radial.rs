@@ -1,0 +1,433 @@
+//! The radial menu of a hex: all actions that the active unit can do now for this hex, in a ring around it. The
+//! entries come from the legal actions of the core, and `go` from `Game::go_preview`. No game rules here.
+
+use crate::frame::Frame;
+use crate::input::hex_of;
+use crate::layout::Rect;
+use crate::paint::{Canvas, LARGE, NORMAL, SMALL, place_near, row_h, wrapped};
+use crate::view::{View, legal_actions};
+use brassblight_core::{Action, ActionInfo, Game, Hex};
+
+/// The size of one entry, in points.
+pub const ENTRY_W: i32 = 124;
+pub const ENTRY_H: i32 = 38;
+/// The free space between two entries at least, in points.
+const ENTRY_GAP: i32 = 6;
+/// The width of the box with the description, in points.
+const DETAIL_W: i32 = 380;
+
+/// One action of the menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The short name, for example `Attack`.
+    pub label: String,
+    /// The AP cost, and for a hit its chance and its damage, for example `2 AP  75%  3 dmg`.
+    pub cost: String,
+    pub action: Action,
+    /// The full description.
+    pub detail: String,
+    /// The warning of the core (`ActionInfo::warning`).
+    pub warning: Option<String>,
+}
+
+/// The menu of a hex.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Menu {
+    pub hex: Hex,
+    pub entries: Vec<Entry>,
+    /// Only without entries: a short reason, for example `Out of range`, and the full text of the core.
+    pub reason: Option<(String, String)>,
+}
+
+/// The short name of an action.
+pub fn label(action: &Action) -> String {
+    let name = match action {
+        Action::Move { .. } => "Move",
+        Action::Go { .. } => "Go",
+        Action::Climb { .. } => "Climb",
+        Action::Mine { .. } => "Mine",
+        Action::Flank { .. } => "Flank",
+        Action::Attack { .. } => "Attack",
+        Action::Play { card, .. } => card.name(),
+        Action::PlaceTrap { .. } => "Trap",
+        Action::Leap { .. } => "Leap",
+        Action::Salvage => "Salvage",
+        Action::Search => "Search",
+        Action::Absorb => "Absorb",
+        Action::Repair => "Repair",
+        Action::Mutate { bonus } => bonus.name(),
+        Action::Extract => "Extract",
+        Action::Escape => "Escape",
+        Action::EndTurn => "End turn",
+    };
+    name.to_string()
+}
+
+/// The description of the core without the parts for the text mode.
+pub fn detail_text(info: &ActionInfo) -> String {
+    let text = info.description.replace(" Arguments are absolute target coordinates.", "");
+    // The rules text of a card starts with its command: `aim (1 AP): ...`.
+    match text.split_once(" AP): ") {
+        Some((head, rest)) if info.action.starts_with("play ") && head.len() < 24 => rest.to_string(),
+        _ => text,
+    }
+}
+
+fn entry(action: Action, info: &ActionInfo) -> Entry {
+    let mut cost = format!("{} AP", info.ap_cost);
+    if let Some(chance) = info.hit_chance {
+        cost += &format!("  {chance}%");
+    }
+    // `3 damage (carapace ...)`: the number is sufficient here, the description has the rest.
+    if let Some(damage) = info.damage.as_ref().and_then(|d| d.split(' ').next()) {
+        cost += &format!("  {damage} dmg");
+    }
+    Entry { label: label(&action), cost, action, detail: detail_text(info), warning: info.warning.clone() }
+}
+
+/// `go` to a hex that is 2 or more hexes away.
+fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
+    let here = view.active()?.pos;
+    if here.distance(hex) < 2 {
+        return None;
+    }
+    let go = game.go_preview(hex).ok()?;
+    let now = go.ap_cost / Action::MOVE_AP;
+    let detail = if now < go.steps {
+        format!("Walk toward {hex}: {} steps, {now} of them in this turn. The walk stops when an enemy comes into sight.", go.steps)
+    } else {
+        format!("Walk to {hex}: {} steps. The walk stops when an enemy comes into sight.", go.steps)
+    };
+    let cost = format!("{} AP  {} steps", go.ap_cost, go.steps);
+    Some(Entry { label: "Go".to_string(), cost, action: Action::Go { to: hex }, detail, warning: None })
+}
+
+/// The short form of a reason of the core.
+fn short_reason(text: &str) -> &'static str {
+    [
+        ("not been seen yet", "Not seen yet"),
+        ("out of range", "Out of range"),
+        ("not adjacent", "Out of range"),
+        (" AP, ", "Not enough AP"),
+        (" is rock", "Rock blocks this hex"),
+        ("is a ridge", "Ridge: climb from the next hex"),
+        ("occupied", "This hex is occupied"),
+        ("route", "No known way"),
+        ("path", "No known way"),
+    ]
+    .into_iter()
+    .find(|(part, _)| text.contains(part))
+    .map_or("No action here", |(_, short)| short)
+}
+
+/// Why the active unit can do nothing for `hex`: the reason of the core for the usual action on it.
+fn reason(game: &Game, view: &View, hex: Hex) -> (String, String) {
+    let here = view.active().map_or(hex, |u| u.pos);
+    let usual = match view.unit_at(hex) {
+        Some(u) if u.is_squad() => {
+            return ("No action here".to_string(), format!("No card or item in the hand works on {} now.", u.name));
+        }
+        Some(enemy) => Action::Attack { target: enemy.id },
+        None if here.distance(hex) >= 2 => Action::Go { to: hex },
+        None => match view.terrain(hex) {
+            Some("rock") => Action::Mine { at: hex },
+            Some("ridge") => Action::Climb { to: hex },
+            _ => Action::Move { to: hex },
+        },
+    };
+    let text = game.why_not(&usual).unwrap_or_default();
+    (short_reason(&text).to_string(), text)
+}
+
+/// The menu of `hex` for the active unit.
+pub fn menu(game: &Game, view: &View, hex: Hex) -> Menu {
+    let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
+    let here = view.active().map(|u| u.pos);
+    let mut entries: Vec<Entry> = go_entry(game, view, hex).into_iter().collect();
+    if let Some(here) = here {
+        let legal = legal_actions(game).into_iter().zip(game.legal_actions());
+        let on_hex = legal.filter(|(a, _)| hex_of(a, &units, here) == Some(hex));
+        entries.extend(on_hex.map(|(a, info)| entry(a, &info)));
+    }
+    let reason = entries.is_empty().then(|| reason(game, view, hex));
+    Menu { hex, entries, reason }
+}
+
+impl Menu {
+    /// The action of a right click: `attack` on an enemy, else `move` or `go`.
+    pub fn default_entry(&self) -> Option<&Entry> {
+        let usual = |e: &&Entry| matches!(e.action, Action::Attack { .. } | Action::Move { .. } | Action::Go { .. });
+        self.entries.iter().find(usual)
+    }
+}
+
+/// The places of the entries of a menu, in pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    pub boxes: Vec<Rect>,
+    /// The rectangle around all entries.
+    pub bounds: Rect,
+}
+
+impl Ring {
+    pub fn entry_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.boxes.iter().position(|b| b.has(x, y))
+    }
+}
+
+/// Places `count` entries around the hex with the sprite `hex`, from the top on clockwise. They do not overlap, and
+/// they do not hide the hex. When the ring does not fit in `area`, it moves into it as one block.
+pub fn ring(frame: &Frame, hex: Rect, count: usize, area: Rect) -> Ring {
+    let (w, h, gap) = (frame.px(ENTRY_W), frame.px(ENTRY_H), frame.px(ENTRY_GAP));
+    let (cx, cy) = ((hex.x + hex.w / 2) as f32, (hex.y + hex.h / 2) as f32);
+    let at = |radius: f32| -> Vec<Rect> {
+        (0..count)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * i as f32 / count as f32;
+                // The entries are wide, so the ring is wide too.
+                let (x, y) = (cx + 1.5 * radius * angle.sin(), cy - radius * angle.cos());
+                Rect { x: x.round() as i32 - w / 2, y: y.round() as i32 - h / 2, w, h }
+            })
+            .collect()
+    };
+    let free = |boxes: &[Rect]| {
+        boxes.iter().enumerate().all(|(i, b)| {
+            let grown = b.grown(gap);
+            !grown.overlaps(&hex) && !boxes[..i].iter().any(|other| grown.overlaps(other))
+        })
+    };
+    let step = frame.px(2).max(1);
+    let radius = (1..).map(|n| (n * step) as f32).find(|r| free(&at(*r))).expect("a large ring has space");
+    let boxes = at(radius);
+    let left = boxes.iter().map(|b| b.x).min().unwrap_or(hex.x);
+    let top = boxes.iter().map(|b| b.y).min().unwrap_or(hex.y);
+    let right = boxes.iter().map(|b| b.x + b.w).max().unwrap_or(hex.x + hex.w);
+    let bottom = boxes.iter().map(|b| b.y + b.h).max().unwrap_or(hex.y + hex.h);
+    let bounds = Rect { x: left, y: top, w: right - left, h: bottom - top };
+    let moved = bounds.moved_into(&area);
+    let (dx, dy) = (moved.x - bounds.x, moved.y - bounds.y);
+    Ring { boxes: boxes.into_iter().map(|b| Rect { x: b.x + dx, y: b.y + dy, ..b }).collect(), bounds: moved }
+}
+
+/// The box with the full description of an entry, near the ring.
+fn detail_box(frame: &Frame, entry: &Entry, bounds: Rect) -> (Rect, Vec<(String, char)>) {
+    let pad = frame.px(8);
+    let w = frame.px(DETAIL_W);
+    let mut lines = vec![(entry.detail.clone(), 'w')];
+    lines.extend(entry.warning.iter().map(|text| (format!("! {text}"), 'C')));
+    let rows = wrapped(frame, w - 2 * pad, NORMAL, &lines);
+    let h = row_h(frame, NORMAL) * rows.len() as i32 + 2 * pad;
+    (place_near(bounds, (w, h), frame.px(8), frame.rect().grown(-frame.px(4))), rows)
+}
+
+/// Draws the menu. `hovered` is the entry under the mouse.
+pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: Option<usize>) {
+    let frame = canvas.frame;
+    canvas.border(hex, 'B', 2);
+    let pad = frame.px(8);
+    if let Some((short, text)) = &menu.reason {
+        let w = frame.px(280);
+        let mut lines = wrapped(&frame, w - 2 * pad, LARGE, &[(short.clone(), 'B')]);
+        lines.extend(wrapped(&frame, w - 2 * pad, LARGE, &[(text.clone(), 's')]));
+        let h = canvas.row_h(LARGE) * lines.len() as i32 + 2 * pad;
+        let place = place_near(hex, (w, h), frame.px(6), area);
+        canvas.boxed(place, 'C');
+        canvas.rows(place.x + pad, place.y + pad, LARGE, lines);
+        return;
+    }
+    let ring = ring(&frame, hex, menu.entries.len(), area);
+    for (i, (entry, b)) in menu.entries.iter().zip(&ring.boxes).enumerate() {
+        let hot = hovered == Some(i);
+        canvas.fill(*b, if hot { 'h' } else { 'k' }, 0.96);
+        let border = match (hot, &entry.warning) {
+            (true, _) => 'w',
+            (false, Some(_)) => 'C',
+            (false, None) => 'b',
+        };
+        canvas.border(*b, border, 1);
+        let mark = if entry.warning.is_some() { " !" } else { "" };
+        canvas.centered(*b, b.y + frame.px(4), LARGE, 'w', &format!("{}{mark}", entry.label));
+        canvas.centered(*b, b.y + frame.px(21), SMALL, if hot { 'w' } else { 'B' }, &entry.cost);
+    }
+    if let Some(entry) = hovered.and_then(|i| menu.entries.get(i)) {
+        let (place, rows) = detail_box(&frame, entry, ring.bounds);
+        canvas.boxed(place, 'b');
+        canvas.rows(place.x + pad, place.y + pad, NORMAL, rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brassblight_core::{Card, Upgrade};
+
+    fn labels(menu: &Menu) -> Vec<&str> {
+        menu.entries.iter().map(|e| e.label.as_str()).collect()
+    }
+
+    fn at(game: &Game, hex: Hex) -> Menu {
+        menu(game, &View::from_game(game), hex)
+    }
+
+    #[test]
+    fn entries_do_not_overlap_and_stay_in_the_window_at_each_corner() {
+        for (w, h, sf) in [(1280, 720, 1.0), (1920, 1080, 1.0), (3024, 1800, 2.0)] {
+            let frame = Frame::new(w, h, sf);
+            let l = frame.map_layout();
+            let corners = [(12, 0), (12, -12), (0, -12), (-12, 0), (-12, 12), (0, 12), (0, 0)].map(|(q, r)| Hex::new(q, r));
+            // Also the corners of the window itself.
+            let size = l.sprite_size();
+            let mut places: Vec<Rect> = corners.iter().map(|h| l.sprite_box(*h)).collect();
+            places.extend([(0, 0), (w - size, 0), (0, h - size), (w - size, h - size)].map(|(x, y)| Rect { x, y, w: size, h: size }));
+            for hex in places {
+                for count in 1..=12 {
+                    for area in [frame.rect(), frame.middle()] {
+                        let ring = ring(&frame, hex, count, area);
+                        assert_eq!(ring.boxes.len(), count);
+                        for (i, b) in ring.boxes.iter().enumerate() {
+                            assert!(area.contains(b), "{frame:?} {hex:?} {count}: {b:?}");
+                            assert!(ring.boxes[..i].iter().all(|o| !o.overlaps(b)), "{frame:?} {hex:?} {count}");
+                            let (x, y) = (b.x as f32 + 1.0, b.y as f32 + 1.0);
+                            assert_eq!(ring.entry_at(x, y), Some(i));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_description_of_an_entry_does_not_hide_the_ring() {
+        let frame = Frame::new(1280, 720, 1.0);
+        let l = frame.map_layout();
+        let info = |text: String| Entry {
+            label: "Go".into(),
+            cost: "1 AP".into(),
+            action: Action::EndTurn,
+            detail: text,
+            warning: Some("a warning ".repeat(12)),
+        };
+        for hex in [(12, 0), (12, -12), (0, -12), (-12, 0), (-12, 12), (0, 12), (0, 0)].map(|(q, r)| Hex::new(q, r)) {
+            for count in 1..=12 {
+                let ring = ring(&frame, l.sprite_box(hex), count, frame.middle());
+                let (place, rows) = detail_box(&frame, &info("A long description. ".repeat(12)), ring.bounds);
+                assert!(rows.len() > 6 && frame.rect().contains(&place), "{hex} {count}: {place:?}");
+                assert!(!place.overlaps(&ring.bounds), "{hex} {count}: {place:?} {ring:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_hex_has_move_or_go_with_the_ap_cost() {
+        let game = Game::new(1);
+        let near = legal_actions(&game).into_iter().find_map(|a| if let Action::Move { to } = a { Some(to) } else { None });
+        let m = at(&game, near.unwrap());
+        assert!(labels(&m).contains(&"Move") && !labels(&m).contains(&"Go"), "{m:?}");
+        assert_eq!((m.entries[0].cost.as_str(), m.default_entry().unwrap().action.clone()), ("1 AP", Action::Move { to: near.unwrap() }));
+        assert!(!m.entries[0].detail.contains("Arguments"), "{m:?}");
+        // A far hex: `go` with the cost of the core.
+        let view = View::from_game(&game);
+        let here = view.active().unwrap().pos;
+        let far = view.tiles.iter().map(|t| t.hex()).find(|h| here.distance(*h) >= 3 && game.go_preview(*h).is_ok()).unwrap();
+        let go = game.go_preview(far).unwrap();
+        let m = at(&game, far);
+        assert_eq!(m.entries[0].cost, format!("{} AP  {} steps", go.ap_cost, go.steps));
+        assert_eq!(m.default_entry().unwrap().action, Action::Go { to: far });
+    }
+
+    #[test]
+    fn a_hex_without_an_action_has_a_short_reason() {
+        let game = Game::new(1);
+        let view = View::from_game(&game);
+        let sites: Vec<Hex> = [view.wreck_marks(), view.cache_marks(), view.pod_marks()].concat();
+        let unseen = view.tiles.iter().find(|t| t.visibility == "unseen" && !sites.contains(&t.hex())).unwrap().hex();
+        let m = at(&game, unseen);
+        let (short, text) = m.reason.clone().unwrap();
+        assert!(m.entries.is_empty() && m.default_entry().is_none());
+        assert_eq!((short.as_str(), text), ("Not seen yet", game.why_not(&Action::Go { to: unseen }).unwrap()));
+        // Another squad unit without a card for it.
+        let m = at(&game, view.unit(2).unwrap().pos);
+        assert!(m.reason.unwrap().1.contains("Brask"));
+    }
+
+    #[test]
+    fn the_active_unit_has_all_actions_without_a_target() {
+        let mut squad = Game::basic_squad();
+        squad[0].upgrades = vec![Upgrade::Escape];
+        let game = Game::with_squad(1, &squad);
+        let m = at(&game, View::from_game(&game).active().unwrap().pos);
+        let labels = labels(&m);
+        for label in ["Extract", "Escape", "End turn"] {
+            assert!(labels.contains(&label), "{label}: {labels:?}");
+        }
+        assert!(!labels.contains(&"Move") && m.default_entry().is_none());
+        // The warnings are the warnings of the core.
+        for info in game.legal_actions().iter().filter(|i| ["escape", "end_turn"].contains(&i.action.as_str())) {
+            let entry = m.entries.iter().find(|e| e.action.to_string() == info.action).unwrap();
+            assert_eq!(entry.warning, info.warning);
+        }
+    }
+
+    /// Walks to a supply cache: its hex has `Search` for the unit on it.
+    #[test]
+    fn a_cache_hex_has_search_for_the_unit_on_it() {
+        let mut game = Game::new(1);
+        let to = game.caches()[0].pos;
+        assert!(labels(&at(&game, to)).contains(&"Go"), "a cache is a target of go from the start");
+        while game.act(&Action::Go { to }).is_ok() || !legal_actions(&game).contains(&Action::Search) {
+            if !legal_actions(&game).contains(&Action::Search) && game.go_preview(to).is_err() {
+                game.act(&Action::EndTurn).unwrap();
+            }
+        }
+        let m = at(&game, to);
+        assert!(labels(&m).contains(&"Search") && labels(&m).contains(&"End turn"), "{m:?}");
+        assert!(m.entries.iter().find(|e| e.label == "Search").unwrap().detail.contains("Search the supply cache"));
+    }
+
+    /// Random games: an enemy has its attack and its cards with chance and damage, and a hurt squad unit has Patch.
+    #[test]
+    fn an_enemy_has_the_attack_and_the_cards_with_chance_and_damage() {
+        let (mut attacks, mut jabs, mut reasons) = (0, 0, 0);
+        for seed in 1..=12 {
+            let mut game = Game::new(seed);
+            let mut rng = brassblight_core::Rng::new(seed);
+            for _ in 0..120 {
+                if game.outcome().is_some() || (attacks > 0 && jabs > 0 && reasons > 0) {
+                    break;
+                }
+                let view = View::from_game(&game);
+                let infos = game.legal_actions();
+                for enemy in view.units.iter().filter(|u| !u.is_squad()) {
+                    let m = menu(&game, &view, enemy.pos);
+                    let wanted = |i: &&ActionInfo| {
+                        i.action == format!("attack {}", enemy.id) || i.action.ends_with(&format!(" {}", enemy.id)) && i.hit_chance.is_some()
+                    };
+                    let expected: Vec<&ActionInfo> = infos.iter().filter(wanted).collect();
+                    assert_eq!(m.entries.len(), expected.len(), "{m:?}");
+                    for (entry, info) in m.entries.iter().zip(expected) {
+                        assert_eq!(entry.action.to_string(), info.action);
+                        assert!(entry.cost.contains(&format!("{}%", info.hit_chance.unwrap())), "{entry:?}");
+                        assert!(entry.cost.ends_with(" dmg"), "{entry:?}");
+                        attacks += usize::from(entry.label == "Attack");
+                        jabs += usize::from(matches!(entry.action, Action::Play { card: Card::Jab, .. }));
+                    }
+                    if let Some((short, _)) = m.reason {
+                        assert!(["Out of range", "Not enough AP"].contains(&short.as_str()), "{short}");
+                        reasons += 1;
+                    }
+                }
+                let legal: Vec<Action> = legal_actions(&game).into_iter().filter(|a| *a != Action::Extract).collect();
+                // Go to the apex or an enemy when it is in sight, so that the squad fights.
+                let foe = view.units.iter().find(|u| !u.is_squad()).map(|u| u.pos);
+                let toward = foe.and_then(|f| {
+                    let here = view.active().unwrap().pos;
+                    let near = |a: &&Action| matches!(a, Action::Move { to } if to.distance(f) < here.distance(f));
+                    legal.iter().find(near).cloned()
+                });
+                let action = toward.unwrap_or_else(|| legal[(rng.next_u64() % legal.len() as u64) as usize].clone());
+                game.act(&action).unwrap();
+            }
+        }
+        assert!(attacks > 0 && jabs > 0 && reasons > 0, "{attacks} {jabs} {reasons}");
+    }
+}

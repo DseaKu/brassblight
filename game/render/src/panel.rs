@@ -1,16 +1,16 @@
-//! The side panel of an expedition as lines of text with a style each. The renderer only picks
-//! colours.
+//! The details panel of an expedition as lines of text with a style each. It has the full state. The
+//! renderer only picks colours.
 
-use crate::input::{input_hint, mutate_key, offered, target_prompt};
-use crate::rows::{TextArea, cut_rows, wrap_lines};
+use crate::input::{input_hint, offered, target_prompt};
+use crate::rows::{TextArea, wrap_lines};
 use crate::session::{Choice, Session};
-use crate::view::{UnitView, View, legal_actions};
+use crate::view::{ThreatView, UnitView, View, legal_actions};
 use brassblight_core::apex::APEX_ID;
-use brassblight_core::cards::item_text;
+use brassblight_core::cards::{card_keys, item_text};
 use brassblight_core::game::MUTATION_LIMIT;
 use brassblight_core::{Action, ApexKind, Card, Game, Hex, ShipAction};
 
-/// How many of the last events the panel shows at most. It shows fewer when there is no room.
+/// How many of the last events the panel shows at most. The log shows all events.
 pub const EVENTS_SHOWN: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,11 @@ pub enum Style {
     Good,
     Bad,
     Accent,
+    /// The log: an action of the squad, an action of an enemy, damage, and a warning.
+    Squad,
+    Enemy,
+    Damage,
+    Warning,
 }
 
 /// What a click on a line does.
@@ -112,7 +117,7 @@ pub fn traps_line(view: &View) -> Option<String> {
 /// The goal, with the apex sign while the apex is alive and out of sight, for example `goal:
 /// destroy the Brassback, NE of Cog 10-12`. An apex in the vision range that the terrain hides adds `, hidden by
 /// rock or ridge`, and the seismograph adds `, seismograph: at (5, -4)`.
-fn goal_text(view: &View) -> String {
+pub fn goal_text(view: &View) -> String {
     let apex = &view.apex.name;
     if view.apex.state == "dead" {
         return format!("the {apex} is dead: extract at L to win");
@@ -144,6 +149,22 @@ fn mutation_text(unit: &UnitView, limit: u32) -> String {
     format!("  mut {value}/{limit}{state}{turns}")
 }
 
+/// The attack of an enemy on its next turn, without the name of the enemy, for example
+/// `-> Ada [1] after a move to (2, 0): 75% to hit (base 75) (lethal)`.
+pub fn threat_text(view: &View, t: &ThreatView) -> String {
+    match (t.trap, t.target.and_then(|id| view.unit(id)), t.target_hit()) {
+        _ if t.dormant => ": dormant, does nothing until the squad comes near".to_string(),
+        _ if t.roaming => ": roaming, does not attack until the squad comes near".to_string(),
+        (Some(trap), _, _) => format!(": no attack [trap at {trap} stops it]"),
+        (None, Some(target), Some(hit)) => {
+            let step = t.move_to.map(|h| format!(" after a move to {h}")).unwrap_or_default();
+            let lethal = if t.lethal { " (lethal)" } else { "" };
+            format!(" -> {}{step}: {}{lethal}", target.label(), hit.describe())
+        }
+        _ => ": no squad unit in reach, it walks closer".to_string(),
+    }
+}
+
 /// The apex of the planet with its values, for example `Apex Gearhorn: HP 34, damage 7, speed 5, range 1,
 /// carapace 3`, and one line that explains the carapace if it has one.
 fn apex_lines(kind: &ApexKind) -> Vec<Line> {
@@ -160,9 +181,7 @@ fn hits_apex(action: &Action) -> bool {
 }
 
 /// The notes of the text mode for the active unit, then the list of the legal actions with their warnings.
-/// With `compact`, the actions on a hex (move, climb, mine, flank) without a warning share one line. The target
-/// hexes of a trap share another one, and the target hexes of a leap share one line for each warning.
-fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
+fn action_lines(game: &Game, view: &View) -> Vec<Line> {
     let legal = legal_actions(game);
     if legal.is_empty() {
         return Vec::new();
@@ -172,31 +191,11 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
 
     let infos = game.legal_actions();
     let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
-    let hand = view.active().map(|u| u.playable()).unwrap_or_default();
-    out.push(line("LEGAL ACTIONS (click a hex or press a key)", Style::Heading).kept());
-    let mut short: Vec<String> = Vec::new();
-    // The key of the card, the warning and the actions.
-    let mut card_groups: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
+    let here = view.active().map_or(Hex::new(0, 0), |u| u.pos);
+    out.push(line("LEGAL ACTIONS (click a hex to open its menu)", Style::Heading).kept());
     // The offer above has the mutate actions.
     for (action, info) in legal.iter().zip(&infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
-        let hint = input_hint(action, &legal, &units, &hand).unwrap_or_else(|| "no click".to_string());
-        let on_hex =
-            matches!(action, Action::Move { .. } | Action::Climb { .. } | Action::Mine { .. } | Action::Flank { .. });
-        if compact && on_hex && info.warning.is_none() && hint.starts_with("click ") {
-            short.push(format!("{} ({} AP)", info.action, info.ap_cost));
-            continue;
-        }
-        if compact
-            && matches!(action, Action::PlaceTrap { .. } | Action::Leap { .. })
-            && let Some((key, _)) = hint.split_once(", click ")
-        {
-            let text = format!("{} ({} AP)", info.action, info.ap_cost);
-            match card_groups.iter_mut().find(|(k, warning, _)| k == key && *warning == info.warning) {
-                Some((_, _, actions)) => actions.push(text),
-                None => card_groups.push((key.to_string(), info.warning.clone(), vec![text])),
-            }
-            continue;
-        }
+        let hint = input_hint(action, &units, here);
         let chance = info.hit_chance.map(|c| format!("  {c}%")).unwrap_or_default();
         // On the apex: the damage with the carapace note, as in the text mode.
         let damage = info.damage.as_ref().filter(|_| hits_apex(action)).map(|d| format!("  {d}")).unwrap_or_default();
@@ -206,35 +205,24 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
             out.push(line(format!("    ! {warning}"), Style::Bad).kept());
         }
     }
-    if !short.is_empty() {
-        out.push(line(format!("click the hex: {}", short.join(", ")), Style::Normal));
-    }
-    for (key, warning, actions) in card_groups {
-        let text = format!("{key}, click the hex: {}", actions.join(", "));
-        out.push(Line { keep: warning.is_some(), ..line(text, Style::Normal) });
-        if let Some(warning) = warning {
-            out.push(line(format!("    ! {warning}"), Style::Bad).kept());
-        }
-    }
     if view.active().is_some_and(|u| u.ap >= Action::MOVE_AP) {
         out.push(line(format!("{:<22} go q r ({} AP for each step)", "click a far hex", Action::MOVE_AP), Style::Dim));
     }
     out
 }
 
-/// The panel lines of the running expedition without the events and the message. Empty on the ship. `compact`
-/// is for `action_lines`.
-fn state_lines(session: &Session, compact: bool) -> Vec<Line> {
+/// The panel lines of the running expedition without the events and the message. Empty on the ship.
+fn state_lines(session: &Session) -> Vec<Line> {
     let Some(game) = session.campaign.expedition() else {
         return Vec::new();
     };
     let head = format!("BRASSBLIGHT   seed {}   expedition {}", session.seed, session.campaign.reports().len() + 1);
-    game_lines(game, &head, session.pending, compact)
+    game_lines(game, &head, session.pending)
 }
 
 /// `state_lines` of this game. `head` is the start of the title, and `pending` the card that waits for a
 /// target.
-fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> Vec<Line> {
+fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
     let view = View::from_game(game);
     let mut out = Vec::new();
     out.push(line(format!("{head}   round {}", view.round), Style::Title));
@@ -275,24 +263,18 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
             a.mech_text()
         );
         out.push(line(text, Style::Accent));
-        let hand: Vec<String> = a.hand().iter().enumerate().map(|(i, c)| format!("[{}] {}", i + 1, c.key())).collect();
         let piles = a.cards.as_ref().map(|c| format!("   (draw {}, discard {})", c.draw_pile, c.discard_pile));
-        let hand = if hand.is_empty() { "empty".to_string() } else { hand.join("  ") };
-        // The number keys go on after the hand (`UnitView::playable`).
-        let key = a.hand().len() + 1;
-        let items: Vec<String> =
-            a.items.iter().enumerate().map(|(i, u)| format!("[{}] {} x{}", key + i, u.item, u.uses)).collect();
-        let items = if items.is_empty() { String::new() } else { format!("   Items: {}", items.join("  ")) };
-        out.push(line(format!("Hand: {hand}{}{items}", piles.unwrap_or_default()), Style::Normal));
+        let items = if a.items.is_empty() { String::new() } else { format!("   Items: {}", item_text(&a.items)) };
+        out.push(line(format!("Hand: {}{}{items}", card_keys(a.hand()), piles.unwrap_or_default()), Style::Normal));
     }
     let legal = legal_actions(game);
     let infos = game.legal_actions();
     if offered(&legal).next().is_some() {
-        out.push(line("MUTATION OFFER (0 AP: press the key or click the line)", Style::Heading));
+        out.push(line("MUTATION OFFER (0 AP: click the line)", Style::Heading));
         // The offer has the same order in `offered` and in `infos`.
         let texts = infos.iter().filter(|i| i.action.starts_with("mutate "));
-        for (i, (action, info)) in offered(&legal).zip(texts).enumerate() {
-            let text = format!("key {}  {action}: {}", mutate_key(i + 1), info.description);
+        for (action, info) in offered(&legal).zip(texts) {
+            let text = format!("[click]  {action}: {}", info.description);
             out.push(Line { click: Some(Click::Act(action.clone())), ..line(text, Style::Good) });
         }
     }
@@ -328,8 +310,7 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
     if view.blight.limit > 0 {
         out.push(line(format!("Blight {}/{}", view.blight.level, view.blight.limit), Style::Dim));
     }
-    // The text of the text mode. These lines are above the threats and the legal actions, because
-    // `cut_rows` removes the last rows. It removes these lines only after all lines without `keep`.
+    // The text of the text mode.
     out.extend(game.blight_warning_lines().into_iter().map(|text| line(text, Style::Bad).kept()));
     if view.apex.state != "dead" {
         out.extend(apex_lines(&game.planet().apex()));
@@ -342,16 +323,7 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         }
         for t in &view.threats {
             let Some(enemy) = view.unit(t.enemy) else { continue };
-            let text = match (t.trap, t.target.and_then(|id| view.unit(id)), t.target_hit()) {
-                _ if t.dormant => format!("{}: dormant, does nothing until the squad comes near", enemy.label()),
-                _ if t.roaming => format!("{}: roaming, does not attack until the squad comes near", enemy.label()),
-                (Some(trap), _, _) => format!("{}: no attack [trap at {trap} stops it]", enemy.label()),
-                (None, Some(target), Some(hit)) => {
-                    let step = t.move_to.map(|h| format!(" after a move to {h}")).unwrap_or_default();
-                    format!("{} -> {}{step}: {}", enemy.label(), target.label(), hit.describe())
-                }
-                _ => format!("{}: no squad unit in reach, it walks closer", enemy.label()),
-            };
+            let text = format!("{}{}", enemy.label(), threat_text(&view, t));
             out.push(line(text, if t.dormant || t.roaming { Style::Dim } else { Style::Bad }));
         }
         if let Some(text) = signs_line(&view) {
@@ -374,7 +346,7 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
             out.push(line(text, Style::Normal));
         }
     }
-    out.extend(action_lines(game, &view, compact));
+    out.extend(action_lines(game, &view));
     out
 }
 
@@ -395,32 +367,18 @@ fn message_line(session: &Session) -> Line {
     line(format!("> {}", session.message), Style::Accent)
 }
 
-/// All panel lines for the running expedition, before they are fitted into the panel.
+/// All panel lines for the running expedition.
 pub fn panel_lines(session: &Session) -> Vec<Line> {
-    let mut out = state_lines(session, false);
+    let mut out = state_lines(session);
     out.extend(event_lines(session, EVENTS_SHOWN));
     out.push(message_line(session));
     out
 }
 
-/// The panel lines as rows that fit in `area`: the state, as many events as there is room for, and
-/// the message. When the state is too long, the list of the actions is compact. When it is still too long,
-/// `cut_rows` removes rows, but the notes and the warnings of the actions stay.
+/// The panel lines as rows with the width of `area`. No row is cut: when there are more rows than the area can
+/// show, the player scrolls.
 pub fn panel_rows(session: &Session, area: &TextArea) -> Vec<Line> {
-    let message = wrap_lines(&[message_line(session)], area.cols());
-    let max = area.max_rows().saturating_sub(message.len());
-    let mut rows = wrap_lines(&state_lines(session, false), area.cols());
-    if rows.len() > max {
-        rows = wrap_lines(&state_lines(session, true), area.cols());
-    }
-    let events = (0..=EVENTS_SHOWN)
-        .rev()
-        .map(|n| wrap_lines(&event_lines(session, n), area.cols()))
-        .find(|e| rows.len() + e.len() <= max);
-    rows.extend(events.unwrap_or_default());
-    cut_rows(&mut rows, max);
-    rows.extend(message);
-    rows
+    wrap_lines(&panel_lines(session), area.cols())
 }
 
 #[cfg(test)]
@@ -434,6 +392,12 @@ mod tests {
         lines.iter().map(|l| l.text.as_str()).collect()
     }
 
+    /// The text area of the open panel in the smallest window.
+    fn details_area() -> TextArea {
+        let frame = crate::frame::Frame::new(1280, 720, 1.0);
+        TextArea::panel(&frame, frame.right_column(true))
+    }
+
     #[test]
     fn panel_shows_the_state() {
         let s = Session::flying(4);
@@ -442,8 +406,8 @@ mod tests {
         assert_eq!(t[0], "BRASSBLIGHT   seed 4   expedition 1   round 1");
         assert!(t.iter().any(|l| l.starts_with("Turn order: ") && l.contains(">Ada [1]<")), "{t:?}");
         assert!(t.contains(&"Active: Ada [1]   AP 3/3   HP 10/10   strider"), "{t:?}");
-        assert!(t.iter().any(|l| l.starts_with("Hand: [1] ")), "{t:?}");
-        assert!(t.contains(&UNITS_HEADING) && t.contains(&"LEGAL ACTIONS (click a hex or press a key)"));
+        assert!(t.iter().any(|l| l.starts_with("Hand: aim, jab")), "{t:?}");
+        assert!(t.contains(&UNITS_HEADING) && t.contains(&"LEGAL ACTIONS (click a hex to open its menu)"));
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
         // Fog: no enemy in sight at the start; the count and the turn order still show all seven.
         assert!(t.contains(&"No enemy in sight."), "{t:?}");
@@ -461,12 +425,12 @@ mod tests {
         let mut dead = view.clone();
         (dead.apex.state, dead.apex.sign) = ("dead".to_string(), None);
         assert_eq!(goal_text(&dead), "the Brassback is dead: extract at L to win");
-        // Every legal action is listed with its key or click; extract with key X, end_turn with key E.
+        // Every legal action is listed with its click or its button.
         let n = s.game().legal_actions().len();
         let first = t.iter().position(|l| l.starts_with("LEGAL ACTIONS")).unwrap() + 1;
-        assert!(t[first..first + n].iter().all(|l| l.starts_with("click ") || l.starts_with("key ")), "{t:?}");
-        assert!(t[first + n - 2].starts_with("key X") && t[first + n - 2].contains("extract (0 AP)"), "{t:?}");
-        assert!(t[first + n - 1].starts_with("key E") && t[first + n - 1].contains("end_turn (0 AP)"), "{t:?}");
+        assert!(t[first..first + n].iter().all(|l| l.starts_with("click ") || l.starts_with("button ")), "{t:?}");
+        assert!(t[first + n - 2].starts_with("click ") && t[first + n - 2].contains("extract (0 AP)"), "{t:?}");
+        assert!(t[first + n - 1].starts_with("button End turn") && t[first + n - 1].contains("end_turn (0 AP)"), "{t:?}");
         // At most 10 events, then the message.
         let events = t.iter().position(|l| *l == "LAST 10 EVENTS").unwrap();
         assert!(t.len() - events - 2 <= EVENTS_SHOWN);
@@ -494,7 +458,7 @@ mod tests {
         let mut s = Session::new(1);
         s.apply_all(&["hire sabeth 1".to_string(), "launch".to_string()]).unwrap();
         let mut view = View::from_game(s.game());
-        let rows = panel_rows(&s, &TextArea::panel());
+        let rows = panel_rows(&s, &details_area());
         assert!(rows.iter().any(|r| r.text == "Active: Sabeth [1]   AP 3/3   HP 10/10   strider, mechanic"), "{rows:#?}");
         // An enemy that was never a squad unit has no mech.
         (view.units[0].mech, view.units[0].skill) = (None, None);
@@ -563,7 +527,7 @@ mod tests {
         // A unit that searches a perk cache has the perk in its line.
         let game = with_perk();
         let perk = View::from_game(&game).units.iter().map(UnitView::perks_text).find(|p| !p.is_empty()).unwrap();
-        let lines = game_lines(&game, "", None, false);
+        let lines = game_lines(&game, "", None);
         assert!(texts(&lines).iter().any(|l| l.ends_with(&format!("  perks: {perk}"))), "{lines:?}");
     }
 
@@ -581,21 +545,20 @@ mod tests {
         assert_eq!(pods_line(&view), None);
     }
 
-    /// The absorb action has its key in the panel, and its warning is below it, also after the cut of the rows. The
-    /// unit waits on the pod until the blight makes the new mutation 12 or more.
+    /// The absorb action is in the panel, and its warning is below it. The unit waits on the pod until the blight makes
+    /// the new mutation 12 or more.
     #[test]
     fn panel_shows_absorb_and_its_warning() {
-        let area = TextArea::panel();
+        let area = details_area();
         let (mut plain, mut warned) = (0, 0);
         for seed in 1..=8 {
             let mut game = Game::new(seed);
             let at = game.pods()[0].pos;
             while game.outcome().is_none() {
                 if let Some(info) = game.legal_actions().into_iter().find(|i| i.action == "absorb") {
-                    let mut rows = wrap_lines(&game_lines(&game, "", None, true), area.cols());
-                    cut_rows(&mut rows, area.max_rows() - 4);
+                    let rows = wrap_lines(&game_lines(&game, "", None), area.cols());
                     let row = rows.iter().find(|r| r.text.contains(" absorb (1 AP)")).expect("the absorb row");
-                    assert!(row.text.starts_with("key B "), "{row:?}");
+                    assert!(row.text.starts_with(&format!("click {at}")), "{row:?}");
                     assert!(rows.iter().any(|r| r.text.starts_with("Pods (*): ")), "{rows:#?}");
                     let text = rows.iter().map(|r| r.text.trim()).collect::<Vec<_>>().join(" ");
                     match &info.warning {
@@ -675,28 +638,27 @@ mod tests {
         nearest.map(|(_, a)| a.clone())
     }
 
-    /// The items, the trap line, the threat and the target lines of a trap, also in the compact list.
+    /// The items, the trap line and the target lines of a trap.
     #[test]
     fn panel_shows_the_traps() {
         let mut game = with_cache(&["trap"]);
-        let row = |game: &Game, start: &str, compact: bool| {
-            let lines = game_lines(game, "", None, compact);
+        let row = |game: &Game, start: &str| {
+            let lines = game_lines(game, "", None);
             texts(&lines).into_iter().find(|l| l.starts_with(start)).map(str::to_string)
         };
-        assert!(row(&game, "Hand: ", false).unwrap().ends_with(&format!("trap x{ITEM_USES}")));
-        assert_eq!(row(&game, "Traps (T): ", false), None);
+        assert!(row(&game, "Hand: ").unwrap().ends_with(&format!("trap x{ITEM_USES}")));
+        assert_eq!(row(&game, "Traps (T): "), None);
         let place: Vec<Action> = legal_actions(&game).into_iter().filter(|a| matches!(a, Action::PlaceTrap { .. })).collect();
-        let key = View::from_game(&game).active().unwrap().hand().len() + 1;
-        for (compact, rows) in [(false, place.len()), (true, 1)] {
-            let lines = game_lines(&game, "", None, compact);
-            let shown: Vec<&str> = texts(&lines).into_iter().filter(|l| l.starts_with(&format!("key {key}, click "))).collect();
-            assert_eq!(shown.len(), rows, "{shown:?}");
-            assert!(place.iter().all(|a| shown.iter().any(|l| l.contains(&format!("{a} (1 AP)")))), "{shown:?}");
+        let lines = game_lines(&game, "", None);
+        for action in &place {
+            let Action::PlaceTrap { at } = action else { unreachable!() };
+            let shown = |l: &&str| l.starts_with(&format!("click {at}")) && l.contains(&format!(" {action} (1 AP)"));
+            assert!(texts(&lines).iter().any(shown), "{action}: {lines:#?}");
         }
         let Action::PlaceTrap { at } = place[0] else { unreachable!() };
         game.act(&place[0]).unwrap();
-        assert_eq!(row(&game, "Traps (T): ", false).unwrap(), format!("Traps (T): {at}"));
-        let prompt = game_lines(&game, "", Some(Card::Trap), false);
+        assert_eq!(row(&game, "Traps (T): ").unwrap(), format!("Traps (T): {at}"));
+        let prompt = game_lines(&game, "", Some(Card::Trap));
         assert!(texts(&prompt).contains(&"Trap: click a highlighted hex (Esc cancels)."));
     }
 
@@ -712,7 +674,7 @@ mod tests {
                 let view = View::from_game(&game);
                 if let Some((t, trap)) = view.threats.iter().find_map(|t| Some((t, t.trap?))) {
                     let label = view.unit(t.enemy).unwrap().label();
-                    let lines = game_lines(&game, "", None, false);
+                    let lines = game_lines(&game, "", None);
                     let t = texts(&lines);
                     assert!(t.contains(&format!("{label}: no attack [trap at {trap} stops it]").as_str()), "{t:?}");
                     assert!(!t.iter().any(|l| l.starts_with(&format!("{label} -> "))), "{t:?}");
@@ -776,7 +738,7 @@ mod tests {
                     if game.outcome().is_some() {
                         break;
                     }
-                    let lines = game_lines(&game, "", None, false);
+                    let lines = game_lines(&game, "", None);
                     let list = lines.iter().position(|l| l.text.starts_with("LEGAL ACTIONS")).unwrap();
                     // The notes are above the list.
                     let (notes, hint) = (game.action_notes(), game.return_hint());
@@ -808,7 +770,7 @@ mod tests {
     /// warning are in the panel.
     #[test]
     fn the_panel_never_cuts_a_warning_or_a_note() {
-        let area = TextArea::panel();
+        let area = details_area();
         let (mut kept, mut with_traps) = (0, 0);
         for seed in 1..=12 {
             for planet in [Planet::Rustmoor, Planet::Fumefen] {
@@ -821,8 +783,7 @@ mod tests {
                 for _ in 0..150 {
                     let Some(game) = s.campaign.expedition() else { break };
                     let rows = panel_rows(&s, &area);
-                    assert!(rows.len() <= area.max_rows());
-                    let lines: Vec<Line> = state_lines(&s, false).into_iter().filter(|l| l.keep).collect();
+                    let lines: Vec<Line> = state_lines(&s).into_iter().filter(|l| l.keep).collect();
                     for row in wrap_lines(&lines, area.cols()) {
                         assert!(rows.contains(&row), "{planet} {seed}: {}: {rows:#?}", row.text);
                         kept += 1;
@@ -893,7 +854,7 @@ mod tests {
         let mut game = Game::new(1);
         let mut rounds = 0;
         while game.outcome().is_none() {
-            let lines = game_lines(&game, "", None, false);
+            let lines = game_lines(&game, "", None);
             for u in game.snapshot()["units"].as_array().unwrap().iter().filter(|u| u["faction"] == "squad") {
                 let (id, n) = (u["id"].as_u64().unwrap(), u["turns_in"].as_u64().unwrap());
                 let row = lines.iter().find(|l| l.text.starts_with(&format!("{id} "))).unwrap();
@@ -907,16 +868,16 @@ mod tests {
     }
 
     #[test]
-    fn panel_shows_the_items_with_their_keys() {
+    fn panel_shows_the_items() {
         let game = with_item();
         let view = View::from_game(&game);
         let unit = view.active().unwrap();
         let item = &unit.items[0];
-        let (key, name) = (unit.hand().len() + 1, item.item.key());
-        let lines = game_lines(&game, "", None, false);
+        let name = item.item.key();
+        let lines = game_lines(&game, "", None);
         let t = texts(&lines);
         let hand = t.iter().find(|l| l.starts_with("Hand: ")).unwrap();
-        assert!(hand.ends_with(&format!("   Items: [{key}] {name} x{ITEM_USES}")), "{hand}");
+        assert!(hand.ends_with(&format!("   Items: {name} x{ITEM_USES}")), "{hand}");
         assert!(t.iter().any(|l| l.starts_with(&unit.glyph()) && l.ends_with(&format!("  items: {name} x{ITEM_USES}"))), "{t:?}");
         // Only the unit that searched has items.
         assert_eq!(t.iter().filter(|l| l.contains("  items: ")).count(), 1, "{t:?}");
@@ -927,19 +888,18 @@ mod tests {
         with_cache(&["surge"])
     }
 
-    /// The panel never has more rows or longer rows than the area, and random walks never cut the
-    /// state.
+    /// The panel never has longer rows than the area, and it has all lines of the state (the player scrolls).
     #[test]
-    fn the_panel_fits() {
-        let area = TextArea::panel();
+    fn the_panel_has_all_lines_and_no_long_row() {
+        let area = details_area();
         for seed in 1..=4 {
             let mut s = Session::flying(seed);
             let mut rng = brassblight_core::Rng::new(seed + 100);
             for _ in 0..100 {
                 let Some(game) = s.campaign.expedition() else { break };
                 let rows = panel_rows(&s, &area);
-                assert!(rows.len() <= area.max_rows());
                 assert!(rows.iter().all(|r| r.text.chars().count() <= area.cols()), "{rows:?}");
+                assert!(rows.len() >= panel_lines(&s).len());
                 assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
                 let legal: Vec<Action> = legal_actions(game).into_iter().filter(|a| *a != Action::Extract).collect();
                 let pick = &legal[(rng.next_u64() % legal.len() as u64) as usize];
@@ -949,10 +909,10 @@ mod tests {
     }
 
     /// Random walks and hunts of a squad with springs and the seismograph: the panel cuts nothing, it shows each
-    /// target hex and each warning of a leap, and only a unit with a leap in its hand has the key.
+    /// target hex and each warning of a leap, and only a unit with a leap in its hand has these lines.
     #[test]
-    fn the_panel_shows_all_leaps_and_fits() {
-        let area = TextArea::panel();
+    fn the_panel_shows_all_leaps() {
+        let area = details_area();
         let (mut leaps, mut wakes) = (0, 0);
         for seed in 1..=8 {
             let mut s = Session::new(seed);
@@ -962,7 +922,6 @@ mod tests {
             for _ in 0..120 {
                 let Some(game) = s.campaign.expedition() else { break };
                 let rows = panel_rows(&s, &area);
-                assert!(rows.len() <= area.max_rows());
                 assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
                 let text = rows.iter().map(|r| r.text.trim()).collect::<Vec<_>>().join(" ");
                 let infos = game.legal_actions();
@@ -1037,7 +996,7 @@ mod tests {
     fn the_panel_shows_the_values_of_each_apex() {
         for planet in Planet::ALL {
             let kind = planet.apex();
-            let lines = game_lines(&Game::on_planet(1, planet, &Game::basic_squad()), "", None, false);
+            let lines = game_lines(&Game::on_planet(1, planet, &Game::basic_squad()), "", None);
             let t = texts(&lines);
             let expected = format!(
                 "Apex {}: HP {}, damage {}, speed {}, range {}, carapace {}",
@@ -1059,7 +1018,7 @@ mod tests {
             (Planet::Rustmoor, "play harpoon 10", "  4 damage (ignores the carapace)"),
         ] {
             let game = with_apex_target(planet, wanted);
-            let lines = game_lines(&game, "", None, false);
+            let lines = game_lines(&game, "", None);
             let row = texts(&lines).into_iter().find(|l| l.contains(&format!(" {wanted} ("))).unwrap().to_string();
             assert!(row.contains(part), "{planet}: {row}");
             // The same text as in the text mode.
@@ -1087,8 +1046,7 @@ mod tests {
         assert!(expected.iter().all(|l| text.contains(&format!("\n{l}\n"))), "{text}");
     }
 
-    /// The key, the loss and the BLIGHT WARNING with `escape` show only with the device, and the panel does not
-    /// cut them.
+    /// The action, the loss and the BLIGHT WARNING with `escape` show only with the device.
     #[test]
     fn the_panel_shows_the_escape_only_with_the_device() {
         for device in [false, true] {
@@ -1097,16 +1055,15 @@ mod tests {
                 squad[0].upgrades = vec![Upgrade::Escape];
             }
             let mut game = Game::with_squad(1, &squad);
-            let area = TextArea::panel();
+            let area = details_area();
             let mut named = false;
             // The squad waits on the landing zone until Ada turns into an enemy.
             while game.outcome().is_none() && View::from_game(&game).unit(1).is_some_and(UnitView::is_squad) {
                 let ada = View::from_game(&game).active().is_some_and(|u| u.id == 1);
-                let mut rows = wrap_lines(&game_lines(&game, "", None, true), area.cols());
-                cut_rows(&mut rows, area.max_rows());
+                let rows = wrap_lines(&game_lines(&game, "", None), area.cols());
                 // The rows of a wrapped line start with two spaces.
                 let text = rows.iter().map(|r| r.text.trim_start()).collect::<Vec<_>>().join(" ");
-                assert_eq!(text.contains("key V"), device && ada, "{text}");
+                assert_eq!(text.contains(" escape (1 AP)"), device && ada, "{text}");
                 assert_eq!(text.contains("! the device is used; an escape carries no materials"), device && ada, "{text}");
                 for warning in game.blight_warning_lines() {
                     assert!(text.contains(&warning), "{warning}: {text}");
@@ -1127,11 +1084,11 @@ mod tests {
         assert!(s.game().render_text().contains(&format!("\n{expected}\n")));
     }
 
-    /// The rows above the legal actions always fit, so `cut_rows` never removes the apex line, a blight
-    /// warning or the far sign: random walks and walks to the apex on each planet, up to the end.
+    /// The apex line, the blight warnings and the far sign are always above the legal actions: random walks on each
+    /// planet, up to the end.
     #[test]
-    fn the_important_lines_are_never_cut() {
-        let area = TextArea::panel();
+    fn the_important_lines_are_above_the_actions() {
+        let area = details_area();
         let (mut warnings, mut far_signs) = (0, 0);
         for planet in Planet::ALL {
             for seed in 1..=4 {
@@ -1142,10 +1099,8 @@ mod tests {
                         break;
                     }
                     let head = "BRASSBLIGHT   seed 1   expedition 1";
-                    let rows = wrap_lines(&game_lines(&game, head, None, true), area.cols());
+                    let rows = wrap_lines(&game_lines(&game, head, None), area.cols());
                     let legal_at = rows.iter().position(|r| r.text.starts_with("LEGAL ACTIONS")).unwrap();
-                    // 4 rows for the message, and one for the row that says how many rows are missing.
-                    assert!(legal_at < area.max_rows() - 5, "{planet} {seed}: {rows:#?}");
                     let above = |start: &str| rows[..legal_at].iter().filter(|r| r.text.starts_with(start)).count();
                     assert_eq!(above("Apex "), usize::from(View::from_game(&game).apex.state != "dead"));
                     assert_eq!(above("BLIGHT WARNING"), game.blight_warnings().len());

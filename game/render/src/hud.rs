@@ -1,0 +1,694 @@
+//! The HUD of an expedition: the top bar, the squad on the left, the bottom bar with the cards, the messages and the
+//! open panel on the right, the tooltips and the menu for the restart. `build` places everything, `hit` says what is
+//! under the mouse, and `overlay` has the shapes for the renderer. All values come from the core.
+
+use crate::input::offered;
+use crate::layout::Rect;
+use crate::log_view::{event_style, log_rows, squad_names};
+use crate::paint::{Canvas, LARGE, NORMAL, Paint, SMALL, cols, place_near, row_h, style_key, wrapped};
+use crate::panel::{Click, Line, goal_text, panel_rows, threat_text};
+use crate::radial::{self, detail_text};
+use crate::rows::{TextArea, wrap};
+use crate::session::{Panel, Session, System};
+use crate::view::{UnitView, View, legal_actions};
+use brassblight_core::game::{COVER_SCRUB, HEIGHT_BONUS, MUTATION_LIMIT};
+use brassblight_core::{Action, Card, Game, Hex};
+
+/// How many of the last events show for a short time when the log is closed.
+pub const TOAST_EVENTS: usize = 3;
+/// The height of the panel at least, in points, also with many messages above and below it.
+const PANEL_MIN_H: i32 = 300;
+
+/// A part of the HUD that a click uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// Show this unit on the map.
+    Unit(u32),
+    /// Play the card or the one-use item in this place of `UnitView::playable`.
+    Card(usize),
+    /// Take this bonus of the mutation offer.
+    Bonus(Action),
+    EndTurn,
+    Log,
+    Details,
+    /// Open the menu with `Restart` and `Close`.
+    Menu,
+    Restart,
+    Close,
+    /// The answers to the question before a restart.
+    ConfirmRestart,
+    CancelRestart,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Widget {
+    pub rect: Rect,
+    pub button: Button,
+    /// The tooltip: rows of text with their palette keys.
+    pub tip: Vec<(String, char)>,
+}
+
+/// The open panel with the rows that it shows now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelView {
+    pub rect: Rect,
+    pub area: TextArea,
+    pub rows: Vec<Line>,
+    /// How far the player can scroll, in rows.
+    pub scroll_max: usize,
+}
+
+/// Everything of the HUD on its place.
+pub struct Hud {
+    /// The areas that take a click, with their names. They do not overlap.
+    pub parts: Vec<(&'static str, Rect)>,
+    pub widgets: Vec<Widget>,
+    pub panel: Option<PanelView>,
+    pub paints: Vec<Paint>,
+}
+
+/// What is under the mouse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Nothing that takes a click. An open menu closes.
+    Nothing,
+    /// A part of the HUD without a function.
+    Blocked,
+    Button(Button),
+    /// A line of the details panel.
+    Row(Click),
+    /// An entry of the open radial menu.
+    Entry(usize),
+    /// A hex of the map.
+    Map(Hex),
+}
+
+fn mouse_on(session: &Session, rect: &Rect) -> bool {
+    session.pointer.is_some_and(|(x, y)| rect.has(x, y))
+}
+
+/// Draws a button with its name. `active` marks it, and a button that is not `enabled` is grey.
+fn button(canvas: &mut Canvas, rect: Rect, label: &str, hot: bool, active: bool) {
+    canvas.fill(rect, if hot { 'h' } else { 'd' }, 1.0);
+    canvas.border(rect, if active || hot { 'B' } else { 'b' }, if active { 2 } else { 1 });
+    let y = rect.y + (rect.h - canvas.row_h(LARGE)) / 2;
+    canvas.centered(rect, y, LARGE, 'w', label);
+}
+
+/// A bar for HP: `value` of `max`.
+fn bar(canvas: &mut Canvas, rect: Rect, value: u32, max: u32, key: char) {
+    canvas.fill(rect, 'i', 1.0);
+    let w = rect.w * value.min(max) as i32 / max.max(1) as i32;
+    if value > 0 {
+        canvas.fill(Rect { w: w.max(1), ..rect }, key, 1.0);
+    }
+}
+
+/// `turns in 4`, or `unstable, turns in 2`. Empty without the estimate.
+fn turns_text(unit: &UnitView) -> String {
+    let unstable = if unit.mutation.is_some_and(|m| m >= MUTATION_LIMIT) { "unstable, " } else { "" };
+    match unit.turns_in {
+        Some(0) => "turns this round".to_string(),
+        Some(n) => format!("{unstable}turns in {n}"),
+        None => String::new(),
+    }
+}
+
+/// The place of the menu button: in the top bar of an expedition, else in the top-right corner of the text.
+fn menu_button(session: &Session) -> Rect {
+    let f = &session.frame;
+    let (w, h) = (f.px(64), f.px(26));
+    if session.campaign.expedition().is_some() {
+        Rect { x: f.w - f.px(8) - w, y: f.px(5), w, h }
+    } else {
+        Rect { x: f.w - f.px(24) - w, y: f.px(20), w, h }
+    }
+}
+
+/// The question before a restart.
+fn restart_question(session: &Session) -> String {
+    format!("Restart the campaign with seed {}? All progress is lost.", session.seed)
+}
+
+/// The open menu: its box and its buttons. `None` when it is closed.
+fn system_menu(session: &Session) -> Option<(Rect, Vec<Widget>)> {
+    let f = &session.frame;
+    let (gap, h) = (f.px(8), f.px(32));
+    let widget = |rect, button| Widget { rect, button, tip: Vec::new() };
+    match session.system {
+        System::Closed => None,
+        System::List => {
+            let anchor = menu_button(session);
+            let (w, box_h) = (f.px(136), 2 * h + 3 * gap);
+            let rect = Rect { x: anchor.x + anchor.w - w, y: anchor.y + anchor.h + gap, w, h: box_h };
+            let row = |i: i32| Rect { x: rect.x + gap, y: rect.y + gap + (h + gap) * i, w: w - 2 * gap, h };
+            Some((rect, vec![widget(row(0), Button::Restart), widget(row(1), Button::Close)]))
+        }
+        System::Confirm => {
+            let (w, box_h) = (f.px(460), f.px(110));
+            let rect = Rect { x: (f.w - w) / 2, y: (f.h - box_h) / 2, w, h: box_h };
+            let bw = (w - 3 * gap) / 2;
+            let column = |i: i32| Rect { x: rect.x + gap + (bw + gap) * i, y: rect.y + box_h - gap - h, w: bw, h };
+            Some((rect, vec![widget(column(0), Button::ConfirmRestart), widget(column(1), Button::CancelRestart)]))
+        }
+    }
+}
+
+/// The warnings below the top bar: short texts. The details panel has the full texts.
+fn warnings(game: &Game, view: &View) -> Vec<(String, char)> {
+    let name = |id: u32| view.unit(id).map(|u| u.name.clone()).unwrap_or_default();
+    let mut out = Vec::new();
+    for w in game.blight_warnings() {
+        let way = match w.arrival_round {
+            None => ". No known way to the landing zone".to_string(),
+            Some(n) if n >= w.turn_round => format!(". It can reach the landing zone only in round {n}"),
+            Some(_) => String::new(),
+        };
+        out.push((format!("BLIGHT WARNING: {} turns into an enemy in round {}{way}.", name(w.unit), w.turn_round), 'C'));
+    }
+    for t in view.threats.iter().filter(|t| t.lethal) {
+        if let (Some(target), Some(hit)) = (t.target, t.target_hit()) {
+            out.push((format!("DANGER: {} attacks {}: {}% (lethal)", name(t.enemy), name(target), hit.chance), 'C'));
+        }
+    }
+    if let Some(note) = game.open_turn_note() {
+        // `OPEN TURN: Ada has 0 AP on a landing-zone hex. ...`: the first sentence.
+        let first = note.split_once(". ").map_or(note.as_str(), |(first, _)| first);
+        out.push((format!("{first}. Extract the unit, or end the turn."), 'B'));
+    }
+    if let Some(hint) = game.return_hint() {
+        // `RETURN: nearest landing hex (1, -1); send one call: ...`: the rest is for the text mode.
+        let first = hint.split(';').next().unwrap_or_default();
+        out.push((format!("{first}. Go there and extract."), 'G'));
+    }
+    out
+}
+
+/// The terrain of a hex and its effect.
+fn terrain_text(view: &View, hex: Hex, mined: bool) -> String {
+    match view.terrain(hex) {
+        None => "Not seen yet".to_string(),
+        Some("scrub") if mined => format!("Mined rock: cover, {COVER_SCRUB} to hit a unit on it"),
+        Some("scrub") => format!("Scrub: cover, {COVER_SCRUB} to hit a unit on it"),
+        Some("rock") => "Rock: blocks the way and the sight. A unit next to it can mine it".to_string(),
+        Some("ridge") => format!("Ridge: high ground, {HEIGHT_BONUS:+} to hit units below. A unit must climb it"),
+        Some(_) => "Plain: no effect".to_string(),
+    }
+}
+
+/// The tooltip of a hex: the terrain, the content and the unit with its values. For an enemy also its next attack.
+pub fn hex_tip(session: &Session, view: &View, hex: Hex) -> Vec<(String, char)> {
+    let mined = session.known_rocks.contains(&hex);
+    let mut out = vec![(format!("{hex}  {}", terrain_text(view, hex, mined)), 'w')];
+    if view.is_landing(hex) {
+        out.push(("Landing zone: squad units extract here".to_string(), 'w'));
+    }
+    if let Some(w) = view.wrecks.iter().find(|w| w.pos == hex) {
+        let text = if w.salvaged { "Wreck: salvaged".to_string() } else { format!("Wreck: salvage gives 2 cards {}", w.content.name()) };
+        out.push((text, 'B'));
+    }
+    if let Some(c) = view.caches.iter().find(|c| c.pos == hex) {
+        let text = if c.searched { "Supply cache: searched".to_string() } else { format!("Supply cache: {}", c.content) };
+        out.push((text, 'B'));
+    }
+    if let Some(p) = view.pods.iter().find(|p| p.pos == hex) {
+        let text = if p.absorbed { "Blight pod: empty" } else { "Blight pod: full. A unit on it can absorb it" };
+        out.push((text.to_string(), 'P'));
+    }
+    if view.traps.iter().any(|t| t.pos == hex) {
+        out.push(("Steam trap: snaps when an enemy comes next to it".to_string(), 'B'));
+    }
+    if let Some(u) = view.unit_at(hex) {
+        let key = if u.is_squad() { 'T' } else { 'C' };
+        out.push((format!("{}  HP {}/{}  AP {}", u.label(), u.hp, u.max_hp, u.ap_text()), key));
+        out.push((format!("damage {}, range {}, speed {}", u.damage, u.range, u.speed), 'w'));
+        let state = [u.mech_text(), u.statuses.join(", "), u.perks_text()];
+        let state: Vec<String> = state.into_iter().filter(|s| !s.is_empty()).collect();
+        if !state.is_empty() {
+            out.push((state.join(", "), 's'));
+        }
+        if let Some(m) = u.mutation {
+            out.push((format!("mutation {m}/{}  {}", view.blight.limit, turns_text(u)), 'P'));
+        }
+        if let Some(t) = view.threats.iter().find(|t| t.enemy == u.id) {
+            let text = threat_text(view, t);
+            out.push((format!("Next turn{}", text.replacen(" ->", ": attacks", 1)), 'C'));
+        }
+    }
+    out
+}
+
+/// True when the active unit can play `card` now.
+fn can_play(legal: &[Action], card: Card) -> bool {
+    legal.iter().any(|a| match a {
+        Action::Play { card: c, .. } => *c == card,
+        Action::PlaceTrap { .. } => card == Card::Trap,
+        Action::Leap { .. } => card == Card::Leap,
+        _ => false,
+    })
+}
+
+/// The tooltip of a card button: the rules text, and why the card does not work now.
+fn card_tip(game: &Game, card: Card, playable: bool) -> Vec<(String, char)> {
+    let rules = card.rules_text();
+    let text = rules.split_once(" AP): ").map_or(rules.as_str(), |(_, rest)| rest);
+    let mut out = vec![(format!("{} ({} AP): {text}", card.name(), card.ap_cost()), 'w')];
+    let action = Action::Play { card, target: None };
+    if playable {
+        let info = game.legal_actions().into_iter().find(|i| i.action == action.to_string());
+        out.extend(info.and_then(|i| i.warning).map(|w| (format!("! {w}"), 'C')));
+        if card.needs_target() || card.needs_hex() {
+            out.push(("Click the card, then a marked target.".to_string(), 'T'));
+        }
+    } else if card.needs_target() || card.needs_hex() {
+        let short = game.active_ap().is_some_and(|(ap, _)| ap < card.ap_cost());
+        out.push((if short { "Not enough AP." } else { "No target now." }.to_string(), 'C'));
+    } else {
+        out.extend(game.why_not(&action).map(|why| (format!("Not now: {why}."), 'C')));
+    }
+    out
+}
+
+struct Builder<'a> {
+    session: &'a Session,
+    game: &'a Game,
+    view: View,
+    canvas: Canvas,
+    parts: Vec<(&'static str, Rect)>,
+    widgets: Vec<Widget>,
+}
+
+impl Builder<'_> {
+    /// True for a button under the mouse. An open menu takes the mouse first.
+    fn hot(&self, rect: &Rect) -> bool {
+        self.session.menu.is_none() && self.session.system == System::Closed && mouse_on(self.session, rect)
+    }
+
+    fn widget(&mut self, rect: Rect, button: Button, tip: Vec<(String, char)>) {
+        self.widgets.push(Widget { rect, button, tip });
+    }
+
+    fn top_bar(&mut self) {
+        let f = self.session.frame;
+        let bar = f.top_bar();
+        self.parts.push(("top bar", bar));
+        self.canvas.fill(bar, 'k', 1.0);
+        // The turn order: the sprites of the units in sight, `?` for the others.
+        let (size, step) = (f.px(28), f.px(31));
+        let mut x = f.px(8);
+        for id in self.view.turn_order.clone() {
+            let rect = Rect { x, y: f.px(4), w: size, h: size };
+            self.canvas.fill(rect, 'i', 0.6);
+            match id.and_then(|id| self.view.unit(id)).cloned() {
+                Some(u) => {
+                    self.canvas.sprite(rect, u.sprite_id());
+                    if u.active {
+                        self.canvas.border(rect, 'B', 2);
+                    } else if !u.is_squad() {
+                        self.canvas.border(rect, 'r', 1);
+                    }
+                    let tip = format!("{}: speed {}. Click to show it on the map.", u.label(), u.speed);
+                    self.widget(rect, Button::Unit(u.id), vec![(tip, 'w')]);
+                }
+                None => {
+                    let y = rect.y + (size - self.canvas.row_h(LARGE)) / 2;
+                    self.canvas.centered(rect, y, LARGE, 's', "?");
+                }
+            }
+            x += step;
+        }
+        let y = f.px(10);
+        let round = format!("Round {}", self.view.round);
+        self.canvas.text(x + f.px(4), y, LARGE, 'B', round.clone());
+        x += self.canvas.text_w(&round, LARGE) + f.px(16);
+
+        let menu = menu_button(self.session);
+        let hot = self.hot(&menu);
+        button(&mut self.canvas, menu, "Menu", hot, self.session.system != System::Closed);
+        self.widget(menu, Button::Menu, vec![("Restart the campaign".to_string(), 'w')]);
+        let blight = format!("Blight {}/{}", self.view.blight.level, self.view.blight.limit);
+        let blight_x = menu.x - f.px(12) - self.canvas.text_w(&blight, LARGE);
+        self.canvas.text(blight_x, y, LARGE, 'P', blight);
+
+        // The goal has the space between: one or two rows.
+        let goal = goal_text(&self.view).replacen("goal: destroy", "Goal: destroy", 1).replace("at L to win", "at the landing zone to win");
+        let w = blight_x - f.px(12) - x;
+        let size = if wrap(&goal, cols(&f, w, NORMAL)).len() <= 2 { NORMAL } else { 9.5 };
+        let mut rows = wrapped(&f, w, size, &[(goal, 'w')]);
+        rows.truncate(2);
+        let h = self.canvas.row_h(size) * rows.len() as i32;
+        self.canvas.rows(x, (bar.h - h) / 2, size, rows);
+    }
+
+    /// The cards of the squad units, then the mutation offer of the active unit.
+    fn left_column(&mut self) {
+        let f = self.session.frame;
+        let column = f.left_column();
+        let (gap, h) = (f.px(6), f.px(72));
+        let mut y = column.y;
+        for u in self.view.units.clone().into_iter().filter(UnitView::is_squad) {
+            let rect = Rect { x: column.x, y, w: column.w, h };
+            y += h + gap;
+            self.parts.push(("unit card", rect));
+            let hot = self.hot(&rect);
+            self.canvas.fill(rect, if hot { 'd' } else { 'k' }, 0.95);
+            self.canvas.border(rect, if u.active { 'B' } else { 'i' }, if u.active { 2 } else { 1 });
+            let size = f.px(44);
+            self.canvas.sprite(Rect { x: rect.x + f.px(6), y: rect.y + (h - size) / 2, w: size, h: size }, u.sprite_id());
+            let (x, row) = (rect.x + f.px(56), f.px(16));
+            let top = rect.y + f.px(5);
+            self.canvas.text(x, top, LARGE, 'w', u.label());
+            if u.has_offer() {
+                self.canvas.text(rect.x + rect.w - f.px(6) - self.canvas.text_w("+ BONUS", SMALL), top, SMALL, 'G', "+ BONUS");
+            }
+            let hp = Rect { x, y: top + row + f.px(4), w: f.px(80), h: f.px(8) };
+            bar(&mut self.canvas, hp, u.hp, u.max_hp, 'G');
+            self.canvas.text(hp.x + hp.w + f.px(6), top + row, NORMAL, 'w', format!("{}/{} HP", u.hp, u.max_hp));
+            let mutation = u.mutation.map(|m| format!("  mut {m}/{}", self.view.blight.limit)).unwrap_or_default();
+            self.canvas.text(x, top + 2 * row, NORMAL, 'w', format!("AP {}{mutation}", u.ap_text()));
+            let danger = u.turns_in.is_some_and(|n| n <= 3);
+            self.canvas.text(x, top + 3 * row, NORMAL, if danger { 'C' } else { 's' }, turns_text(&u));
+            let tip = vec![(format!("Click to show {} at {} on the map.", u.name, u.pos), 'w')];
+            self.widget(rect, Button::Unit(u.id), tip);
+        }
+
+        let legal = legal_actions(self.game);
+        let offer: Vec<Action> = offered(&legal).cloned().collect();
+        let Some(active) = self.view.active().filter(|_| !offer.is_empty()) else { return };
+        let title = format!("{}: choose a bonus", active.name);
+        let head = Rect { x: column.x, y, w: column.w, h: f.px(20) };
+        self.parts.push(("offer title", head));
+        self.canvas.fill(head, 'k', 0.95);
+        self.canvas.text(head.x + f.px(6), head.y + f.px(3), NORMAL, 'G', title);
+        y += head.h + f.px(4);
+        let infos = self.game.legal_actions();
+        for action in offer {
+            let Some(info) = infos.iter().find(|i| i.action == action.to_string()) else { continue };
+            // `Choose the bonus Thick Hide: +4 max HP ...`: the name, then the full effect.
+            let text = info.description.trim_start_matches("Choose the bonus ");
+            let (name, effect) = text.split_once(": ").unwrap_or((text, ""));
+            let rows = wrapped(&f, column.w - f.px(14), SMALL, &[(effect.to_string(), 'w')]);
+            let h = f.px(22) + self.canvas.row_h(SMALL) * rows.len() as i32 + f.px(4);
+            let rect = Rect { x: column.x, y, w: column.w, h };
+            y += h + f.px(5);
+            self.parts.push(("offer", rect));
+            let hot = self.hot(&rect);
+            self.canvas.fill(rect, if hot { 'h' } else { 'd' }, 1.0);
+            self.canvas.border(rect, 'G', 1);
+            self.canvas.text(rect.x + f.px(7), rect.y + f.px(4), LARGE, 'G', name);
+            self.canvas.rows(rect.x + f.px(7), rect.y + f.px(22), SMALL, rows);
+            self.widget(rect, Button::Bonus(action), Vec::new());
+        }
+    }
+
+    fn bottom_bar(&mut self) {
+        let f = self.session.frame;
+        let area = f.bottom_bar();
+        self.parts.push(("bottom bar", area));
+        self.canvas.fill(area, 'k', 1.0);
+        let Some(u) = self.view.active().cloned() else { return };
+        // The active unit.
+        let size = f.px(56);
+        let sprite = Rect { x: f.px(8), y: area.y + (area.h - size) / 2, w: size, h: size };
+        self.canvas.sprite(sprite, u.sprite_id());
+        let (x, y) = (sprite.x + size + f.px(8), area.y + f.px(5));
+        self.canvas.text(x, y, LARGE, 'B', u.label());
+        let state: Vec<String> = [u.mech_text(), u.statuses.join(", ")].into_iter().filter(|s| !s.is_empty()).collect();
+        self.canvas.text(x, y + f.px(17), SMALL, 's', state.join(", "));
+        let hp = Rect { x, y: y + f.px(37), w: f.px(90), h: f.px(8) };
+        bar(&mut self.canvas, hp, u.hp, u.max_hp, 'G');
+        self.canvas.text(hp.x + hp.w + f.px(6), y + f.px(33), NORMAL, 'w', format!("HP {}/{}", u.hp, u.max_hp));
+        for i in 0..u.max_ap.max(u.ap) as i32 {
+            let pip = Rect { x: x + f.px(16) * i, y: y + f.px(52), w: f.px(12), h: f.px(12) };
+            self.canvas.fill(pip, if i < u.ap as i32 { 'B' } else { 'i' }, 1.0);
+        }
+        self.canvas.text(hp.x + hp.w + f.px(6), y + f.px(51), NORMAL, 'w', format!("AP {}/{}", u.ap, u.max_ap));
+
+        // The buttons at the right border.
+        let (gap, bw, bh) = (f.px(6), f.px(86), f.px(46));
+        let by = area.y + (area.h - bh) / 2;
+        let end_x = f.w - f.px(8) - 3 * bw - 2 * gap;
+        let info = self.game.legal_actions().into_iter().find(|i| i.action == Action::EndTurn.to_string());
+        let mut end_tip: Vec<(String, char)> = info.iter().map(|i| (detail_text(i), 'w')).collect();
+        end_tip.extend(info.and_then(|i| i.warning).map(|w| (format!("! {w}"), 'C')));
+        let panel = self.session.panel;
+        for (i, (label, what, active, tip)) in [
+            ("End turn", Button::EndTurn, false, end_tip),
+            ("Log", Button::Log, panel == Some(Panel::Log), vec![("All events of this expedition".to_string(), 'w')]),
+            ("Details", Button::Details, panel == Some(Panel::Details), vec![("The full state as text".to_string(), 'w')]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rect = Rect { x: end_x + (bw + gap) * i as i32, y: by, w: bw, h: bh };
+            let hot = self.hot(&rect);
+            button(&mut self.canvas, rect, label, hot, active);
+            self.widget(rect, what, tip);
+        }
+
+        // The cards of the hand, then the one-use items.
+        let cards = u.playable();
+        let (cards_x, space) = (x + f.px(176), end_x - f.px(12) - x - f.px(176));
+        let count = cards.len().max(1) as i32;
+        let cw = f.px(112).min((space - gap * (count - 1)) / count);
+        let ch = f.px(56);
+        let legal = legal_actions(self.game);
+        let waits = self.session.pending.and_then(|card| cards.iter().position(|c| *c == card));
+        for (i, card) in cards.into_iter().enumerate() {
+            let rect = Rect { x: cards_x + (cw + gap) * i as i32, y: area.y + (area.h - ch) / 2, w: cw, h: ch };
+            let playable = can_play(&legal, card);
+            let (hot, waits) = (self.hot(&rect), waits == Some(i));
+            self.canvas.fill(rect, if hot { 'h' } else { 'd' }, if playable { 1.0 } else { 0.5 });
+            let border = if waits { 'w' } else if playable { 'B' } else { 'i' };
+            self.canvas.border(rect, border, if waits { 3 } else { 1 });
+            let key = if playable { 'w' } else { 's' };
+            let uses = u.items.iter().find(|item| item.item == card).map(|item| format!(" x{}", item.uses));
+            self.canvas.centered(rect, rect.y + f.px(10), LARGE, key, &format!("{}{}", card.name(), uses.unwrap_or_default()));
+            let cost = format!("{} AP", card.ap_cost());
+            self.canvas.centered(rect, rect.y + f.px(30), SMALL, if playable { 'B' } else { 's' }, &cost);
+            let tip = card_tip(self.game, card, playable);
+            self.widget(rect, Button::Card(i), tip);
+        }
+    }
+
+    /// A box with rows of text. Returns its height.
+    fn message_box(&mut self, name: &'static str, rect: Rect, border: char, rows: Vec<(String, char)>) {
+        let pad = self.session.frame.px(6);
+        self.parts.push((name, rect));
+        self.canvas.boxed(rect, border);
+        self.canvas.rows(rect.x + pad, rect.y + pad, NORMAL, rows);
+    }
+
+    /// The warnings, the open panel, and the last events with the note, from top to bottom.
+    fn right_column(&mut self) -> Option<PanelView> {
+        let (session, f) = (self.session, self.session.frame);
+        let column = f.right_column(session.panel.is_some());
+        let (pad, gap, row) = (f.px(6), f.px(6), row_h(&f, NORMAL));
+        let text_w = column.w - 2 * pad;
+        // Warnings and events never need more than the space that the panel does not need.
+        let reserve = if session.panel.is_some() { f.px(PANEL_MIN_H) + 2 * gap } else { gap };
+        let mut free = ((column.h - reserve - 4 * pad) / row).max(2) as usize;
+
+        let mut top = column.y;
+        let mut rows = wrapped(&f, text_w, NORMAL, &warnings(self.game, &self.view));
+        if !rows.is_empty() {
+            let most = free * 2 / 3;
+            if rows.len() > most {
+                rows.truncate(most.saturating_sub(1));
+                rows.push(("... more in Details".to_string(), 'C'));
+            }
+            free -= rows.len();
+            let h = row * rows.len() as i32 + 2 * pad;
+            self.message_box("warnings", Rect { y: top, h, ..column }, 'C', rows);
+            top += h + gap;
+        }
+
+        let mut bottom = column.y + column.h;
+        let mut rows = wrapped(&f, text_w, NORMAL, &self.toasts());
+        if !rows.is_empty() {
+            // The newest rows are the last ones.
+            rows.drain(..rows.len().saturating_sub(free));
+            let h = row * rows.len() as i32 + 2 * pad;
+            bottom -= h;
+            self.message_box("last events", Rect { y: bottom, h, ..column }, 'b', rows);
+            bottom -= gap;
+        }
+
+        let kind = session.panel?;
+        let rect = Rect { y: top, h: bottom - top, ..column };
+        self.parts.push(("panel", rect));
+        self.canvas.boxed(rect, 'b');
+        let head = f.px(24);
+        let title = match kind {
+            Panel::Log => "LOG",
+            Panel::Details => "DETAILS",
+        };
+        self.canvas.text(rect.x + f.px(10), rect.y + f.px(6), LARGE, 'B', title);
+        let hint = "scroll with the mouse wheel";
+        self.canvas.text(rect.x + rect.w - f.px(10) - self.canvas.text_w(hint, SMALL), rect.y + f.px(7), SMALL, 's', hint);
+        let area = TextArea::panel(&f, Rect { y: rect.y + head, h: rect.h - head, ..rect });
+        let rows = match kind {
+            Panel::Log => log_rows(session, &area),
+            Panel::Details => panel_rows(session, &area),
+        };
+        let scroll_max = rows.len().saturating_sub(area.max_rows());
+        let scroll = session.scroll.min(scroll_max);
+        // The log starts at the newest event, the details start at the top.
+        let first = if kind == Panel::Log { scroll_max - scroll } else { scroll };
+        let total = rows.len();
+        let rows: Vec<Line> = rows.into_iter().skip(first).take(area.max_rows()).collect();
+        for (i, l) in rows.iter().enumerate() {
+            let (x, y) = area.row_pos(i);
+            if l.click.is_some() {
+                self.canvas.fill(Rect { x: rect.x + f.px(4), y, w: rect.w - f.px(12), h: area.row_h }, 'd', 1.0);
+            }
+            self.canvas.text(x, y, area.font_size / f.sf, style_key(l.style), l.text.clone());
+        }
+        if scroll_max > 0 {
+            let track = Rect { x: rect.x + rect.w - f.px(6), y: area.y + f.px(4), w: f.px(4), h: area.h - f.px(8) };
+            let h = (track.h * area.max_rows() as i32 / total as i32).max(f.px(16));
+            let y = track.y + (track.h - h) * first as i32 / scroll_max as i32;
+            self.canvas.fill(track, 'i', 1.0);
+            self.canvas.fill(Rect { y, h, ..track }, 'b', 1.0);
+        }
+        Some(PanelView { rect, area, rows, scroll_max })
+    }
+
+    /// The last events (not with the open log) and the note of the session.
+    fn toasts(&self) -> Vec<(String, char)> {
+        let mut out = Vec::new();
+        if self.session.toast_shown() {
+            if self.session.panel != Some(Panel::Log) {
+                let events = self.game.events();
+                let squad = squad_names(self.session);
+                let last = &events[events.len().saturating_sub(TOAST_EVENTS)..];
+                out.extend(last.iter().map(|e| (e.text.clone(), style_key(event_style(&e.text, &squad)))));
+            }
+            out.extend(self.session.note.iter().map(|text| (format!("> {text}"), 'B')));
+        }
+        if let Some(card) = self.session.pending {
+            out.push((crate::input::target_prompt(card), 'w'));
+        }
+        out
+    }
+}
+
+/// The HUD of the running expedition. `None` on the ship.
+pub fn build(session: &Session) -> Option<Hud> {
+    let game = session.campaign.expedition()?;
+    let canvas = Canvas::new(session.frame);
+    let mut b = Builder { session, game, view: View::from_game(game), canvas, parts: Vec::new(), widgets: Vec::new() };
+    b.top_bar();
+    b.left_column();
+    b.bottom_bar();
+    let panel = b.right_column();
+    Some(Hud { parts: b.parts, widgets: b.widgets, panel, paints: b.canvas.paints })
+}
+
+/// What is at the point `(x, y)`, in pixels. An open menu takes the mouse first, then the HUD, then the map.
+pub fn hit(session: &Session, x: f32, y: f32) -> Hit {
+    if let Some((rect, widgets)) = system_menu(session) {
+        let widget = widgets.into_iter().find(|w| w.rect.has(x, y));
+        return widget.map_or(if rect.has(x, y) { Hit::Blocked } else { Hit::Nothing }, |w| Hit::Button(w.button));
+    }
+    let Some(game) = session.campaign.expedition() else {
+        return if menu_button(session).has(x, y) { Hit::Button(Button::Menu) } else { Hit::Nothing };
+    };
+    let layout = session.frame.map_layout();
+    if let Some(hex) = session.menu {
+        let menu = radial::menu(game, &View::from_game(game), hex);
+        let ring = radial::ring(&session.frame, layout.sprite_box(hex), menu.entries.len(), session.frame.middle());
+        return ring.entry_at(x, y).map_or(Hit::Nothing, Hit::Entry);
+    }
+    let Some(hud) = build(session) else { return Hit::Nothing };
+    if let Some(w) = hud.widgets.into_iter().find(|w| w.rect.has(x, y)) {
+        return Hit::Button(w.button);
+    }
+    let row = hud.panel.and_then(|p| p.area.row_at(x, y).and_then(|i| p.rows.into_iter().nth(i)));
+    if let Some(click) = row.and_then(|l| l.click) {
+        return Hit::Row(click);
+    }
+    if hud.parts.iter().any(|(_, r)| r.has(x, y)) {
+        return Hit::Blocked;
+    }
+    let hex = layout.pixel_to_hex(x, y);
+    if Session::on_map(hex) { Hit::Map(hex) } else { Hit::Nothing }
+}
+
+/// A tooltip next to `anchor`.
+fn tooltip(canvas: &mut Canvas, anchor: Rect, tip: &[(String, char)]) {
+    if tip.is_empty() {
+        return;
+    }
+    let f = canvas.frame;
+    let pad = f.px(7);
+    let rows = wrapped(&f, f.px(340), NORMAL, tip);
+    let w = rows.iter().map(|(text, _)| canvas.text_w(text, NORMAL)).max().unwrap_or(0) + 2 * pad;
+    let h = canvas.row_h(NORMAL) * rows.len() as i32 + 2 * pad;
+    let rect = place_near(anchor, (w, h), f.px(6), f.rect());
+    canvas.boxed(rect, 's');
+    canvas.rows(rect.x + pad, rect.y + pad, NORMAL, rows);
+}
+
+/// Everything above the map or above the text of the ship: the HUD, the marked unit, the tooltip, the radial menu and
+/// the menu for the restart.
+pub fn overlay(session: &Session) -> Vec<Paint> {
+    let mut canvas = Canvas::new(session.frame);
+    let hud = build(session);
+    let layout = session.frame.map_layout();
+    if let (Some(game), Some(hud)) = (session.campaign.expedition(), &hud) {
+        let view = View::from_game(game);
+        if let Some(u) = session.focus.and_then(|id| view.unit(id)) {
+            let hex = layout.sprite_box(u.pos);
+            canvas.border(hex.grown(session.frame.px(4)), 'w', 3);
+            canvas.border(hex.grown(session.frame.px(14)), 'B', 2);
+        }
+        canvas.paints.extend(hud.paints.iter().cloned());
+        if let Some(hex) = session.menu {
+            let hovered = match session.hit {
+                Hit::Entry(i) => Some(i),
+                _ => None,
+            };
+            let menu = radial::menu(game, &view, hex);
+            radial::paint(&mut canvas, &menu, layout.sprite_box(hex), session.frame.middle(), hovered);
+        } else if session.system == System::Closed {
+            match &session.hit {
+                Hit::Map(hex) => tooltip(&mut canvas, layout.sprite_box(*hex), &hex_tip(session, &view, *hex)),
+                Hit::Button(b) => {
+                    let under = hud.widgets.iter().find(|w| w.button == *b && mouse_on(session, &w.rect));
+                    if let Some(w) = under {
+                        tooltip(&mut canvas, w.rect, &w.tip);
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        let rect = menu_button(session);
+        button(&mut canvas, rect, "Menu", mouse_on(session, &rect), session.system != System::Closed);
+    }
+    if let Some((rect, widgets)) = system_menu(session) {
+        if session.system == System::Confirm {
+            canvas.fill(session.frame.rect(), 'k', 0.5);
+        }
+        canvas.boxed(rect, 'B');
+        if session.system == System::Confirm {
+            let f = session.frame;
+            let rows = wrapped(&f, rect.w - f.px(24), LARGE, &[(restart_question(session), 'w')]);
+            canvas.rows(rect.x + f.px(12), rect.y + f.px(14), LARGE, rows);
+        }
+        for w in widgets {
+            let label = match w.button {
+                Button::Close => "Close",
+                Button::CancelRestart => "Cancel",
+                _ => "Restart",
+            };
+            button(&mut canvas, w.rect, label, mouse_on(session, &w.rect), false);
+        }
+    }
+    canvas.paints
+}
+
+#[cfg(test)]
+#[path = "hud_tests.rs"]
+mod tests;

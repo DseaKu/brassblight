@@ -17,17 +17,19 @@ pub const COL_STEP: i32 = 16;
 /// Vertical distance between rows, in map pixels.
 pub const ROW_STEP: i32 = 12;
 
-/// The font size of a threat label, in screen pixels.
+/// The font size of a threat label, in points.
 pub const LABEL_FONT: f32 = 12.0;
-/// The height of the box of a threat label, in screen pixels.
+/// The height of the box of a threat label, in points.
 pub const LABEL_H: i32 = 16;
-/// The width of one character of a threat label (Fira Mono: 0.6 of the font size), rounded up.
+/// The width of one character of a threat label (Fira Mono: 0.6 of the font size), rounded up, in points.
 const LABEL_CHAR_W: i32 = 8;
 /// The free space between a threat label and a mark of a unit, in screen pixels.
 const LABEL_GAP: i32 = 1;
-/// How far a threat label can move away from its line on each axis, in screen pixels. This area is larger
+/// How far a threat label can move away from its line on each axis, in map pixels. This area is larger
 /// than all marks and labels of a full map together, so a free place always exists.
-const LABEL_REACH: i32 = 96;
+const LABEL_REACH: i32 = 48;
+/// The number of places on each side of the middle that a threat label tries on each axis.
+const LABEL_STEPS: i32 = 96;
 
 /// A rectangle in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +47,28 @@ impl Rect {
     }
 
     /// The rectangle with `by` more pixels on each side.
-    fn grown(&self, by: i32) -> Rect {
+    pub fn grown(&self, by: i32) -> Rect {
         Rect { x: self.x - by, y: self.y - by, w: self.w + 2 * by, h: self.h + 2 * by }
+    }
+
+    /// True for a point in the rectangle.
+    pub fn has(&self, x: f32, y: f32) -> bool {
+        x >= self.x as f32 && x < (self.x + self.w) as f32 && y >= self.y as f32 && y < (self.y + self.h) as f32
+    }
+
+    /// True when `other` is completely in this rectangle.
+    pub fn contains(&self, other: &Rect) -> bool {
+        other.x >= self.x
+            && other.y >= self.y
+            && other.x + other.w <= self.x + self.w
+            && other.y + other.h <= self.y + self.h
+    }
+
+    /// The rectangle moved into `area`. When it is larger than the area, its top-left corner is in the area.
+    pub fn moved_into(&self, area: &Rect) -> Rect {
+        let x = self.x.min(area.x + area.w - self.w).max(area.x);
+        let y = self.y.min(area.y + area.h - self.h).max(area.y);
+        Rect { x, y, ..*self }
     }
 }
 
@@ -56,12 +78,14 @@ pub fn map_pixel_size(radius: i32) -> (i32, i32) {
 }
 
 /// Where the map is drawn on the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     /// Integer pixel scale (1 map pixel = `scale` x `scale` screen pixels).
     pub scale: i32,
     /// Screen pixel of the top-left corner of the sprite of hex (0, 0).
     pub origin: (i32, i32),
+    /// The pixels of one point, for the size of the threat labels.
+    pub sf: f32,
 }
 
 /// The largest integer scale (at least 1) at which a map of `radius` fits into `width` x `height`
@@ -80,7 +104,14 @@ impl Layout {
         // The top-left hex sprite of the map is at map pixel (-COL_STEP * radius, -ROW_STEP * radius).
         let left = x + (width - mw * scale) / 2;
         let top = y + (height - mh * scale) / 2;
-        Layout { scale, origin: (left + COL_STEP * radius * scale, top + ROW_STEP * radius * scale) }
+        Layout { scale, origin: (left + COL_STEP * radius * scale, top + ROW_STEP * radius * scale), sf: 1.0 }
+    }
+
+    /// The rectangle around a map of `radius`.
+    pub fn bounds(&self, radius: i32) -> Rect {
+        let (w, h) = map_pixel_size(radius);
+        let (x, y) = (self.origin.0 - COL_STEP * radius * self.scale, self.origin.1 - ROW_STEP * radius * self.scale);
+        Rect { x, y, w: w * self.scale, h: h * self.scale }
     }
 
     /// Screen pixel of the top-left corner of the sprite of `h`.
@@ -140,16 +171,20 @@ impl Layout {
             }
         }
         let sprites: Vec<Rect> = units.iter().map(|(hex, _)| self.sprite_box(*hex)).collect();
-        let reach = -LABEL_REACH..=LABEL_REACH;
-        let mut offsets: Vec<(i32, i32)> = reach.clone().flat_map(|dy| reach.clone().map(move |dx| (dx, dy))).collect();
+        // At a large scale the places are more than 1 pixel apart, so that their number stays the same.
+        let step = (LABEL_REACH * self.scale / LABEL_STEPS).max(1);
+        let reach = -LABEL_STEPS..=LABEL_STEPS;
+        let mut offsets: Vec<(i32, i32)> =
+            reach.clone().flat_map(|dy| reach.clone().map(move |dx| (dx * step, dy * step))).collect();
+        let (char_w, label_h) = ((LABEL_CHAR_W as f32 * self.sf).ceil() as i32, (LABEL_H as f32 * self.sf).ceil() as i32);
         // Equal distances: the lower place first, then the right one.
         offsets.sort_by_key(|(dx, dy)| (dx * dx + dy * dy, -dy, -dx));
         labels
             .iter()
             .map(|(from, to, chars)| {
                 let ((ax, ay), (bx, by)) = (self.hex_center(*from), self.hex_center(*to));
-                let w = *chars as i32 * LABEL_CHAR_W + 4;
-                let middle = Rect { x: (ax + bx - w) / 2, y: (ay + by - LABEL_H) / 2, w, h: LABEL_H };
+                let w = *chars as i32 * char_w + 4;
+                let middle = Rect { x: (ax + bx - w) / 2, y: (ay + by - label_h) / 2, w, h: label_h };
                 let free = |r: &Rect| !taken.iter().any(|t| t.overlaps(r));
                 let mut places = offsets.iter().map(|(dx, dy)| Rect { x: middle.x + dx, y: middle.y + dy, ..middle });
                 let place = places
@@ -213,7 +248,7 @@ mod tests {
 
     #[test]
     fn hex_to_pixel() {
-        let l = Layout { scale: 3, origin: (100, 200) };
+        let l = Layout { scale: 3, origin: (100, 200), sf: 1.0 };
         assert_eq!(l.hex_top_left(Hex::new(0, 0)), (100, 200));
         // One step in q: 16 map pixels to the right.
         assert_eq!(l.hex_top_left(Hex::new(1, 0)), (100 + 48, 200));
@@ -234,7 +269,7 @@ mod tests {
         // The whole game map (radius 12, 469 hexes).
         assert_eq!(all_hexes(Game::MAP_RADIUS).len(), 469);
         for scale in [1, 2, 3, 5] {
-            let l = Layout { scale, origin: (317, 45) };
+            let l = Layout { scale, origin: (317, 45), sf: 1.0 };
             for h in all_hexes(Game::MAP_RADIUS) {
                 let (cx, cy) = l.hex_center(h);
                 assert_eq!(l.pixel_to_hex(cx as f32, cy as f32), h, "scale {scale}, centre of {h}");
@@ -257,7 +292,7 @@ mod tests {
     #[test]
     fn neighbours_touch_without_overlap() {
         // Pixels of the mask of a hex and of each neighbour never share a screen pixel.
-        let l = Layout { scale: 1, origin: (0, 0) };
+        let l = Layout { scale: 1, origin: (0, 0), sf: 1.0 };
         let pixels = |h: Hex| {
             let (tx, ty) = l.hex_top_left(h);
             let mut v = Vec::new();
@@ -297,13 +332,6 @@ mod tests {
     fn fit_scale_for_the_game_map() {
         // Radius 12: 400 x 304 map pixels.
         assert_eq!(map_pixel_size(Game::MAP_RADIUS), (400, 304));
-        // The map area of the 1600 x 900 screen: scale 2 (800 x 608 screen pixels).
-        let (_, _, w, h) = crate::map_area();
-        assert_eq!(fit_scale(Game::MAP_RADIUS, w, h), 2);
-        let (mw, mh) = map_pixel_size(Game::MAP_RADIUS);
-        assert!(mw * 2 <= w && mh * 2 <= h);
-        // Scale 3 would not fit.
-        assert!(mw * 3 > w || mh * 3 > h);
         // Exactly at the limit, and one pixel short of it.
         assert_eq!(fit_scale(12, 800, 608), 2);
         assert_eq!(fit_scale(12, 799, 608), 1);
@@ -331,9 +359,17 @@ mod tests {
         assert!(!r.overlaps(&Rect { x: 15, ..r }) && !r.overlaps(&Rect { y: 5, ..r }));
     }
 
+    /// The map in the smallest window, in the default screenshot and on a screen with 2 pixels for each point.
+    fn layouts() -> [Layout; 3] {
+        [(1280, 720, 1.0), (1920, 1080, 1.0), (3024, 1800, 2.0)].map(|(w, h, sf)| crate::Frame::new(w, h, sf).map_layout())
+    }
+
     #[test]
     fn threat_labels_cover_no_mark_of_adjacent_units() {
-        let l = crate::map_layout(Game::MAP_RADIUS);
+        layouts().iter().for_each(check_labels_of_adjacent_units);
+    }
+
+    fn check_labels_of_adjacent_units(l: &Layout) {
         let target = Hex::new(0, 0);
         for enemy in target.neighbors() {
             // The two units alone, then with a unit with an offer on each other hex around the target.
@@ -343,7 +379,7 @@ mod tests {
             for units in [pair, full] {
                 let labels = l.threat_labels(&[(enemy, target, 3)], &units);
                 assert_eq!(labels.len(), 1);
-                assert_labels_are_free(&l, &labels, &units);
+                assert_labels_are_free(l, &labels, &units);
             }
         }
         // Without a unit in the way the label is on the middle of its line.
@@ -354,7 +390,8 @@ mod tests {
 
     #[test]
     fn threat_labels_cover_no_sprite_when_a_free_place_exists() {
-        let l = crate::map_layout(Game::MAP_RADIUS);
+        // The scale and the size of a label in the smallest window.
+        let l = layouts()[0];
         let target = Hex::new(0, 0);
         let around = target.neighbors();
         // One enemy, then all six around the target.
@@ -378,7 +415,10 @@ mod tests {
 
     #[test]
     fn two_enemies_with_the_same_target_have_separate_labels() {
-        let l = crate::map_layout(Game::MAP_RADIUS);
+        layouts().iter().for_each(check_two_labels);
+    }
+
+    fn check_two_labels(l: &Layout) {
         let target = Hex::new(0, 0);
         let around = target.neighbors();
         for (i, a) in around.iter().enumerate() {
@@ -386,16 +426,16 @@ mod tests {
                 let units = [(target, true), (*a, false), (*b, false)];
                 let labels = l.threat_labels(&[(*a, target, 3), (*b, target, 3)], &units);
                 assert_eq!(labels.len(), 2);
-                assert_labels_are_free(&l, &labels, &units);
+                assert_labels_are_free(l, &labels, &units);
             }
         }
         // The same line two times, and six enemies around one target.
         let same = [(around[0], target, 3); 2];
-        assert_labels_are_free(&l, &l.threat_labels(&same, &[(target, true)]), &[(target, true)]);
+        assert_labels_are_free(l, &l.threat_labels(&same, &[(target, true)]), &[(target, true)]);
         let mut units: Vec<(Hex, bool)> = around.iter().map(|h| (*h, false)).collect();
         units.push((target, true));
         let lines: Vec<(Hex, Hex, usize)> = around.iter().map(|h| (*h, target, 3)).collect();
-        assert_labels_are_free(&l, &l.threat_labels(&lines, &units), &units);
+        assert_labels_are_free(l, &l.threat_labels(&lines, &units), &units);
     }
 
     #[test]

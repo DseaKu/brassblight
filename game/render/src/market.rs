@@ -50,7 +50,7 @@ fn market_lines(session: &Session) -> Vec<Line> {
         out.extend(choice_lines(session, &infos, Choice::Hire(p), &text));
     }
     out.push(Line::new("SHIP AND LAUNCH", Style::Heading));
-    out.extend(action_lines("[key M]", "ship", "nothing", "Close the market and show the ship screen.", Click::Market));
+    out.extend(action_lines("[click]", "ship", "nothing", "Close the market and show the ship screen.", Click::Market));
     out.extend(launch_lines(&infos));
     out
 }

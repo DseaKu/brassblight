@@ -1,29 +1,36 @@
 //! Brassblight render mode (Bevy). See README.md for the controls and the screenshot mode.
 //!
 //! The scene is drawn again from the game state whenever it changes (turn-based, so this is
-//! cheap). Window mode reads mouse and keys; screenshot mode renders to an offscreen image, saves
+//! cheap). Window mode reads the mouse and the keys; screenshot mode renders to an offscreen image, saves
 //! one PNG and exits, without a window or a display.
+//!
+//! All places come from the library in physical pixels. The world of the camera has points, so `Place` divides them
+//! by the scale factor.
 
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::RenderTarget;
 use bevy::image::ImageSampler;
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::sprite::Anchor;
 use bevy::text::TextBackgroundColor;
-use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
+use bevy::window::{ExitCondition, PrimaryWindow, WindowResizeConstraints, WindowResolution};
 use bevy::winit::WinitPlugin;
 use brassblight_core::{Action, Card, Game, Hex};
+use brassblight_render::Frame;
+use brassblight_render::frame::{MIN_SIZE, SHOT_SIZE};
+use brassblight_render::hud;
 use brassblight_render::input::Key;
-use brassblight_render::layout::{self, LABEL_FONT, Layout, TILE, screen_to_world};
-use brassblight_render::panel::{Click, Style};
+use brassblight_render::layout::{self, LABEL_FONT, Layout, Rect, screen_to_world};
+use brassblight_render::paint::{Shape, style_key};
+use brassblight_render::panel::Click;
 use brassblight_render::rows::screen_rows;
 use brassblight_render::session::{Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
 use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
-use brassblight_render::{SCREEN_H, SCREEN_W, map_layout};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,14 +43,15 @@ const WARMUP_FRAMES: u32 = 120;
 const WARMUP_TIME: Duration = Duration::from_millis(1500);
 /// Give up when the screenshot has not arrived after this many frames.
 const MAX_FRAMES: u32 = 5000;
+/// The size of the window before it opens maximized, in points.
+const START_SIZE: (u32, u32) = (1440, 860);
+/// The points of one row for a mouse wheel or a touchpad that sends pixels.
+const WHEEL_ROW: f32 = 15.0;
+/// The lowest place of the HUD. All parts of the map are below it. The camera sees up to 1000.
+const HUD_Z: f32 = 20.0;
 
 #[derive(Resource)]
 struct SessionRes(Session);
-
-#[derive(Resource)]
-struct Screen {
-    layout: Layout,
-}
 
 /// One image handle per sprite id.
 #[derive(Resource)]
@@ -57,11 +65,15 @@ impl SpriteImages {
 
 /// The sprites of the sprite sheet (`--sprites`).
 #[derive(Resource)]
-struct Sheet(Vec<SheetCell>);
+struct Sheet {
+    cells: Vec<SheetCell>,
+    frame: Frame,
+}
 
 #[derive(Resource)]
 struct ScreenshotJob {
     path: PathBuf,
+    size: (i32, i32),
     target: Handle<Image>,
     frames: u32,
     started: Instant,
@@ -71,6 +83,10 @@ struct ScreenshotJob {
 /// Everything drawn from the game state; despawned and drawn again on each change.
 #[derive(Component)]
 struct Drawn;
+
+/// The HUD, the menus and the tooltips; drawn again also when only the mouse moves to another part.
+#[derive(Component)]
+struct DrawnHud;
 
 /// The hover ring.
 #[derive(Component)]
@@ -87,37 +103,44 @@ fn fail(msg: &str) -> AppExit {
     AppExit::from_code(2)
 }
 
+/// The session with all options of the command line.
+fn start_session(opts: &Options) -> Result<Session, String> {
+    let mut session = Session::new(opts.seed);
+    if let Some(path) = &opts.actions {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let applied = parse_actions(&text).and_then(|actions| session.apply_all(&actions));
+        applied.map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    if opts.market {
+        session.open_market().map_err(|e| format!("--market: {e}"))?;
+    }
+    if let Some(card) = opts.card {
+        session.select_card(card).map_err(|e| format!("--card: {e}"))?;
+    }
+    if let Some(panel) = opts.panel {
+        session.open_panel(panel).map_err(|e| format!("--log or --details: {e}"))?;
+    }
+    if let Some(hex) = opts.menu {
+        session.open_menu(hex).map_err(|e| format!("--menu: {e}"))?;
+    }
+    Ok(session)
+}
+
 fn main() -> AppExit {
     let opts = match Options::parse(std::env::args().skip(1)) {
         Ok(o) => o,
         Err(e) => return fail(&e),
     };
-    let mut session = Session::new(opts.seed);
-    if let Some(path) = &opts.actions {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => return fail(&format!("cannot read {}: {e}", path.display())),
-        };
-        let applied = parse_actions(&text).and_then(|actions| session.apply_all(&actions));
-        if let Err(e) = applied {
-            return fail(&format!("{}: {e}", path.display()));
-        }
-    }
-    if opts.market
-        && let Err(e) = session.open_market()
-    {
-        return fail(&format!("--market: {e}"));
-    }
-    if let Some(card) = opts.card
-        && let Err(e) = session.select_card(card)
-    {
-        return fail(&format!("--card: {e}"));
-    }
-    let layout = map_layout(Game::MAP_RADIUS);
+    let mut session = match start_session(&opts) {
+        Ok(s) => s,
+        Err(e) => return fail(&e),
+    };
 
     let mut app = App::new();
+    let size = opts.size.unwrap_or(SHOT_SIZE);
     match &opts.screenshot {
         Some(path) => {
+            session.set_frame(Frame::new(size.0, size.1, 1.0));
             // No window and no display: render into an offscreen image.
             app.add_plugins(
                 DefaultPlugins
@@ -127,6 +150,7 @@ fn main() -> AppExit {
             .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(1)))
             .insert_resource(ScreenshotJob {
                 path: path.clone(),
+                size,
                 target: Handle::default(),
                 frames: 0,
                 started: Instant::now(),
@@ -135,31 +159,36 @@ fn main() -> AppExit {
             .add_systems(Update, drive_screenshot);
         }
         None => {
-            let window = Window {
+            let mut window = Window {
                 title: format!("Brassblight (seed {})", opts.seed),
-                resolution: WindowResolution::new(SCREEN_W as u32, SCREEN_H as u32).with_scale_factor_override(1.0),
-                resizable: false,
+                resolution: WindowResolution::new(START_SIZE.0, START_SIZE.1),
+                resize_constraints: WindowResizeConstraints {
+                    min_width: MIN_SIZE.0 as f32,
+                    min_height: MIN_SIZE.1 as f32,
+                    ..default()
+                },
                 ..default()
             };
+            window.set_maximized(true);
             app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
                 .add_systems(Update, read_input.before(redraw));
         }
     }
     app.insert_resource(ClearColor(Color::srgb_u8(0x22, 0x1c, 0x20)));
     if opts.sprites {
-        let cells = match sheet_cells() {
+        let frame = Frame::new(size.0, size.1, 1.0);
+        let cells = match sheet_cells(&frame) {
             Ok(c) => c,
             Err(e) => return fail(&format!("--sprites: {e}")),
         };
         // The ground colour fills the image.
         return app
             .insert_resource(ClearColor(pal('e')))
-            .insert_resource(Sheet(cells))
+            .insert_resource(Sheet { cells, frame })
             .add_systems(Startup, (setup, draw_sheet).chain())
             .run();
     }
     app.insert_resource(SessionRes(session))
-        .insert_resource(Screen { layout })
         .add_systems(Startup, setup)
         .add_systems(Update, (redraw, move_cursor).chain())
         .run()
@@ -167,26 +196,12 @@ fn main() -> AppExit {
 
 /// Draws the sprite sheet: each sprite with its id and its manifest status.
 fn draw_sheet(mut commands: Commands, sheet: Res<Sheet>, sprites: Res<SpriteImages>) {
-    for cell in &sheet.0 {
-        let r = cell.sprite;
-        commands.spawn((
-            Sprite {
-                image: sprites.get(cell.id),
-                custom_size: Some(Vec2::new(r.w as f32, r.h as f32)),
-                ..default()
-            },
-            Transform::from_translation(world(r.x, r.y, r.w, r.h, 1.0)),
-        ));
+    let place = Place(sheet.frame);
+    for cell in &sheet.cells {
+        commands.spawn(place.sprite(cell.sprite, sprites.get(cell.id), Color::WHITE, 1.0));
         for (i, (text, key)) in [(cell.id.to_string(), 'w'), (format!("status: {}", cell.status), 'B')].into_iter().enumerate() {
             let (x, y) = cell.text_pos(i as i32);
-            let (tx, ty) = screen_to_world(x as f32, y as f32, SCREEN_W as f32, SCREEN_H as f32);
-            commands.spawn((
-                Text2d::new(text),
-                TextFont { font_size: FontSize::Px(SHEET_FONT), ..default() },
-                TextColor(pal(key)),
-                Anchor::TOP_LEFT,
-                Transform::from_xyz(tx, ty, 2.0),
-            ));
+            commands.spawn(place.text(x, y, SHEET_FONT, pal(key), text, 2.0));
         }
     }
 }
@@ -212,8 +227,8 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, job: Option<
 
     match job {
         Some(mut job) => {
-            let mut target =
-                Image::new_target_texture(SCREEN_W as u32, SCREEN_H as u32, TextureFormat::Rgba8UnormSrgb, None);
+            let (w, h) = (job.size.0 as u32, job.size.1 as u32);
+            let mut target = Image::new_target_texture(w, h, TextureFormat::Rgba8UnormSrgb, None);
             target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
             let handle = images.add(target);
             job.target = handle.clone();
@@ -232,32 +247,43 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, job: Option<
     commands.insert_resource(sprites);
 }
 
-/// Window mode: mouse and keys.
+/// Window mode: the size of the window, the mouse and the keys.
 fn read_input(
     mut session: ResMut<SessionRes>,
-    screen: Res<Screen>,
     window: Single<&Window, With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    scroll: Res<AccumulatedMouseScroll>,
+    time: Res<Time>,
 ) {
     let session = &mut session.0;
-    let cursor = window.cursor_position();
-    // The hover ring belongs to the map.
-    session.hover = cursor
-        .map(|p| screen.layout.pixel_to_hex(p.x, p.y))
-        .filter(|h| session.campaign.expedition().is_some() && Session::on_map(*h));
-    if mouse.just_pressed(MouseButton::Left)
-        && let Some(p) = cursor
-    {
-        session.click_at(p.x, p.y);
-    } else if mouse.get_just_pressed().next().is_some() {
-        session.key(Key::Other);
+    // A minimized window has no size.
+    if window.physical_width() == 0 || window.physical_height() == 0 {
+        return;
+    }
+    session.set_frame(Frame::new(window.physical_width() as i32, window.physical_height() as i32, window.scale_factor()));
+    session.tick(time.delta_secs());
+    let cursor = window.cursor_position().map(|p| (p.x, p.y));
+    if let Some((x, y)) = cursor {
+        if mouse.just_pressed(MouseButton::Left) {
+            session.click_at(x, y);
+        } else if mouse.just_pressed(MouseButton::Right) {
+            session.right_click_at(x, y);
+        }
+    }
+    if scroll.delta.y != 0.0 {
+        session.wheel(match scroll.unit {
+            MouseScrollUnit::Line => scroll.delta.y,
+            MouseScrollUnit::Pixel => scroll.delta.y / WHEEL_ROW,
+        });
     }
     for code in keys.get_just_pressed() {
         if let Some(key) = key_of(*code) {
             session.key(key);
         }
     }
+    // After the clicks, so that the tooltip and the hover ring belong to the new state.
+    session.mouse_move(cursor);
 }
 
 /// The key of the session for a key of the keyboard. `None` for modifier keys, so that a shortcut of the
@@ -336,72 +362,111 @@ fn drive_screenshot(mut commands: Commands, mut job: ResMut<ScreenshotJob>, mut 
     }
 }
 
-/// World position of the centre of a `w` x `h` box with its top-left corner at screen `(x, y)`.
-fn world(x: i32, y: i32, w: i32, h: i32, z: f32) -> Vec3 {
-    let (wx, wy) = screen_to_world((x * 2 + w) as f32 / 2.0, (y * 2 + h) as f32 / 2.0, SCREEN_W as f32, SCREEN_H as f32);
-    Vec3::new(wx, wy, z)
+/// Turns places in pixels into the world of the camera, which has points and its origin in the middle of the window.
+#[derive(Clone, Copy)]
+struct Place(Frame);
+
+impl Place {
+    /// The world position of a point in pixels.
+    fn point(&self, x: f32, y: f32) -> Vec2 {
+        let Frame { w, h, sf } = self.0;
+        Vec2::from(screen_to_world(x, y, w as f32, h as f32)) / sf
+    }
+
+    /// The world position of the centre of `r`.
+    fn center(&self, r: Rect, z: f32) -> Vec3 {
+        self.point((r.x * 2 + r.w) as f32 / 2.0, (r.y * 2 + r.h) as f32 / 2.0).extend(z)
+    }
+
+    fn size(&self, r: Rect) -> Vec2 {
+        Vec2::new(r.w as f32, r.h as f32) / self.0.sf
+    }
+
+    /// A sprite that fills `r`.
+    fn sprite(&self, r: Rect, image: Handle<Image>, tint: Color, z: f32) -> impl Bundle + use<> {
+        (
+            Sprite { image, color: tint, custom_size: Some(self.size(r)), ..default() },
+            Transform::from_translation(self.center(r, z)),
+        )
+    }
+
+    /// A solid rectangle.
+    fn fill(&self, r: Rect, color: Color, z: f32) -> impl Bundle + use<> {
+        (Sprite::from_color(color, self.size(r)), Transform::from_translation(self.center(r, z)))
+    }
+
+    /// One row of text with its top-left corner at `(x, y)`. `size` is in pixels.
+    fn text(&self, x: i32, y: i32, size: f32, color: Color, text: String, z: f32) -> impl Bundle + use<> {
+        (
+            Text2d::new(text),
+            TextFont { font_size: FontSize::Px(size / self.0.sf), ..default() },
+            TextColor(color),
+            Anchor::TOP_LEFT,
+            Transform::from_translation(self.point(x as f32, y as f32).extend(z)),
+        )
+    }
+
+    /// A text on a dark background in the middle of `r`. `size` is in pixels.
+    fn label(&self, r: Rect, size: f32, color: Color, text: String, z: f32) -> impl Bundle + use<> {
+        (
+            Text2d::new(text),
+            TextFont { font_size: FontSize::Px(size / self.0.sf), ..default() },
+            TextColor(color),
+            TextBackgroundColor(Color::srgba_u8(0x1a, 0x14, 0x18, 0xc0)),
+            Transform::from_translation(self.center(r, z)),
+        )
+    }
 }
 
-/// A sprite covering the hex `h`.
-fn hex_sprite(layout: &Layout, h: Hex, image: Handle<Image>, tint: Color, z: f32) -> impl Bundle {
-    let (x, y) = layout.hex_top_left(h);
-    let size = layout.sprite_size();
-    (
-        Sprite { image, color: tint, custom_size: Some(Vec2::splat(size as f32)), ..default() },
-        Transform::from_translation(world(x, y, size, size, z)),
-        Drawn,
-    )
-}
-
-/// A solid rectangle in screen pixels.
-fn rect(x: i32, y: i32, w: i32, h: i32, color: Color, z: f32) -> impl Bundle {
-    (Sprite::from_color(color, Vec2::new(w as f32, h as f32)), Transform::from_translation(world(x, y, w, h, z)), Drawn)
-}
-
-/// `rect` for a rectangle of the layout.
-fn fill(r: layout::Rect, color: Color, z: f32) -> impl Bundle {
-    rect(r.x, r.y, r.w, r.h, color, z)
-}
-
-fn small_text(text: String, color: Color, size: f32, at: Vec3) -> impl Bundle {
-    (
-        Text2d::new(text),
-        TextFont { font_size: FontSize::Px(size), ..default() },
-        TextColor(color),
-        TextBackgroundColor(Color::srgba_u8(0x1a, 0x14, 0x18, 0xc0)),
-        Transform::from_translation(at),
-        Drawn,
-    )
-}
-
-/// Draws the current screen again when the state changed: the map with the panel, the ship or the
-/// result.
+/// Draws the current screen again when the state changed: the map, the ship or the result, and the HUD.
 fn redraw(
     mut commands: Commands,
     mut session: ResMut<SessionRes>,
-    screen: Res<Screen>,
     sprites: Res<SpriteImages>,
     drawn: Query<Entity, With<Drawn>>,
+    drawn_hud: Query<Entity, With<DrawnHud>>,
 ) {
     let session = &mut session.0;
-    if !session.dirty {
-        return;
+    if session.dirty {
+        for e in &drawn {
+            commands.entity(e).despawn();
+        }
+        if let Some(game) = session.campaign.expedition() {
+            draw_map(&mut commands, session, game, &sprites);
+        }
+        draw_text(&mut commands, session);
     }
-    session.dirty = false;
-    for e in &drawn {
-        commands.entity(e).despawn();
+    if session.dirty || session.hud_dirty {
+        for e in &drawn_hud {
+            commands.entity(e).despawn();
+        }
+        draw_hud(&mut commands, session, &sprites);
     }
-    if let Some(game) = session.campaign.expedition() {
-        draw_map(&mut commands, session, game, &screen.layout, &sprites);
+    (session.dirty, session.hud_dirty) = (false, false);
+}
+
+/// Draws the HUD, the menus and the tooltips: each shape is above the shapes before it.
+fn draw_hud(commands: &mut Commands, session: &Session, sprites: &SpriteImages) {
+    let place = Place(session.frame);
+    for (i, paint) in hud::overlay(session).into_iter().enumerate() {
+        let (r, z) = (paint.rect, HUD_Z + i as f32 * 0.01);
+        match paint.shape {
+            Shape::Fill(key, alpha) => commands.spawn((place.fill(r, pal(key).with_alpha(alpha), z), DrawnHud)),
+            Shape::Sprite(id) => commands.spawn((place.sprite(r, sprites.get(id), Color::WHITE, z), DrawnHud)),
+            Shape::Text { text, size, key } => commands.spawn((place.text(r.x, r.y, size, pal(key), text, z), DrawnHud)),
+        };
     }
-    draw_text(&mut commands, session);
 }
 
 /// Draws the map, units, markers and threats of the running expedition.
-fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &Layout, sprites: &SpriteImages) {
+fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &SpriteImages) {
+    let place = Place(session.frame);
+    let layout: Layout = session.frame.map_layout();
     let s = layout.scale;
     let view = View::from_game(game);
     let white = Color::WHITE;
+    let on_hex = |h: Hex, image: Handle<Image>, tint: Color, z: f32| (place.sprite(layout.sprite_box(h), image, tint, z), Drawn);
+    let fill = |r: Rect, color: Color, z: f32| (place.fill(r, color, z), Drawn);
 
     // Terrain under the fog: unseen hexes are not drawn (background); remembered hexes get a
     // half-transparent dark overlay in the shape of the hex (the same sprite, tinted black).
@@ -411,14 +476,14 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         let fog = view.fog(h);
         if fog != Fog::Unseen {
             let image = sprites.get(view.tile_sprite_id(h, &session.known_rocks));
-            commands.spawn(hex_sprite(layout, h, image.clone(), white, 0.0));
+            commands.spawn(on_hex(h, image.clone(), white, 0.0));
             if fog == Fog::Remembered {
-                commands.spawn(hex_sprite(layout, h, image, Color::srgba(0.0, 0.0, 0.0, 0.55), 0.5));
+                commands.spawn(on_hex(h, image, Color::srgba(0.0, 0.0, 0.0, 0.55), 0.5));
             }
         }
         // The landing zone is always shown: a white ring, also on unseen hexes.
         if t.landing {
-            commands.spawn(hex_sprite(layout, h, ring.clone(), pal('w').with_alpha(0.7), 0.9));
+            commands.spawn(on_hex(h, ring.clone(), pal('w').with_alpha(0.7), 0.9));
         }
     }
 
@@ -432,13 +497,13 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
     ];
     for (marks, id, z) in marks {
         for h in marks {
-            commands.spawn(hex_sprite(layout, h, sprites.get(id), white, z));
+            commands.spawn(on_hex(h, sprites.get(id), white, z));
         }
     }
 
     // Markers for the legal actions of the active unit, and the active unit itself.
     if let Some(active) = view.active() {
-        commands.spawn(hex_sprite(layout, active.pos, ring.clone(), pal('B'), 1.0));
+        commands.spawn(on_hex(active.pos, ring.clone(), pal('B'), 1.0));
     }
     for a in legal_actions(game) {
         let (hex, key) = match a {
@@ -459,7 +524,7 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
             },
             _ => continue,
         };
-        commands.spawn(hex_sprite(layout, hex, ring.clone(), pal(key), 1.1));
+        commands.spawn(on_hex(hex, ring.clone(), pal(key), 1.1));
     }
 
     // Enemy threats: the step hex (purple ring) and a red line to the planned target. The hit chances come
@@ -471,15 +536,12 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         };
         let from = t.move_to.unwrap_or(enemy.pos);
         if let Some(step) = t.move_to {
-            commands.spawn(hex_sprite(layout, step, ring.clone(), pal('P'), 1.2));
+            commands.spawn(on_hex(step, ring.clone(), pal('P'), 1.2));
         }
-        let (ax, ay) = layout.hex_center(from);
-        let (bx, by) = layout.hex_center(target.pos);
-        let a = Vec2::from(screen_to_world(ax as f32, ay as f32, SCREEN_W as f32, SCREEN_H as f32));
-        let b = Vec2::from(screen_to_world(bx as f32, by as f32, SCREEN_W as f32, SCREEN_H as f32));
+        let [a, b] = [from, target.pos].map(|h| layout.hex_center(h)).map(|(x, y)| place.point(x as f32, y as f32));
         let d = b - a;
         commands.spawn((
-            Sprite::from_color(pal('r').with_alpha(0.85), Vec2::new(d.length(), s as f32)),
+            Sprite::from_color(pal('r').with_alpha(0.85), Vec2::new(d.length(), s as f32 / session.frame.sf)),
             Transform::from_translation(((a + b) / 2.0).extend(1.5)).with_rotation(Quat::from_rotation_z(d.y.atan2(d.x))),
             Drawn,
         ));
@@ -492,16 +554,16 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
     let marks: Vec<(Hex, bool)> = view.units.iter().map(|u| (u.pos, u.has_offer())).collect();
     for (text, label) in chances.into_iter().zip(layout.threat_labels(&lines, &marks)) {
         commands.spawn(fill(label, pal('k'), 6.0));
-        commands.spawn(small_text(text, pal('C'), LABEL_FONT, world(label.x, label.y, label.w, label.h, 6.1)));
+        commands.spawn((place.label(label, LABEL_FONT * session.frame.sf, pal('C'), text, 6.1), Drawn));
     }
 
     // Units, HP bars and map labels.
     for u in &view.units {
         // A turned pilot also has a red ring and a red label.
         let turned = u.is_turned();
-        commands.spawn(hex_sprite(layout, u.pos, sprites.get(u.sprite_id()), white, 2.0));
+        commands.spawn(on_hex(u.pos, sprites.get(u.sprite_id()), white, 2.0));
         if turned {
-            commands.spawn(hex_sprite(layout, u.pos, ring.clone(), pal('r'), 2.1));
+            commands.spawn(on_hex(u.pos, ring.clone(), pal('r'), 2.1));
         }
         // The places come from the layout, so that the threat labels can stay away from them.
         let bar = layout.hp_bar(u.pos);
@@ -509,63 +571,49 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
         let hp_w = (bar.w * u.hp as i32 / u.max_hp.max(1) as i32).max(1);
         let hp_color = if u.is_squad() { pal('G') } else { pal('r') };
         commands.spawn(fill(layout::Rect { w: hp_w, ..bar }, hp_color, 3.1));
-        let glyph = layout.glyph_box(u.pos);
-        let at = world(glyph.x, glyph.y, glyph.w, glyph.h, 5.0);
-        commands.spawn(small_text(u.glyph(), pal(if turned { 'r' } else { 'w' }), 4.0 * s as f32, at));
+        let color = pal(if turned { 'r' } else { 'w' });
+        commands.spawn((place.label(layout.glyph_box(u.pos), 4.0 * s as f32, color, u.glyph(), 5.0), Drawn));
         // Top-right corner: a squad unit with an open mutation offer, also when it is not active.
         if u.has_offer() {
             // A white plus on a dark square, so that it does not mix with the colours of the mechs.
             let mark = layout.offer_mark(u.pos);
             commands.spawn(fill(mark, pal('k'), 5.0));
-            commands.spawn(rect(mark.x + s, mark.y + 3 * s, 5 * s, s, pal('w'), 5.1));
-            commands.spawn(rect(mark.x + 3 * s, mark.y + s, s, 5 * s, pal('w'), 5.1));
+            commands.spawn(fill(Rect { x: mark.x + s, y: mark.y + 3 * s, w: 5 * s, h: s }, pal('w'), 5.1));
+            commands.spawn(fill(Rect { x: mark.x + 3 * s, y: mark.y + s, w: s, h: 5 * s }, pal('w'), 5.1));
         }
     }
 }
 
-/// Draws the text rows of the current screen on their background.
+/// Draws the text rows of the ship, the market or the result on their background.
 fn draw_text(commands: &mut Commands, session: &Session) {
-    let (area, rows) = screen_rows(session);
-    commands.spawn(rect(area.x, area.y, area.w, area.h, Color::srgb_u8(0x2c, 0x24, 0x28), 0.0));
+    let Some((area, rows)) = screen_rows(session) else { return };
+    let place = Place(session.frame);
+    let back = Rect { x: area.x, y: area.y, w: area.w, h: area.h };
+    commands.spawn((place.fill(back, Color::srgb_u8(0x2c, 0x24, 0x28), 0.0), Drawn));
+    let inset = session.frame.px(4);
     for (i, row) in rows.into_iter().enumerate() {
         let (x, y) = area.row_pos(i);
         // A bar behind each line that a click can use.
         if row.click.as_ref().is_some_and(|c| !matches!(c, Click::Locked { .. })) {
-            commands.spawn(rect(area.x + 4, y, area.w - 8, area.row_h - 1, Color::srgb_u8(0x40, 0x36, 0x3a), 0.5));
+            let bar = Rect { x: area.x + inset, y, w: area.w - 2 * inset, h: area.row_h - 1 };
+            commands.spawn((place.fill(bar, Color::srgb_u8(0x40, 0x36, 0x3a), 0.5), Drawn));
         }
-        let color = match row.style {
-            Style::Title | Style::Accent => pal('B'),
-            Style::Heading => pal('T'),
-            Style::Normal => pal('w'),
-            Style::Dim => pal('s'),
-            Style::Good => pal('G'),
-            Style::Bad => pal('C'),
-        };
-        let (tx, ty) = screen_to_world(x as f32, y as f32, SCREEN_W as f32, SCREEN_H as f32);
-        commands.spawn((
-            Text2d::new(row.text),
-            TextFont { font_size: FontSize::Px(area.font_size), ..default() },
-            TextColor(color),
-            Anchor::TOP_LEFT,
-            Transform::from_xyz(tx, ty, 1.0),
-            Drawn,
-        ));
+        commands.spawn((place.text(x, y, area.font_size, pal(style_key(row.style)), row.text, 1.0), Drawn));
     }
 }
 
 /// Puts the hover ring on the hex under the mouse.
 fn move_cursor(
     session: Res<SessionRes>,
-    screen: Res<Screen>,
     mut cursor: Single<(&mut Transform, &mut Visibility, &mut Sprite), With<HoverCursor>>,
 ) {
     let (transform, visibility, sprite) = &mut *cursor;
-    match session.0.hover {
+    let session = &session.0;
+    match session.hover() {
         Some(h) => {
-            let (x, y) = screen.layout.hex_top_left(h);
-            let size = TILE * screen.layout.scale;
-            transform.translation = world(x, y, size, size, 9.0);
-            sprite.custom_size = Some(Vec2::splat(size as f32));
+            let (place, hex) = (Place(session.frame), session.frame.map_layout().sprite_box(h));
+            transform.translation = place.center(hex, 9.0);
+            sprite.custom_size = Some(place.size(hex));
             **visibility = Visibility::Visible;
         }
         None => **visibility = Visibility::Hidden,

@@ -23,7 +23,7 @@ pub use apex::{ApexSign, ApexState};
 pub use cache::{Cache, CacheContent, Perk};
 pub use campaign::{Campaign, CampaignWatch, ExpeditionReport, ShipAction, ShipActionInfo};
 pub use cards::{Card, Deck};
-pub use game::{Action, ActionInfo, BatchWatch, Event, Faction, Game, HitChance, Outcome, SPEED_RULE};
+pub use game::{Action, ActionInfo, BatchWatch, Event, Faction, Game, GoPreview, HitChance, Outcome, SPEED_RULE};
 pub use gear::{Materials, ShipUpgrade, SquadMember, Upgrade};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain, TerrainMix};

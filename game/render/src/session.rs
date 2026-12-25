@@ -1,11 +1,13 @@
 //! The render mode's session: one `Campaign`, the card or choice that waits for a target, the open
-//! view, the hex under the mouse and the last message. Input goes through `click_at` and `key`; every
-//! change of the state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the
-//! text mode.
+//! view, menu and panel, what is under the mouse and the last message. Input goes through `click_at`,
+//! `right_click_at`, `wheel` and `key`; every change of the state goes through `Campaign::ship_act` and
+//! `Campaign::expedition_act`, exactly as in the text mode.
 
-use crate::input::{Key, KeyCommand, click_action, far_move, key_command, slot_of, target_prompt, wrong_target};
-use crate::map_layout;
+use crate::frame::Frame;
+use crate::hud::{self, Button, Hit};
+use crate::input::{Key, KeyCommand, key_command, slot_of, target_action, target_prompt, wrong_target};
 use crate::panel::Click;
+use crate::radial;
 use crate::rows::screen_rows;
 use crate::view::{View, legal_actions};
 use brassblight_core::{Action, Campaign, Card, Game, Hex, Model, Pilot, ShipAction, Upgrade};
@@ -27,10 +29,22 @@ pub struct Options {
     pub card: Option<Card>,
     /// Render the sprite sheet and not the state. Only with `screenshot`.
     pub sprites: bool,
+    /// The size of the screenshot in pixels. Only with `screenshot`.
+    pub size: Option<(i32, i32)>,
+    /// Open the radial menu of this hex (after the actions).
+    pub menu: Option<Hex>,
+    /// Open this panel (after the actions).
+    pub panel: Option<Panel>,
 }
 
-pub const USAGE: &str =
-    "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--card KEY] [--screenshot PATH [--sprites]]";
+pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--card KEY] [--menu Q,R] \
+                         [--log | --details] [--screenshot PATH [--size WxH] [--sprites]]";
+
+/// Two whole numbers with `sep` between them, for example `3,-2`.
+fn pair(text: &str, sep: char) -> Option<(i32, i32)> {
+    let (a, b) = text.split_once(sep)?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
 
 impl Options {
     /// Parses the arguments after the program name. The default seed is 1, as in the headless mode.
@@ -53,12 +67,33 @@ impl Options {
                     opts.card = Some(card.ok_or_else(|| format!("--card needs a card key, not '{v}'. {USAGE}"))?);
                 }
                 "--sprites" => opts.sprites = true,
+                "--size" => {
+                    let v = value()?;
+                    let size = pair(&v, 'x').filter(|(w, h)| (320..=8192).contains(w) && (200..=8192).contains(h));
+                    let bad = || format!("--size needs WxH from 320x200 to 8192x8192, not '{v}'. {USAGE}");
+                    opts.size = Some(size.ok_or_else(bad)?);
+                }
+                "--menu" => {
+                    let v = value()?;
+                    let hex = pair(&v, ',').map(|(q, r)| Hex::new(q, r));
+                    opts.menu = Some(hex.ok_or_else(|| format!("--menu needs a hex Q,R, not '{v}'. {USAGE}"))?);
+                }
+                "--log" | "--details" => {
+                    let panel = if a == "--log" { Panel::Log } else { Panel::Details };
+                    if opts.panel.is_some_and(|p| p != panel) {
+                        return Err(format!("only one of --log and --details can be open. {USAGE}"));
+                    }
+                    opts.panel = Some(panel);
+                }
                 "-h" | "--help" => return Err(USAGE.to_string()),
                 other => return Err(format!("unknown argument: {other}. {USAGE}")),
             }
         }
         if opts.sprites && opts.screenshot.is_none() {
             return Err(format!("--sprites works only with --screenshot PATH. {USAGE}"));
+        }
+        if opts.size.is_some() && opts.screenshot.is_none() {
+            return Err(format!("--size works only with --screenshot PATH. {USAGE}"));
         }
         Ok(opts)
     }
@@ -123,7 +158,51 @@ impl fmt::Display for Choice {
     }
 }
 
+/// The panel on the right of an expedition. Only one is open at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    /// All events of the expedition.
+    Log,
+    /// The full state as text.
+    Details,
+}
+
+/// The menu of the button `Menu`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Closed,
+    /// The buttons `Restart` and `Close`.
+    List,
+    /// The question before a restart.
+    Confirm,
+}
+
+/// How long the last events and the note show, in seconds.
+const TOAST_SECONDS: f32 = 8.0;
+
 pub struct Session {
+    /// The size of the window.
+    pub frame: Frame,
+    /// The mouse, in pixels. `None` outside the window.
+    pub pointer: Option<(f32, f32)>,
+    /// What is under the mouse.
+    pub hit: Hit,
+    /// The hex of the open radial menu.
+    pub menu: Option<Hex>,
+    /// The open panel of an expedition.
+    pub panel: Option<Panel>,
+    /// The rows that the player scrolled in the open panel: up from the newest event in the log, down from the top in
+    /// the details.
+    pub scroll: usize,
+    /// The unit that the player looks for on the map.
+    pub focus: Option<u32>,
+    pub system: System,
+    /// The last message when it is not an event, for example the reason of a rejection.
+    pub note: Option<String>,
+    /// The seconds in which the last events and the note still show.
+    toast: f32,
+    /// The part of a row that the mouse wheel moved.
+    wheel_rest: f32,
     pub campaign: Campaign,
     pub seed: u64,
     /// Every hex the squad has seen as rock in this expedition, to draw a mined rock with its own
@@ -133,38 +212,129 @@ pub struct Session {
     pub pending: Option<Card>,
     /// An upgrade, a mech model or a pilot that waits for a click on a mech.
     pub selected: Option<Choice>,
-    /// The hex under the mouse, if it is on the map.
-    pub hover: Option<Hex>,
     /// The result of the last input, shown on every screen.
     pub message: String,
-    /// True when the scene must be drawn again.
+    /// True when the whole scene must be drawn again.
     pub dirty: bool,
+    /// True when only the HUD, the menus and the tooltips must be drawn again.
+    pub hud_dirty: bool,
     /// The last expedition is over, and the player has not left its result screen.
     show_result: bool,
     /// The market view is open (on the ship). A launch closes it.
     market_open: bool,
-    /// The player pressed `R` once. A second `R` restarts the campaign.
-    confirm_restart: bool,
 }
 
 impl Session {
     /// A new campaign on the ship.
     pub fn new(seed: u64) -> Session {
         Session {
+            frame: Frame::default(),
+            pointer: None,
+            hit: Hit::Nothing,
+            menu: None,
+            panel: None,
+            scroll: 0,
+            focus: None,
+            system: System::Closed,
+            note: None,
+            toast: 0.0,
+            wheel_rest: 0.0,
             campaign: Campaign::new(seed),
             seed,
             known_rocks: BTreeSet::new(),
             pending: None,
             selected: None,
-            hover: None,
-            message: "Click a line with [click]. P selects the next planet, M opens the market, L launches, R restarts the \
-                      campaign."
-                .to_string(),
+            message: "Click a line with [click]. The button Menu restarts the campaign.".to_string(),
             dirty: true,
+            hud_dirty: true,
             show_result: false,
             market_open: false,
-            confirm_restart: false,
         }
+    }
+
+    /// The size of the window. A new size draws the scene again.
+    pub fn set_frame(&mut self, frame: Frame) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.dirty = true;
+        }
+    }
+
+    /// The mouse is at this position in points now, or outside the window.
+    pub fn mouse_move(&mut self, position: Option<(f32, f32)>) {
+        let pointer = position.map(|(x, y)| self.frame.to_pixels(x, y));
+        if pointer == self.pointer && !self.dirty && !self.hud_dirty {
+            return;
+        }
+        self.pointer = pointer;
+        let hit = pointer.map_or(Hit::Nothing, |(x, y)| hud::hit(self, x, y));
+        if hit != self.hit {
+            self.hit = hit;
+            self.hud_dirty = true;
+        }
+    }
+
+    /// The hex under the mouse, if the HUD does not hide it.
+    pub fn hover(&self) -> Option<Hex> {
+        match self.hit {
+            Hit::Map(hex) => Some(hex),
+            _ => None,
+        }
+    }
+
+    /// The time goes on by `seconds`: the last events disappear after some time.
+    pub fn tick(&mut self, seconds: f32) {
+        if self.toast > 0.0 {
+            self.toast -= seconds;
+            self.hud_dirty |= self.toast <= 0.0;
+        }
+    }
+
+    /// True while the last events and the note show.
+    pub fn toast_shown(&self) -> bool {
+        self.toast > 0.0
+    }
+
+    /// The mouse wheel turns by `rows` rows; more than 0 is up.
+    pub fn wheel(&mut self, rows: f32) {
+        let Some(panel) = self.panel.filter(|_| self.campaign.expedition().is_some()) else { return };
+        self.wheel_rest += if panel == Panel::Log { rows } else { -rows };
+        let whole = self.wheel_rest.trunc();
+        self.wheel_rest -= whole;
+        let max = hud::build(self).and_then(|h| h.panel).map_or(0, |p| p.scroll_max);
+        let scroll = (self.scroll.min(max) as i64 + whole as i64).clamp(0, max as i64) as usize;
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            self.hud_dirty = true;
+        }
+    }
+
+    /// Opens `panel` and closes the other one. When it is open already, it closes.
+    pub fn toggle_panel(&mut self, panel: Panel) {
+        self.panel = if self.panel == Some(panel) { None } else { Some(panel) };
+        (self.scroll, self.wheel_rest, self.hud_dirty) = (0, 0.0, true);
+    }
+
+    /// Opens a panel for a screenshot. An error on the ship.
+    pub fn open_panel(&mut self, panel: Panel) -> Result<(), String> {
+        self.campaign.expedition().ok_or("a panel needs an expedition, and the squad is on the ship")?;
+        self.panel = None;
+        self.toggle_panel(panel);
+        Ok(())
+    }
+
+    /// Opens the radial menu of `hex`. An error on the ship and for a hex that is not on the map.
+    pub fn open_menu(&mut self, hex: Hex) -> Result<(), String> {
+        self.campaign.expedition().ok_or("a menu needs an expedition, and the squad is on the ship")?;
+        if !Self::on_map(hex) {
+            return Err(format!("{hex} is off the map"));
+        }
+        (self.menu, self.hud_dirty) = (Some(hex), true);
+        Ok(())
+    }
+
+    fn close_menu(&mut self) {
+        (self.menu, self.hud_dirty) = (None, true);
     }
 
     pub fn screen(&self) -> Screen {
@@ -204,7 +374,7 @@ impl Session {
         self.market_open = !self.market_open;
         self.selected = None;
         self.say(if self.market_open {
-            "The market is open. Click a mech model or a pilot, then the mech. M or Esc closes the market."
+            "The market is open. Click a mech model or a pilot, then the mech. Esc closes the market."
         } else {
             "The market is closed."
         });
@@ -235,12 +405,15 @@ impl Session {
         let result = act(&mut self.campaign);
         self.pending = None;
         self.selected = None;
+        (self.menu, self.focus) = (None, None);
         self.dirty = true;
+        (self.toast, self.note) = (TOAST_SECONDS, None);
         match self.campaign.expedition() {
             Some(game) => {
                 self.market_open = false;
                 if !was_out {
                     self.known_rocks.clear();
+                    (self.panel, self.scroll) = (None, 0);
                 }
                 self.known_rocks.extend(View::from_game(game).rocks());
             }
@@ -254,6 +427,7 @@ impl Session {
             Err(e) => {
                 // The last sentence of a rejection is for the text mode.
                 self.message = e.replace(" Call the actions tool for the list.", "");
+                self.note = Some(self.message.clone());
                 Err(e)
             }
         }
@@ -270,78 +444,185 @@ impl Session {
 
     fn say(&mut self, message: impl Into<String>) {
         self.message = message.into();
+        (self.toast, self.note) = (TOAST_SECONDS, Some(self.message.clone()));
         self.dirty = true;
     }
 
-    /// The part of each input that comes first: any input cancels a restart that waits for the second
-    /// `R`, and any input closes the result screen. True when the input is used up.
-    fn intercept(&mut self) -> bool {
-        if self.confirm_restart {
-            self.confirm_restart = false;
+    /// Starts the campaign again with the same seed. The window stays.
+    fn restart(&mut self) {
+        let (frame, pointer) = (self.frame, self.pointer);
+        *self = Session { frame, pointer, ..Session::new(self.seed) };
+        self.say(format!("The campaign starts again with seed {}.", self.seed));
+    }
+
+    /// Closes the menu of the button `Menu`. A question that waits for its answer counts as cancelled.
+    fn close_system(&mut self) {
+        let asked = self.system == System::Confirm;
+        self.system = System::Closed;
+        self.hud_dirty = true;
+        if asked {
             self.say("The restart is cancelled. The campaign goes on.");
+        }
+    }
+
+    /// The part of each input that comes first: any input closes the menu of the button `Menu`, and any input closes
+    /// the result screen. True when the input is used up.
+    fn intercept(&mut self) -> bool {
+        if self.system != System::Closed {
+            self.close_system();
             return true;
         }
         if self.show_result {
             self.show_result = false;
-            self.say("The squad is on the ship. Press L to launch the next expedition.");
+            self.say("The squad is on the ship. Click 'launch' to start the next expedition.");
             return true;
         }
         false
     }
 
-    /// A left click on the screen point `(x, y)`: a line of text, else a hex of the map.
-    pub fn click_at(&mut self, x: f32, y: f32) {
-        if self.intercept() {
-            return;
-        }
-        let (area, rows) = screen_rows(self);
-        if let Some(row) = area.row_at(x, y) {
-            match rows.into_iter().nth(row).and_then(|r| r.click) {
-                Some(Click::Act(action)) => self.act(&action),
-                Some(Click::Ship(action)) => self.ship_act(action),
-                Some(Click::Select(choice)) => {
-                    self.selected = Some(choice);
-                    self.say(format!("{choice}: click the mech (Esc cancels)."));
-                }
-                Some(Click::Market) => self.toggle_market(),
-                // The selection stays, so the player can click another mech.
-                Some(Click::Locked { action, why }) => self.say(format!("'{action}' is not legal now: {why}.")),
-                None => {}
+    /// Does what a button of the HUD or of the menus says.
+    fn press(&mut self, button: Button) {
+        self.hud_dirty = true;
+        match button {
+            Button::Unit(id) => self.focus = if self.focus == Some(id) { None } else { Some(id) },
+            Button::Card(i) => {
+                let hand = self.campaign.expedition().map(View::from_game).and_then(|v| v.active().map(|u| u.playable()));
+                let card = hand.and_then(|h| h.get(i).copied());
+                // A second click on the card that waits for a target cancels it.
+                self.key(if card.is_some() && self.pending == card { Key::Cancel } else { Key::Slot(i + 1) });
             }
-            return;
-        }
-        let hex = map_layout(Game::MAP_RADIUS).pixel_to_hex(x, y);
-        if Self::on_map(hex) {
-            self.click(hex);
+            Button::Bonus(action) => self.act(&action),
+            Button::EndTurn => self.act(&Action::EndTurn),
+            Button::Log => self.toggle_panel(Panel::Log),
+            Button::Details => self.toggle_panel(Panel::Details),
+            Button::Menu => self.system = if self.system == System::Closed { System::List } else { System::Closed },
+            Button::Restart => self.system = System::Confirm,
+            Button::Close | Button::CancelRestart => self.close_system(),
+            Button::ConfirmRestart => self.restart(),
         }
     }
 
-    /// A left click on `hex` in an expedition.
+    /// The use of a line of text with a click.
+    fn use_row(&mut self, click: Click) {
+        match click {
+            Click::Act(action) => self.act(&action),
+            Click::Ship(action) => self.ship_act(action),
+            Click::Select(choice) => {
+                self.selected = Some(choice);
+                self.say(format!("{choice}: click the mech (Esc cancels)."));
+            }
+            Click::Market => self.toggle_market(),
+            // The selection stays, so the player can click another mech.
+            Click::Locked { action, why } => self.say(format!("'{action}' is not legal now: {why}.")),
+        }
+    }
+
+    /// A left click on the point `(x, y)` of the window, in points.
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        let (x, y) = self.frame.to_pixels(x, y);
+        let hit = hud::hit(self, x, y);
+        if self.system != System::Closed {
+            return match hit {
+                Hit::Button(button) => self.press(button),
+                Hit::Blocked => {}
+                _ => self.close_system(),
+            };
+        }
+        if hit == Hit::Button(Button::Menu) {
+            return self.press(Button::Menu);
+        }
+        if self.intercept() {
+            return;
+        }
+        if let Some((area, rows)) = screen_rows(self) {
+            if let Some(click) = area.row_at(x, y).and_then(|row| rows.into_iter().nth(row)).and_then(|r| r.click) {
+                self.use_row(click);
+            }
+            return;
+        }
+        if self.focus.is_some() && !matches!(hit, Hit::Button(Button::Unit(_))) {
+            (self.focus, self.hud_dirty) = (None, true);
+        }
+        match hit {
+            Hit::Entry(i) => {
+                let entry = self.menu_now().and_then(|m| m.entries.into_iter().nth(i));
+                self.close_menu();
+                if let Some(entry) = entry {
+                    self.act(&entry.action);
+                }
+            }
+            // A click outside of the open menu only closes it.
+            _ if self.menu.is_some() => self.close_menu(),
+            Hit::Button(button) => self.press(button),
+            Hit::Row(click) => self.use_row(click),
+            Hit::Map(hex) => self.click(hex),
+            Hit::Blocked | Hit::Nothing => {}
+        }
+    }
+
+    /// The entries of the open radial menu.
+    fn menu_now(&self) -> Option<radial::Menu> {
+        let (game, hex) = (self.campaign.expedition()?, self.menu?);
+        Some(radial::menu(game, &View::from_game(game), hex))
+    }
+
+    /// A left click on `hex` in an expedition: the target of the card that waits for one, else the radial menu.
     pub fn click(&mut self, hex: Hex) {
         let Some(game) = self.campaign.expedition() else {
             return;
         };
-        let view = View::from_game(game);
-        let units: Vec<(u32, Hex)> = view.units.iter().map(|u| (u.id, u.pos)).collect();
-        // A far hex is the last choice: `go` toward it. The message then has the result or the reason.
-        let far = || far_move(view.active().map(|u| u.pos), hex).filter(|_| self.pending.is_none() && Self::on_map(hex));
-        match click_action(&legal_actions(game), &units, hex, self.pending).or_else(far) {
+        let Some(card) = self.pending else {
+            let _ = self.open_menu(hex);
+            return;
+        };
+        let units: Vec<(u32, Hex)> = View::from_game(game).units.iter().map(|u| (u.id, u.pos)).collect();
+        match target_action(&legal_actions(game), &units, hex, card) {
             Some(action) => self.act(&action),
-            None => self.say(match self.pending {
-                Some(card) => wrong_target(card, hex),
-                None => format!("Nothing to do at {hex}."),
-            }),
+            None => self.say(wrong_target(card, hex)),
+        }
+    }
+
+    /// A right click on the point `(x, y)` of the window, in points. It closes a menu, or cancels a card or a choice.
+    /// Without them, a right click on a hex does the default action.
+    pub fn right_click_at(&mut self, x: f32, y: f32) {
+        if self.intercept() {
+            return;
+        }
+        if self.menu.is_some() || self.pending.is_some() || self.selected.is_some() {
+            return self.key(Key::Cancel);
+        }
+        let (x, y) = self.frame.to_pixels(x, y);
+        if let Hit::Map(hex) = hud::hit(self, x, y) {
+            self.right_click(hex);
+        }
+    }
+
+    /// A right click on `hex` in an expedition: `attack` on an enemy, else `move` or `go`. When this action has a
+    /// warning or does not exist, the radial menu opens.
+    pub fn right_click(&mut self, hex: Hex) {
+        if self.open_menu(hex).is_err() {
+            return;
+        }
+        let entry = self.menu_now().and_then(|m| m.default_entry().filter(|e| e.warning.is_none()).cloned());
+        if let Some(entry) = entry {
+            self.act(&entry.action);
         }
     }
 
     /// A key press.
     pub fn key(&mut self, key: Key) {
-        if self.confirm_restart && key == Key::Restart {
-            *self = Session::new(self.seed);
-            self.say(format!("The campaign starts again with seed {}.", self.seed));
-            return;
+        if self.system == System::Confirm && key == Key::Restart {
+            return self.restart();
         }
         if self.intercept() || key == Key::Other {
+            return;
+        }
+        if key == Key::Cancel && self.menu.is_some() {
+            return self.close_menu();
+        }
+        let waits = self.pending.is_some() || self.selected.is_some();
+        if key == Key::Cancel && !waits && self.campaign.expedition().is_some() && (self.panel.is_some() || self.focus.is_some()) {
+            (self.panel, self.focus, self.hud_dirty) = (None, None, true);
             return;
         }
         let command = match self.campaign.expedition() {
@@ -357,9 +638,7 @@ impl Session {
                 Key::Restart => KeyCommand::Restart,
                 Key::Cancel => KeyCommand::Cancel,
                 _ => KeyCommand::Nothing(
-                    "This key works only in an expedition. Click a line with [click], or press P (planet), M (market) or L \
-                     (launch)."
-                        .to_string(),
+                    "This key works only in an expedition. Click a line with [click].".to_string(),
                 ),
             },
         };
@@ -367,15 +646,12 @@ impl Session {
             KeyCommand::Act(action) => self.act(&action),
             KeyCommand::AwaitTarget(card) => {
                 self.pending = Some(card);
+                self.menu = None;
                 self.say(target_prompt(card));
+                // The HUD shows the prompt as long as the card waits.
+                self.note = None;
             }
-            KeyCommand::Restart => {
-                self.confirm_restart = true;
-                self.say(format!(
-                    "Restart the campaign with seed {}? All progress is lost. Press R again to restart. Any other input cancels.",
-                    self.seed
-                ));
-            }
+            KeyCommand::Restart => (self.system, self.hud_dirty) = (System::Confirm, true),
             KeyCommand::Cancel => {
                 let waits = self.pending.is_some() || self.selected.is_some();
                 (self.pending, self.selected) = (None, None);
@@ -399,9 +675,36 @@ impl Session {
         self.campaign.expedition().expect("an expedition")
     }
 
-    /// Clicks the first row with this text on its screen position.
+    /// The rows of the ship, the market or the result. In an expedition: all rows of the details panel.
+    fn rows(&self) -> (crate::rows::TextArea, Vec<crate::panel::Line>) {
+        screen_rows(self).unwrap_or_else(|| {
+            let area = crate::rows::TextArea::panel(&self.frame, self.frame.right_column(true));
+            (area, crate::panel::panel_rows(self, &area))
+        })
+    }
+
+    /// Clicks the middle of `rect`, which is in pixels.
+    pub(crate) fn click_rect(&mut self, rect: crate::layout::Rect) {
+        let (x, y) = self.point_of(rect);
+        self.click_at(x, y);
+    }
+
+    /// The middle of `rect` in points.
+    pub(crate) fn point_of(&self, rect: crate::layout::Rect) -> (f32, f32) {
+        let middle = |start: i32, size: i32| (start as f32 + size as f32 / 2.0) / self.frame.sf;
+        (middle(rect.x, rect.w), middle(rect.y, rect.h))
+    }
+
+    /// Clicks a button of the HUD on its place.
+    pub(crate) fn click_button(&mut self, button: &Button) {
+        let hud = hud::build(self).expect("an expedition");
+        let widget = hud.widgets.iter().find(|w| w.button == *button).unwrap_or_else(|| panic!("no button {button:?}"));
+        self.click_rect(widget.rect);
+    }
+
+    /// Clicks the first row with this text on its screen position (not in an expedition).
     fn click_row(&mut self, text: &str) {
-        let (area, rows) = screen_rows(self);
+        let (area, rows) = screen_rows(self).expect("a screen with rows");
         let row = rows.iter().position(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no row '{text}' in {rows:#?}"));
         let (x, y) = area.row_pos(row);
         self.click_at(x as f32 + 20.0, (y + area.row_h / 2) as f32);
@@ -423,8 +726,21 @@ mod tests {
 
     #[test]
     fn options() {
-        let default = Options { seed: 1, screenshot: None, actions: None, market: false, card: None, sprites: false };
-        assert_eq!(Options::parse(args("")).unwrap(), default);
+        assert_eq!(Options::parse(args("")).unwrap(), Options { seed: 1, ..Options::default() });
+        let o = Options::parse(args("--screenshot a.png --size 1280x720 --menu 3,-2 --log")).unwrap();
+        assert_eq!((o.size, o.menu, o.panel), (Some((1280, 720)), Some(Hex::new(3, -2)), Some(Panel::Log)));
+        assert_eq!(Options::parse(args("--details")).unwrap().panel, Some(Panel::Details));
+        for (bad, text) in [
+            ("--size 1280x720", "--size works only with --screenshot PATH"),
+            ("--screenshot a.png --size 1280", "--size needs WxH"),
+            ("--screenshot a.png --size 10x10", "--size needs WxH"),
+            ("--menu 3", "--menu needs a hex Q,R, not '3'"),
+            ("--menu", "--menu needs a value"),
+            ("--log --details", "only one of --log and --details can be open"),
+        ] {
+            let err = Options::parse(args(bad)).unwrap_err();
+            assert!(err.starts_with(text), "{err}");
+        }
         assert!(Options::parse(args("--sprites --screenshot /tmp/bb.png")).unwrap().sprites);
         assert!(Options::parse(args("--sprites")).unwrap_err().starts_with("--sprites works only with --screenshot PATH"));
         let o = Options::parse(args("--seed 4 --market --screenshot /tmp/bb.png --actions a.txt")).unwrap();
@@ -499,9 +815,9 @@ mod tests {
         assert_eq!(s.known_rocks, View::from_game(s.game()).rocks());
         // L does nothing in an expedition. A click on the line launches too.
         s.key(Key::Launch);
-        assert!(s.message.starts_with("L (launch) works only on the ship"), "{}", s.message);
+        assert!(s.message.starts_with("Launch works only on the ship"), "{}", s.message);
         let mut s = Session::new(4);
-        s.click_row("[key L] launch");
+        s.click_row("[click] launch");
         assert_eq!(s.screen(), Screen::Expedition);
     }
 
@@ -555,10 +871,11 @@ mod tests {
         assert_eq!(s.campaign.snapshot(), before);
     }
 
-    /// All rows of the current screen fit, and no row is cut.
+    /// All rows of the current screen fit, and no row is cut. The details panel of an expedition scrolls.
     fn assert_fits(s: &Session) {
-        let (area, rows) = screen_rows(s);
-        assert!(rows.len() <= area.max_rows() && rows.iter().all(|r| r.text.chars().count() <= area.cols()));
+        let (area, rows) = s.rows();
+        assert!(s.screen() == Screen::Expedition || rows.len() <= area.max_rows());
+        assert!(rows.iter().all(|r| r.text.chars().count() <= area.cols()));
         assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
     }
 
@@ -627,7 +944,7 @@ mod tests {
     #[test]
     fn the_ship_screen_researches_and_fits_the_escape_device_and_v_uses_it() {
         let mut s = Session::new(1);
-        let row = |s: &Session, part: &str| screen_rows(s).1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
+        let row = |s: &Session, part: &str| s.rows().1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
         // Before the analysis the research shows with its reason.
         assert!(row(&s, "  -     research escape ").is_some_and(|r| r.contains("1 mineral")));
         assert!(row(&s, "Not legal: it needs 'analyse minerals' first").is_some());
@@ -643,12 +960,12 @@ mod tests {
         s.key(Key::Launch);
         for name in ["Ada", "Cog"] {
             assert_fits(&s);
-            assert!(row(&s, "key V ").is_some_and(|r| r.contains("escape (1 AP)")), "{name}");
+            assert!(row(&s, " escape (1 AP)").is_some(), "{name}");
             s.key(Key::Escape);
             assert!(s.message.starts_with(&format!("{name} escapes from ")), "{}", s.message);
         }
-        // Brask has no device: no key in the panel, and the key gives the reason.
-        assert!(row(&s, "key V ").is_none() && row(&s, "Escaped: 2").is_some());
+        // Brask has no device: no action in the panel, and the key gives the reason.
+        assert!(row(&s, " escape (1 AP)").is_none() && row(&s, "Escaped: 2").is_some());
         s.key(Key::Escape);
         assert!(s.message.starts_with("Escape works only when the mech has the escape device"), "{}", s.message);
         while s.screen() == Screen::Expedition {
@@ -676,7 +993,7 @@ mod tests {
     #[test]
     fn the_ship_screen_researches_springs_and_the_seismograph() {
         let mut s = Session::new(1);
-        let row = |s: &Session, part: &str| screen_rows(s).1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
+        let row = |s: &Session, part: &str| s.rows().1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
         assert_fits(&s);
         assert!(row(&s, "  -     research springs ").is_some_and(|r| r.contains("1 bio material")));
         assert!(row(&s, "  -     research seismograph ").is_some_and(|r| r.contains("2 minerals")));
@@ -699,7 +1016,7 @@ mod tests {
         s.key(Key::Launch);
         assert_fits(&s);
         let pos = s.game().apex_sign().unwrap().pos.unwrap();
-        let text = screen_rows(&s).1.iter().map(|r| r.text.trim().to_string()).collect::<Vec<_>>().join(" ");
+        let text = s.rows().1.iter().map(|r| r.text.trim().to_string()).collect::<Vec<_>>().join(" ");
         assert!(text.contains(&format!(", seismograph: at {pos})")), "{text}");
         let clicked = assert_every_ship_action_has_a_click(
             "analyse minerals\nresearch seismograph\nanalyse bio\nresearch springs\nfit springs 1\nlaunch\nextract\nextract\nextract",
@@ -791,7 +1108,7 @@ mod tests {
     /// The row of `select <planet>` on the ship screen.
     fn planet_row(s: &Session, planet: Planet) -> crate::panel::Line {
         let text = format!(" select {planet} ");
-        let mut rows = screen_rows(s).1.into_iter().filter(|r| r.text.contains(&text));
+        let mut rows = s.rows().1.into_iter().filter(|r| r.text.contains(&text));
         let row = rows.next().unwrap_or_else(|| panic!("no row of {planet}"));
         assert!(rows.next().is_none(), "one row for each planet");
         row
@@ -827,11 +1144,11 @@ mod tests {
         assert_eq!(s.game().planet(), Planet::Fumefen);
         // P does nothing in an expedition.
         s.key(Key::Planet);
-        assert!(s.message.starts_with("P (planet) works only on the ship"), "{}", s.message);
+        assert!(s.message.starts_with("The selection of a planet works only on the ship"), "{}", s.message);
         for _ in 0..3 {
             s.key(Key::Extract);
         }
-        assert!(screen_rows(&s).1.iter().any(|r| r.text.contains("Planet: Fume Fen.   Pay: ")));
+        assert!(s.rows().1.iter().any(|r| r.text.contains("Planet: Fume Fen.   Pay: ")));
         s.key(Key::Other);
         assert_fits(&s);
     }
@@ -853,9 +1170,9 @@ mod tests {
         for _ in 0..2 {
             s.key(Key::Market);
             assert_eq!(s.screen(), Screen::Market);
-            s.click_row("[key M] ship");
+            s.click_row("[click] ship");
             assert_eq!(s.screen(), Screen::Ship);
-            s.click_row("[key M] market");
+            s.click_row("[click] market");
             assert_eq!(s.screen(), Screen::Market);
             s.key(Key::Market);
             assert_eq!(s.screen(), Screen::Ship);
@@ -880,7 +1197,7 @@ mod tests {
         s.key(Key::Launch);
         assert_eq!(s.screen(), Screen::Expedition);
         s.key(Key::Market);
-        assert!(s.message.starts_with("M (market) works only on the ship"), "{}", s.message);
+        assert!(s.message.starts_with("The market works only on the ship"), "{}", s.message);
         assert!(s.open_market().is_err());
         for _ in 0..3 {
             s.key(Key::Extract);
@@ -908,13 +1225,13 @@ mod tests {
         assert_eq!(s.campaign.stock().minerals, 1);
         // The line of the roster.
         let mut s = Session::new(1);
-        s.click_row("[key M] market");
+        s.click_row("[click] market");
         s.click_row("[click] hire sabeth");
         s.click_row("[3] Cog");
         assert!(s.message.starts_with("Sabeth [3] joins the squad"), "{}", s.message);
         assert!(s.campaign.is_hired(Pilot::Sabeth));
         let row = |s: &Session, start: &str| {
-            screen_rows(s).1.into_iter().find(|r| r.text.starts_with(start)).unwrap_or_else(|| panic!("no '{start}'")).text
+            s.rows().1.into_iter().find(|r| r.text.starts_with(start)).unwrap_or_else(|| panic!("no '{start}'")).text
         };
         assert!(row(&s, "[3] Sabeth").contains(" tinker   trait: mechanic "), "{}", row(&s, "[3] Sabeth"));
         // The ship screen shows the mech and the trait too.
@@ -960,7 +1277,7 @@ mod tests {
                 s.key(Key::Extract);
             }
             assert_eq!(s.screen(), Screen::Result);
-            let (_, rows) = screen_rows(&s);
+            let (_, rows) = s.rows();
             assert!(rows.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT in round 1: 3 squad units")), "{rows:#?}");
             if by_click {
                 s.click_at(800.0, 450.0);
@@ -968,13 +1285,13 @@ mod tests {
                 s.key(Key::Other);
             }
             assert_eq!(s.screen(), Screen::Ship);
-            assert!(screen_rows(&s).1.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT")));
+            assert!(s.rows().1.iter().any(|r| r.text.starts_with("Expedition 1: RETREAT")));
             s.key(Key::Launch);
             assert_eq!(s.screen(), Screen::Expedition);
             assert_eq!(s.game().seed(), s.campaign.expedition_seed(2));
             // The rocks of the first map are forgotten.
             assert_eq!(s.known_rocks, View::from_game(s.game()).rocks());
-            assert!(screen_rows(&s).1[0].text.contains("expedition 2"));
+            assert!(s.rows().1[0].text.contains("expedition 2"));
         }
     }
 
@@ -984,7 +1301,7 @@ mod tests {
         s.apply_all(&lines("analyse minerals\nlaunch\nend_turn")).unwrap();
         let before = s.campaign.snapshot();
         s.key(Key::Restart);
-        assert!(s.message.starts_with("Restart the campaign with seed 1?"), "{}", s.message);
+        assert_eq!(s.system, System::Confirm);
         assert_eq!(s.campaign.snapshot(), before);
         // Any other input only cancels: end_turn and a click do not act. Then one R asks again.
         s.key(Key::EndTurn);
@@ -999,7 +1316,7 @@ mod tests {
     }
 
     #[test]
-    fn each_offered_bonus_has_a_key_and_a_click() {
+    fn each_offered_bonus_has_a_key_and_a_button() {
         // Everybody waits until round 8: the blight gives each unit mutation 3 and an offer.
         let with_offer = || {
             let mut s = Session::flying(1);
@@ -1014,13 +1331,12 @@ mod tests {
         assert_eq!(offer.len(), 3);
         for (i, info) in offer.iter().enumerate() {
             let key = info.action.trim_start_matches("mutate ");
-            // The panel shows the key and the full effect.
-            let name = ["Q", "W", "T"][i];
-            let line = format!("key {name}  {}: {}", info.action, info.description);
+            // The panel shows the full effect.
+            let line = format!("[click]  {}: {}", info.action, info.description);
             assert!(crate::panel::panel_lines(&start).iter().any(|l| l.text == line), "{line}");
             let (mut by_key, mut by_click) = (with_offer(), with_offer());
             by_key.key(Key::Mutate(i + 1));
-            by_click.click_row(&format!("key {name}  mutate "));
+            by_click.click_button(&Button::Bonus(Action::parse(&info.action).unwrap()));
             assert_eq!(by_key.campaign.snapshot(), by_click.campaign.snapshot());
             assert!(by_key.message.contains(" mutates: "), "{}", by_key.message);
             let state = by_key.game().snapshot();
@@ -1044,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn click_moves_the_active_unit() {
+    fn a_right_click_moves_the_active_unit() {
         let mut s = Session::flying(1);
         let to = legal_actions(s.game())
             .into_iter()
@@ -1055,20 +1371,20 @@ mod tests {
             .expect("a move");
         s.dirty = false;
         // A click on the screen point of the hex.
-        let (x, y) = map_layout(Game::MAP_RADIUS).hex_center(to);
-        s.click_at(x as f32, y as f32);
+        let (x, y) = s.point_of(s.frame.map_layout().sprite_box(to));
+        s.right_click_at(x, y);
         assert!(s.dirty);
         assert!(s.message.starts_with("Ada moves to "), "{}", s.message);
         assert_eq!(View::from_game(s.game()).unit(1).unwrap().pos, to);
-        // A click on a hex with nothing to do changes nothing.
+        // A click off the map changes nothing.
         let before = s.game().events().len();
         s.click(Hex::new(40, 40));
-        assert_eq!(s.message, "Nothing to do at (40, 40).");
-        assert_eq!(s.game().events().len(), before);
+        s.right_click(Hex::new(40, 40));
+        assert_eq!((s.menu, s.game().events().len()), (None, before));
     }
 
     #[test]
-    fn a_click_on_a_far_hex_does_go() {
+    fn a_right_click_on_a_far_hex_does_go() {
         // The nearest visible hex 2 steps away that `go` accepts, on the first seed that has one.
         let near = Hex::new(0, 0).neighbors();
         let two_steps = near.iter().flat_map(|h| h.neighbors()).filter(|h| h.distance(Hex::new(0, 0)) == 2);
@@ -1077,25 +1393,28 @@ mod tests {
             .find(|h| Session::flying(1).campaign.expedition_act(&Action::Go { to: *h }).is_ok())
             .expect("a hex for go");
         let (mut clicked, mut text) = (Session::flying(1), Session::flying(1));
-        let (x, y) = map_layout(Game::MAP_RADIUS).hex_center(to);
-        clicked.click_at(x as f32, y as f32);
+        let (x, y) = clicked.point_of(clicked.frame.map_layout().sprite_box(to));
+        clicked.right_click_at(x, y);
         text.apply_all(&[format!("go {} {}", to.q, to.r)]).unwrap();
         assert!(clicked.message.starts_with(&format!("Ada goes toward {to}")), "{}", clicked.message);
         assert_eq!((&clicked.message, clicked.campaign.snapshot()), (&text.message, text.campaign.snapshot()));
         // An adjacent hex still gives a move, also when a far hex gives go.
         let mut s = Session::flying(1);
         let step = near.into_iter().find(|h| legal_actions(s.game()).contains(&Action::Move { to: *h })).unwrap();
-        s.click(step);
+        s.right_click(step);
         assert!(s.message.starts_with(&format!("Ada moves to {step}")), "{}", s.message);
-        // A hex that go does not accept: the last line has the reason, and nothing changes.
+        // A hex that go does not accept: the menu has the reason, and nothing changes.
         let mut s = Session::flying(1);
         let view = View::from_game(s.game());
         let sites: Vec<Hex> = [view.wreck_marks(), view.cache_marks(), view.pod_marks()].concat();
         let unseen = view.tiles.iter().find(|t| t.visibility == "unseen" && !sites.contains(&t.hex())).unwrap().hex();
         let before = s.campaign.snapshot();
-        s.click(unseen);
-        assert!(s.message.contains(&format!("{unseen} has not been seen yet")), "{}", s.message);
+        s.right_click(unseen);
+        let (_, why) = s.menu_now().and_then(|m| m.reason).expect("a reason");
+        assert!(why.contains(&format!("{unseen} has not been seen yet")), "{why}");
         assert_eq!(s.campaign.snapshot(), before);
+        s.key(Key::Cancel);
+        assert_eq!(s.menu, None);
         // With a card that waits for a target, a far click does not walk.
         s.pending = Some(Card::Jab);
         s.click(to);
@@ -1113,14 +1432,16 @@ mod tests {
         let at = unseen_pod(&s).unwrap();
         s.key(Key::Absorb);
         assert!(s.message.starts_with("Absorb works only on a full blight pod (*)"), "{}", s.message);
-        s.click(at);
+        s.right_click(at);
         assert!(s.message.contains(&format!(" goes toward {at}")), "{}", s.message);
         for _ in 0..40 {
             if legal_actions(s.game()).contains(&Action::Absorb) {
                 break;
             }
             let events = s.game().events().len();
-            s.click(at);
+            // An action with a warning only opens the menu.
+            s.right_click(at);
+            s.menu = None;
             if s.game().events().len() == events {
                 s.key(Key::EndTurn);
             }
@@ -1141,7 +1462,9 @@ mod tests {
                 break;
             }
             let events = s.game().events().len();
-            s.click(at);
+            // An action with a warning only opens the menu.
+            s.right_click(at);
+            s.menu = None;
             if s.game().events().len() == events {
                 s.key(Key::EndTurn);
             }
@@ -1160,9 +1483,9 @@ mod tests {
         let before = active(&s);
         let uses = before.items[0].uses;
         let slot = before.hand().len() + 1;
-        // The panel names the same key.
-        let (_, rows) = screen_rows(&s);
-        assert!(rows.iter().any(|r| r.text.starts_with(&format!("key {slot} ")) && r.text.contains("play surge")), "{rows:#?}");
+        // The panel has the action.
+        let (_, rows) = s.rows();
+        assert!(rows.iter().any(|r| r.text.starts_with("click ") && r.text.contains("play surge")), "{rows:#?}");
         for left in (0..uses).rev() {
             s.key(Key::Slot(slot));
             let unit = active(&s);
@@ -1299,7 +1622,7 @@ mod tests {
                 Action::Move { to } if to.distance(Hex::new(0, 0)) > here.distance(Hex::new(0, 0)) => Some(to),
                 _ => None,
             });
-            s.click(to.expect("a move away from (0, 0)"));
+            s.right_click(to.expect("a move away from (0, 0)"));
         }
         assert!(s.known_rocks.is_superset(&start));
         // Three hexes from (0, 0) is off the landing zone: X does nothing.

@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-25 09:16 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-25 16:58 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-25 09:16: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🔴 **STOPPED** at 2026-12-25 16:58: cycle 0040 stopped: the logic lead gave no next steps:
 
-**Next step:** Slice 24: add apex tracks, and make three texts clear
+**Next step:** UI 1: a larger window, a radial menu, a short HUD and a log that opens and closes
 
-**This run:** started 2026-12-25 04:44, 1 cycles finished, usage $9.15 of $40, time 4 h 32 min of 8 h.  
+**This run:** started 2026-12-25 10:51, 0 cycles finished, usage $0.00 of $40, time 6 h 06 min of 8 h.  
 **Today:** usage $29.71.  
-**Subscription:** session 25% (resets 2026-12-25 13:50, threshold 85%), week 68% (resets 2026-12-29 04:00, threshold 90%). Measured 09:16.
+**Subscription:** session 32% (resets 2026-12-25 13:50, threshold 85%), week 69% (resets 2026-12-29 04:00, threshold 90%). Measured 10:51.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0040 | 2026-12-25 10:51 | running | … | $0.00 (1x) ⚠ | $0.00 | $0.00 | **$0.00** |  |
 | 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
 | 0038 | 2026-12-25 04:17 | 26 min | ok | $8.45 (1x) | $1.09 | $0.55 | **$10.09** | Slice 23: add blight pods as a chosen source of mutation, and fix four small problems |
 | 0037 | 2026-12-25 03:52 | 25 min | ok | $8.59 (1x) | $1.31 | $0.57 | **$10.47** | Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts |
@@ -25,13 +26,12 @@ _Updated 2026-12-25 09:16 (local time on the dev PC). Written by the harness; do
 | 0031 | 2026-12-24 12:52 | 22 min | ok | $7.80 (1x) | $1.36 | $0.81 | **$9.97** | Slice 16: start MVP 4 with the missing sprites, fix the batch turn bug and ease the first hunt |
 | 0030 | 2026-12-24 08:44 | 21 min | ok | $6.78 (1x) | $1.52 | $0.79 | **$9.09** | Slice 15: mission selection with three planets and two new apex monsters |
 | 0029 | 2026-12-24 08:26 | 18 min | ok | $3.81 (1x) | $1.15 | $0.76 | **$5.71** | Slice 14: the black market with new mechs and new pilots, in text mode and window mode |
-| 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-25 | 3 | $29.71 | 1 h 23 min | 4 h 07 min |
+| 2026-12-25 | 3 | $29.71 | 2 h 06 min | 4 h 07 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |
@@ -44,13 +44,13 @@ _Updated 2026-12-25 09:16 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 18 | $124.95 | 58% | 16 min |
+| builder | claude-opus-5-6 / medium | 19 | $124.95 | 58% | 17 min |
 | builder | not recorded (before the ledger) | 3 | $21.75 | 10% | 16 min |
 | builder | opus / medium | 3 | $13.83 | 6% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 18 | $11.84 | 5% | 2 min |
+| logic-lead | claude-sonnet-5-6 / high | 19 | $11.84 | 5% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 7% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 0% | 2 min |
-| player | haiku / low | 84 | $24.78 | 11% | 2 min |
+| player | haiku / low | 88 | $24.78 | 11% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---

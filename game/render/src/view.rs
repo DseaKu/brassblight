@@ -27,6 +27,8 @@ pub struct UnitView {
     pub ap: u32,
     pub max_ap: u32,
     pub speed: u32,
+    #[serde(default)]
+    pub damage: u32,
     pub range: u32,
     pub active: bool,
     pub cards: Option<CardsView>,
@@ -189,6 +191,9 @@ pub struct ThreatView {
     pub roaming: bool,
     pub move_to: Option<Hex>,
     pub target: Option<u32>,
+    /// One hit takes all HP of the target. False in older JSON states without it.
+    #[serde(default)]
+    pub lethal: bool,
     pub in_range: Vec<InRangeView>,
     /// The hex of the steam trap that stops this enemy before it attacks. `None` in older JSON states without it.
     #[serde(default)]

@@ -2,7 +2,7 @@
 //! manifest status. It shows no game state.
 
 use crate::layout::Rect;
-use crate::{MARGIN, SCREEN_H, SCREEN_W};
+use crate::{Frame, MARGIN};
 use brassblight_sprites::{ids, manifest, style};
 
 /// The number of sprites in one row of the sheet.
@@ -29,13 +29,13 @@ impl SheetCell {
     }
 }
 
-/// All sprites in the order of `sprites::ALL`, at the largest whole-number scale that fits on the screen.
+/// All sprites in the order of `sprites::ALL`, at the largest whole-number scale that fits on `frame`.
 /// An error when the manifest is not valid or has no entry for a sprite.
-pub fn sheet_cells() -> Result<Vec<SheetCell>, String> {
+pub fn sheet_cells(frame: &Frame) -> Result<Vec<SheetCell>, String> {
     let manifest = manifest()?;
     let ids: Vec<&'static str> = ids().collect();
     let rows = (ids.len() as i32 + COLUMNS - 1) / COLUMNS;
-    let (cell_w, cell_h) = ((SCREEN_W - MARGIN) / COLUMNS, (SCREEN_H - MARGIN) / rows.max(1));
+    let (cell_w, cell_h) = ((frame.w - MARGIN) / COLUMNS, (frame.h - MARGIN) / rows.max(1));
     let (w, h) = (style().sprite_width as i32, style().sprite_height as i32);
     let scale = ((cell_w - MARGIN) / w).min((cell_h - MARGIN - 2 * SHEET_LINE_H) / h).max(1);
     ids.into_iter()
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn the_sheet_has_each_sprite_with_its_status() {
-        let cells = sheet_cells().unwrap();
+        let cells = sheet_cells(&Frame::default()).unwrap();
         let expected: Vec<&str> = sprites::ALL.iter().map(|(id, _)| *id).collect();
         assert_eq!(cells.iter().map(|c| c.id).collect::<Vec<_>>(), expected);
         for entry in manifest().unwrap() {
@@ -69,12 +69,13 @@ mod tests {
 
     #[test]
     fn the_sprites_and_texts_are_large_and_separate() {
-        let cells = sheet_cells().unwrap();
+        let frame = Frame::default();
+        let cells = sheet_cells(&frame).unwrap();
         // The sprite with its two text lines.
         let boxes: Vec<Rect> = cells.iter().map(|c| Rect { h: c.text_pos(2).1 - c.sprite.y, ..c.sprite }).collect();
         for (i, (cell, b)) in cells.iter().zip(&boxes).enumerate() {
             assert!(cell.sprite.w % 16 == 0 && cell.sprite.w == cell.sprite.h && cell.sprite.w >= 8 * 16, "{cell:?}");
-            assert!(b.x >= 0 && b.y >= 0 && b.x + b.w <= SCREEN_W && b.y + b.h <= SCREEN_H, "{cell:?}");
+            assert!(frame.rect().contains(b), "{cell:?}");
             assert!(boxes[..i].iter().all(|other| !b.overlaps(other)), "{cell:?}");
         }
     }

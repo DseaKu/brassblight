@@ -1,7 +1,7 @@
 //! The ship screen and the result screen as rows of text. All data and reasons come from `Campaign`.
 
 use crate::panel::{Click, Line, Style};
-use crate::rows::{TextArea, cut_rows, wrap_lines};
+use crate::rows::{FULL_COLS, TextArea, cut_rows, wrap_lines};
 use crate::session::{Choice, Session};
 use brassblight_core::campaign::{ExpeditionReport, FIT_COST};
 use brassblight_core::gear::{SLOTS, ship_upgrade_keys, upgrade_keys};
@@ -44,7 +44,7 @@ pub(crate) fn action_lines(hint: &str, action: &str, cost: &str, text: &str, cli
     let line = |hint: &str| format!("{hint:<8}{action:<24}{cost:<28}{text}");
     if let Click::Locked { why, .. } = &click {
         let one = format!("{}   Not legal: {why}.", line("  -"));
-        if one.chars().count() <= TextArea::full().cols() {
+        if one.chars().count() <= FULL_COLS {
             return vec![Line { click: Some(click), ..Line::new(one, Style::Dim) }];
         }
         let why = format!("{:<8}Not legal: {why}.", "");
@@ -157,7 +157,7 @@ fn planet_lines(campaign: &Campaign) -> Vec<Line> {
 /// The line of `launch`.
 pub(crate) fn launch_lines(infos: &[ShipActionInfo]) -> Vec<Line> {
     let launch = infos.iter().filter(|i| i.action == ShipAction::Launch.to_string());
-    launch.flat_map(|i| action_lines("[key L]", &i.action, &i.cost, &i.description, click_for(i))).collect()
+    launch.flat_map(|i| action_lines("[click]", &i.action, &i.cost, &i.description, click_for(i))).collect()
 }
 
 fn ship_lines(session: &Session) -> Vec<Line> {
@@ -175,7 +175,7 @@ fn ship_lines(session: &Session) -> Vec<Line> {
     let upgrades = ship_upgrade_keys(campaign.ship_upgrades());
     out.push(Line::new(format!("STOCK: {}   SHIP UPGRADES: {upgrades}", campaign.stock()), Style::Accent));
     out.extend(roster_lines(session));
-    out.push(Line::new("PLANETS (the planet of the next launch; P selects the next open planet)", Style::Heading));
+    out.push(Line::new("PLANETS (the planet of the next launch; click a planet)", Style::Heading));
     out.extend(planet_lines(campaign));
 
     let plain = |verb: &str| -> Vec<Line> {
@@ -195,7 +195,7 @@ fn ship_lines(session: &Session) -> Vec<Line> {
     }
     out.push(Line::new("MARKET AND LAUNCH", Style::Heading));
     let text = "Open the black market: new mechs and new pilots.";
-    out.extend(action_lines("[key M]", "market", "nothing", text, Click::Market));
+    out.extend(action_lines("[click]", "market", "nothing", text, Click::Market));
     out.extend(launch_lines(&infos));
     out
 }
@@ -225,6 +225,6 @@ pub fn result_rows(session: &Session, area: &TextArea) -> Vec<Line> {
     for e in &events[events.len().saturating_sub(RESULT_EVENTS)..] {
         lines.push(Line::new(format!("{} {}", e.tag(), e.text), Style::Dim));
     }
-    lines.push(Line::new("Press a key or click to open the ship screen.", Style::Heading).kept());
+    lines.push(Line::new("Click to open the ship screen.", Style::Heading).kept());
     with_message(&lines, session, area)
 }
