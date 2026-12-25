@@ -6,12 +6,15 @@
 //! camera of the map (`camera`), the hex-to-pixel maths (`layout`), the simple shapes of the HUD (`paint`), the HUD of an expedition (`hud`), the
 //! radial menu (`radial`), the log (`log_view`), the input mapping (`input`), the session that applies input to the
 //! campaign (`session`), the text of the details panel (`panel`), the places on the ship (`areas`), the ship screen
-//! and the result view (`ship`), the market (`market`), the text rows of the panels (`rows`), the view of the JSON
+//! and the result view (`ship`), the market (`market`), the playback of the last action (`anim`), the help screen
+//! (`help`), the tips of the first expedition (`tips`), the text rows of the panels (`rows`), the view of the JSON
 //! state (`view`) and the sprite sheet for the human review (`sheet`). The Bevy app is in `main.rs`.
 
+pub mod anim;
 pub mod areas;
 pub mod camera;
 pub mod frame;
+pub mod help;
 pub mod hud;
 pub mod input;
 pub mod layout;
@@ -24,6 +27,7 @@ pub mod rows;
 pub mod session;
 pub mod sheet;
 pub mod ship;
+pub mod tips;
 pub mod view;
 
 pub use frame::Frame;

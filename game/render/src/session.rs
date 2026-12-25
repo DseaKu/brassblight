@@ -3,6 +3,7 @@
 //! `right_click_at`, `wheel` and `key`; every change of the state goes through `Campaign::ship_act` and
 //! `Campaign::expedition_act`, exactly as in the text mode.
 
+use crate::anim::{Before, Playback, Timeline};
 use crate::areas::{Tile, ship_frame};
 use crate::camera::Camera;
 use crate::frame::Frame;
@@ -11,13 +12,14 @@ use crate::input::{Key, KeyCommand, key_command, slot_of, target_action, target_
 use crate::layout::Layout;
 use crate::radial::{self, EntryAction};
 use crate::ship::{not_now, tile_menu, ui_message};
+use crate::tips::Tips;
 use crate::view::{View, legal_actions, squad_sprite};
 use brassblight_core::{Action, Campaign, Card, Game, Hex, ShipAction};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// Command-line options.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     pub seed: u64,
     /// Render the state to this PNG file, then exit (no window).
@@ -40,10 +42,17 @@ pub struct Options {
     pub panel: Option<Panel>,
     /// Show the full map: the smallest scale.
     pub overview: bool,
+    /// Draw the playback of the last action at this time in seconds. Only with `screenshot`.
+    pub anim: Option<f32>,
+    /// Open the help screen (after the actions).
+    pub help_screen: bool,
+    /// Show the tip that the player sees after the actions. Only with `screenshot`; the window always has the tips.
+    pub tips: bool,
 }
 
 pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--card KEY] [--menu Q,R] \
-                         [--ship-menu KEY] [--log | --details] [--overview] [--screenshot PATH [--size WxH] [--sprites]]";
+                         [--ship-menu KEY] [--log | --details] [--overview] [--help-screen] \
+                         [--screenshot PATH [--size WxH] [--anim SECONDS] [--tips] [--sprites]]";
 
 /// Two whole numbers with `sep` between them, for example `3,-2`.
 fn pair(text: &str, sep: char) -> Option<(i32, i32)> {
@@ -73,6 +82,13 @@ impl Options {
                 }
                 "--sprites" => opts.sprites = true,
                 "--overview" => opts.overview = true,
+                "--help-screen" => opts.help_screen = true,
+                "--tips" => opts.tips = true,
+                "--anim" => {
+                    let v = value()?;
+                    let seconds = v.parse().ok().filter(|s: &f32| s.is_finite() && *s >= 0.0);
+                    opts.anim = Some(seconds.ok_or_else(|| format!("--anim needs seconds from 0 on, not '{v}'. {USAGE}"))?);
+                }
                 "--size" => {
                     let v = value()?;
                     let size = pair(&v, 'x').filter(|(w, h)| (320..=8192).contains(w) && (200..=8192).contains(h));
@@ -104,8 +120,10 @@ impl Options {
         if opts.sprites && opts.screenshot.is_none() {
             return Err(format!("--sprites works only with --screenshot PATH. {USAGE}"));
         }
-        if opts.size.is_some() && opts.screenshot.is_none() {
-            return Err(format!("--size works only with --screenshot PATH. {USAGE}"));
+        for (name, given) in [("--size", opts.size.is_some()), ("--anim", opts.anim.is_some()), ("--tips", opts.tips)] {
+            if given && opts.screenshot.is_none() {
+                return Err(format!("{name} works only with --screenshot PATH. {USAGE}"));
+            }
         }
         Ok(opts)
     }
@@ -207,6 +225,14 @@ pub struct Session {
     /// The unit that the player looks for on the map.
     pub focus: Option<u32>,
     pub system: System,
+    /// The help screen is open. It takes all inputs.
+    pub help: bool,
+    /// The tips of the first expedition.
+    pub tips: Tips,
+    /// True when each action starts a playback of its cues. False for the actions of a file.
+    pub animate: bool,
+    /// The playback of the last action. The action itself is done already. The next input only finishes the playback.
+    pub playback: Option<Playback>,
     /// The last message when it is not an event, for example the reason of a rejection.
     pub note: Option<String>,
     /// The seconds in which the last events and the note still show.
@@ -251,6 +277,10 @@ impl Session {
             scroll: 0,
             focus: None,
             system: System::Closed,
+            help: false,
+            tips: Tips::default(),
+            animate: false,
+            playback: None,
             note: None,
             toast: 0.0,
             wheel_rest: 0.0,
@@ -319,7 +349,7 @@ impl Session {
     /// A mouse button goes down at `(x, y)`, in points. On the map the session waits for `mouse_up`: only then it is
     /// clear if this is a click or a drag. On the HUD, a menu and the ship the left button works at once.
     pub fn mouse_down(&mut self, button: Grab, x: f32, y: f32) {
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.skip() {
             return;
         }
         let at = self.frame.to_pixels(x, y);
@@ -367,8 +397,8 @@ impl Session {
             return;
         }
         self.pointer = pointer;
-        // No tooltip and no hover ring while the map moves.
-        let pointed = pointer.filter(|_| !self.dragging());
+        // No tooltip and no hover ring while the map moves and during a playback.
+        let pointed = pointer.filter(|_| !self.dragging() && self.playback.is_none());
         let hit = pointed.map_or(Hit::Nothing, |(x, y)| hud::hit(self, x, y));
         if hit != self.hit {
             self.hit = hit;
@@ -384,12 +414,60 @@ impl Session {
         }
     }
 
-    /// The time goes on by `seconds`: the last events disappear after some time.
+    /// The time goes on by `seconds`: the playback, and then the last events disappear after some time.
     pub fn tick(&mut self, seconds: f32) {
+        if let Some(playback) = &mut self.playback {
+            let old = playback.hud_state();
+            playback.time += seconds;
+            self.hud_dirty |= playback.hud_state() != old;
+            if playback.time >= playback.timeline.total() {
+                self.skip();
+            }
+            return;
+        }
         if self.toast > 0.0 {
             self.toast -= seconds;
             self.hud_dirty |= self.toast <= 0.0;
         }
+    }
+
+    /// Finishes the playback of the last action: the window shows the state after it. True when there was one.
+    fn skip(&mut self) -> bool {
+        let Some(playback) = self.playback.take() else { return false };
+        self.dirty = true;
+        if let Some(hex) = playback.center {
+            self.center_on(hex);
+        }
+        self.update_tips();
+        true
+    }
+
+    /// Puts the playback of the last action at the time `seconds`, for a screenshot. An error without a playback.
+    pub fn show_playback(&mut self, seconds: f32) -> Result<(), String> {
+        let playback = self.playback.as_mut().ok_or("the last action has no visible effect, or another option ended it")?;
+        playback.time = seconds;
+        if seconds >= playback.timeline.total() {
+            self.skip();
+        }
+        (self.dirty, self.hud_dirty) = (true, true);
+        Ok(())
+    }
+
+    /// Adds the tips for the current state. Only the first expedition of the campaign has tips.
+    pub fn update_tips(&mut self) {
+        let first = self.campaign.expedition().filter(|_| self.tips.on && self.campaign.reports().is_empty());
+        self.tips.update(first.map(View::from_game).as_ref());
+        self.hud_dirty = true;
+    }
+
+    /// Opens the help screen. An open radial menu and the menu of the button `Menu` close.
+    pub fn open_help(&mut self) {
+        (self.help, self.menu, self.tile_menu, self.system) = (true, None, None, System::Closed);
+        self.hud_dirty = true;
+    }
+
+    fn close_help(&mut self) {
+        (self.help, self.hud_dirty) = (false, true);
     }
 
     /// True while the last events and the note show.
@@ -400,7 +478,7 @@ impl Session {
     /// The mouse wheel turns; more than 0 is up. Over the open panel it scrolls by `rows` rows. Over the map it changes
     /// the scale by `steps` steps. Over the other parts of the HUD it does nothing.
     pub fn wheel(&mut self, rows: f32, steps: f32) {
-        let Some((x, y)) = self.pointer.filter(|_| self.system == System::Closed) else { return };
+        let Some((x, y)) = self.pointer.filter(|_| self.system == System::Closed && !self.help) else { return };
         if !hud::on_map(self, x, y) {
             return self.scroll_panel(rows, x, y);
         }
@@ -550,8 +628,11 @@ impl Session {
 
     /// Changes the campaign with `act`. Shows the result as the message and selects the screen.
     fn run(&mut self, act: impl FnOnce(&mut Campaign) -> Result<String, String>) -> Result<(), String> {
+        self.skip();
         let was_out = self.campaign.expedition().is_some();
+        let before = self.campaign.expedition().filter(|_| self.animate).map(hud::before_action);
         let result = act(&mut self.campaign);
+        let before = before.filter(|_| result.is_ok());
         self.pending = None;
         (self.menu, self.tile_menu, self.focus) = (None, None, None);
         self.dirty = true;
@@ -566,11 +647,16 @@ impl Session {
                     self.squad_sprites = [1, 2, 3].map(|id| squad_sprite(mech(id), id));
                 }
                 self.known_rocks.extend(view.rocks());
+                self.playback = before.and_then(|before| self.playback_of(before, &view));
                 // At the start of a turn the camera goes to the active squad unit. It follows no enemy.
                 let turn = view.active().filter(|u| u.is_squad()).map(|u| ((view.round, u.id), u.pos));
                 if let Some((turn, pos)) = turn.filter(|(turn, _)| self.turn != Some(*turn)) {
                     self.turn = Some(turn);
-                    self.center_on(pos);
+                    // For the player, the turn starts after the playback.
+                    match &mut self.playback {
+                        Some(playback) => playback.center = Some(pos),
+                        None => self.center_on(pos),
+                    }
                 }
             }
             None => {
@@ -579,6 +665,9 @@ impl Session {
                     (self.panel, self.scroll) = (None, 0);
                 }
             }
+        }
+        if self.playback.is_none() {
+            self.update_tips();
         }
         match result {
             Ok(text) => {
@@ -592,6 +681,14 @@ impl Session {
                 Err(e)
             }
         }
+    }
+
+    /// The playback of the last action with the camera of this moment. `None` when the window shows no effect of it.
+    fn playback_of(&self, before: Before, after: &View) -> Option<Playback> {
+        let (window, layout) = (self.frame.rect(), self.map_layout());
+        let cues = self.campaign.expedition()?.cues();
+        let timeline = Timeline::new(&before.view, after, cues, |hex| window.overlaps(&layout.sprite_box(hex)));
+        (timeline.total() > 0.0).then_some(Playback { timeline, time: 0.0, before, center: None })
     }
 
     /// Does an action from a click or a key. The message shows a rejection.
@@ -609,10 +706,11 @@ impl Session {
         self.dirty = true;
     }
 
-    /// Starts the campaign again with the same seed. The window stays.
+    /// Starts the campaign again with the same seed. The window stays. The tips start again too, but not after
+    /// `No more tips`.
     fn restart(&mut self) {
-        let (frame, pointer) = (self.frame, self.pointer);
-        *self = Session { frame, pointer, ..Session::new(self.seed) };
+        let (frame, pointer, animate, tips) = (self.frame, self.pointer, self.animate, Tips::new(self.tips.on));
+        *self = Session { frame, pointer, animate, tips, ..Session::new(self.seed) };
         self.say(format!("The campaign starts again with seed {}.", self.seed));
     }
 
@@ -669,6 +767,10 @@ impl Session {
             Button::Log => self.toggle_panel(Panel::Log),
             Button::Details => self.toggle_panel(Panel::Details),
             Button::Menu => self.system = if self.system == System::Closed { System::List } else { System::Closed },
+            Button::Help => self.open_help(),
+            Button::CloseHelp => self.close_help(),
+            Button::TipOk => self.tips.next(),
+            Button::NoTips => self.tips.stop(),
             Button::Restart => self.system = System::Confirm,
             Button::Close | Button::CancelRestart => self.close_system(),
             Button::ConfirmRestart => self.restart(),
@@ -702,8 +804,18 @@ impl Session {
 
     /// A left click on the point `(x, y)` of the window, in points.
     pub fn click_at(&mut self, x: f32, y: f32) {
+        if self.skip() {
+            return;
+        }
         let (x, y) = self.frame.to_pixels(x, y);
         let hit = hud::hit(self, x, y);
+        if self.help {
+            // On the box, only the button does something.
+            if hit != Hit::Blocked {
+                self.close_help();
+            }
+            return;
+        }
         if self.system != System::Closed {
             return match hit {
                 Hit::Button(button) => self.press(button),
@@ -774,6 +886,12 @@ impl Session {
     /// A right click on the point `(x, y)` of the window, in points. It closes a menu, or cancels a card.
     /// Without them, a right click on a hex does the default action.
     pub fn right_click_at(&mut self, x: f32, y: f32) {
+        if self.skip() {
+            return;
+        }
+        if self.help {
+            return self.close_help();
+        }
         if self.intercept() {
             return;
         }
@@ -800,11 +918,23 @@ impl Session {
 
     /// A key press.
     pub fn key(&mut self, key: Key) {
+        if self.skip() {
+            return;
+        }
+        if self.help {
+            if matches!(key, Key::Help | Key::Cancel) {
+                self.close_help();
+            }
+            return;
+        }
         if self.system == System::Confirm && key == Key::Restart {
             return self.restart();
         }
         if self.intercept() || key == Key::Other {
             return;
+        }
+        if key == Key::Help {
+            return self.open_help();
         }
         if key == Key::Cancel && (self.menu.is_some() || self.tile_menu.is_some()) {
             return self.close_menu();
@@ -942,7 +1072,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::hud::tests::check_places;
-    use brassblight_core::{Model, Pilot, Planet, ShipUpgrade, Upgrade};
+    use brassblight_core::{Cue, Model, Pilot, Planet, ShipUpgrade, Upgrade};
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
@@ -970,11 +1100,17 @@ mod tests {
             ("--screenshot a.png --size 10x10", "--size needs WxH"),
             ("--menu 3", "--menu needs a hex Q,R, not '3'"),
             ("--menu", "--menu needs a value"),
+            ("--anim 0.5", "--anim works only with --screenshot PATH"),
+            ("--tips", "--tips works only with --screenshot PATH"),
+            ("--screenshot a.png --anim -1", "--anim needs seconds from 0 on, not '-1'"),
+            ("--screenshot a.png --anim x", "--anim needs seconds from 0 on, not 'x'"),
             ("--log --details", "only one of --log and --details can be open"),
         ] {
             let err = Options::parse(args(bad)).unwrap_err();
             assert!(err.starts_with(text), "{err}");
         }
+        let o = Options::parse(args("--screenshot a.png --anim 0.5 --tips --help-screen")).unwrap();
+        assert_eq!((o.anim, o.tips, o.help_screen), (Some(0.5), true, true));
         assert!(Options::parse(args("--sprites --screenshot /tmp/bb.png")).unwrap().sprites);
         assert!(Options::parse(args("--sprites")).unwrap_err().starts_with("--sprites works only with --screenshot PATH"));
         let o = Options::parse(args("--seed 4 --market --screenshot /tmp/bb.png --actions a.txt")).unwrap();
@@ -1525,6 +1661,131 @@ mod tests {
         }
     }
 
+    /// A session with animations in which an enemy attacked during the last action. The playback runs.
+    fn with_enemy_attack() -> Session {
+        for seed in 1..=20 {
+            let mut s = Session::flying(seed);
+            s.animate = true;
+            for _ in 0..80 {
+                let Some(game) = s.campaign.expedition() else { break };
+                let view = View::from_game(game);
+                let me = view.active().unwrap().pos;
+                let foe = view.units.iter().filter(|u| !u.is_squad()).map(|u| u.pos).min_by_key(|h| h.distance(me));
+                let legal = legal_actions(game);
+                let near = |a: &&Action| match (a, foe) {
+                    (Action::Move { to }, Some(foe)) => to.distance(foe) < me.distance(foe),
+                    (Action::Move { to }, None) => to.distance(Hex::new(0, 0)) > me.distance(Hex::new(0, 0)),
+                    _ => false,
+                };
+                let action = legal.iter().find(near).unwrap_or(&Action::EndTurn).clone();
+                s.act(&action);
+                let attacked = s.campaign.expedition().is_some_and(|g| {
+                    let by_enemy = |c: &Cue| matches!(c, Cue::Attack { attacker, from: Some(_), .. } if *attacker > 3);
+                    g.cues().iter().any(by_enemy)
+                });
+                if attacked && s.playback.is_some() {
+                    return s;
+                }
+            }
+        }
+        panic!("no enemy attack");
+    }
+
+    #[test]
+    fn each_input_during_a_playback_only_finishes_it() {
+        let start = with_enemy_attack();
+        let (snapshot, events) = (start.campaign.snapshot(), start.campaign.events().len());
+        for input in 0..7 {
+            let mut s = with_enemy_attack();
+            assert_eq!(s.campaign.snapshot(), snapshot);
+            s.tick(0.05);
+            assert!(s.playback.is_some());
+            let end_turn = {
+                let hud = hud::build(&s);
+                s.point_of(hud.widgets.iter().find(|w| w.button == Button::EndTurn).unwrap().rect)
+            };
+            let middle = (960.0, 500.0);
+            match input {
+                0 => s.key(Key::EndTurn),
+                1 => s.key(Key::Other),
+                2 => s.key(Key::Help),
+                3 => s.right_click_at(middle.0, middle.1),
+                4 | 5 => {
+                    let (x, y) = if input == 4 { middle } else { end_turn };
+                    s.mouse_down(Grab::Left, x, y);
+                    s.mouse_up(Grab::Left);
+                }
+                _ => s.click_at(end_turn.0, end_turn.1),
+            }
+            assert!(s.playback.is_none() && s.dirty, "{input}");
+            assert_eq!((s.campaign.snapshot(), s.campaign.events().len()), (snapshot.clone(), events), "{input}");
+            assert!(s.menu.is_none() && !s.help && s.system == System::Closed && s.drag.is_none(), "{input}");
+            // The next input works again.
+            s.key(Key::EndTurn);
+            assert_ne!(s.campaign.snapshot(), snapshot);
+        }
+    }
+
+    #[test]
+    fn a_playback_ends_by_itself_and_the_camera_moves_after_it() {
+        let mut s = with_enemy_attack();
+        let (total, center) = (s.playback.as_ref().unwrap().timeline.total(), s.playback.as_ref().unwrap().center);
+        let layout = s.map_layout();
+        assert!(total <= crate::anim::MAX_SECONDS);
+        // The HUD has no hover, no rings and no new events now, and it fits at each time.
+        s.mouse_move(Some((960.0, 500.0)));
+        assert_eq!(s.hit, Hit::Nothing);
+        let mut time = 0.0;
+        while time + 0.1 < total {
+            check_places(&s);
+            assert!(hud::build(&s).parts.iter().all(|(name, _)| *name != "last events"));
+            assert_eq!(s.map_layout(), layout);
+            s.tick(0.1);
+            time += 0.1;
+        }
+        s.tick(0.2);
+        assert!(s.playback.is_none() && s.dirty && s.toast_shown());
+        let mut after = s.camera;
+        if let Some(hex) = center {
+            after.center_on(hex, &s.frame, false);
+        }
+        assert_eq!(s.map_layout(), after.layout(&s.frame));
+        assert!(hud::build(&s).parts.iter().any(|(name, _)| *name == "last events"));
+    }
+
+    /// The HP bar and the card of a target have the old value before the hit.
+    #[test]
+    fn the_hud_shows_the_hp_of_the_moment() {
+        let s = with_enemy_attack();
+        let before = &s.playback.as_ref().unwrap().before.view;
+        for u in before.units.iter().filter(|u| u.is_squad()) {
+            let text = format!("{}/{} HP", u.hp, u.max_hp);
+            let paints = hud::build(&s).paints;
+            assert!(paints.iter().any(|p| matches!(&p.shape, crate::paint::Shape::Text { text: t, .. } if *t == text)), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_an_expedition_has_no_playback() {
+        let mut s = Session::flying(1);
+        s.animate = true;
+        for _ in 0..2 {
+            s.key(Key::Extract);
+            assert!(s.playback.is_some());
+            s.key(Key::Other);
+        }
+        s.key(Key::Extract);
+        assert_eq!((s.playback.is_none(), s.screen()), (true, Screen::Result));
+        // A rejected action has no playback, and a restart keeps the animations.
+        s.key(Key::Other);
+        s.key(Key::Launch);
+        s.key(Key::Salvage);
+        assert!(s.playback.is_none());
+        s.key(Key::Restart);
+        s.key(Key::Restart);
+        assert!(s.animate);
+    }
+
     #[test]
     fn restart_needs_a_second_r() {
         let mut s = Session::new(1);
@@ -1618,10 +1879,15 @@ mod tests {
         // The nearest visible hex 2 steps away that `go` accepts, on the first seed that has one.
         let near = Hex::new(0, 0).neighbors();
         let two_steps = near.iter().flat_map(|h| h.neighbors()).filter(|h| h.distance(Hex::new(0, 0)) == 2);
-        let to = two_steps
-            .into_iter()
-            .find(|h| Session::flying(1).campaign.expedition_act(&Action::Go { to: *h }).is_ok())
-            .expect("a hex for go");
+        let start = Session::flying(1);
+        let previews: Vec<_> = two_steps.filter_map(|h| Some((h, start.game().go_preview(h).ok()?))).collect();
+        let to = previews.iter().find(|(_, go)| go.warning.is_none()).expect("a hex for go").0;
+        // A walk that ends the turn on the landing zone has a warning: the click only opens the menu.
+        if let Some((hex, _)) = previews.iter().find(|(_, go)| go.warning.is_some()) {
+            let mut s = Session::flying(1);
+            s.right_click(*hex);
+            assert_eq!((s.menu, s.campaign.snapshot()), (Some(*hex), start.campaign.snapshot()));
+        }
         let (mut clicked, mut text) = (Session::flying(1), Session::flying(1));
         let (x, y) = clicked.point_of(clicked.map_layout().sprite_box(to));
         clicked.right_click_at(x, y);

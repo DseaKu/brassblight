@@ -21,13 +21,15 @@ use bevy::window::{ExitCondition, PrimaryWindow, WindowResizeConstraints, Window
 use bevy::winit::WinitPlugin;
 use brassblight_core::{Action, Card, Game, Hex};
 use brassblight_render::Frame;
+use brassblight_render::anim::{Effect, UnitShot, number_box};
 use brassblight_render::frame::{MIN_SIZE, SHOT_SIZE};
 use brassblight_render::hud;
 use brassblight_render::input::Key;
-use brassblight_render::layout::{self, LABEL_FONT, Layout, Rect, screen_to_world};
+use brassblight_render::layout::{LABEL_FONT, Layout, Rect, screen_to_world};
 use brassblight_render::paint::Shape;
 use brassblight_render::session::{Grab, Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
+use brassblight_render::tips::Tips;
 use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
@@ -93,6 +95,10 @@ struct MapRoot((i32, i32));
 #[derive(Component)]
 struct DrawnHud;
 
+/// The units and the effects of a playback; drawn again for each frame of it.
+#[derive(Clone, Component)]
+struct DrawnAnim;
+
 /// The hover ring.
 #[derive(Component)]
 struct HoverCursor;
@@ -116,6 +122,7 @@ fn start_session(opts: &Options) -> Result<Session, String> {
         let size = opts.size.unwrap_or(SHOT_SIZE);
         session.set_frame(Frame::new(size.0, size.1, 1.0));
     }
+    session.animate = opts.anim.is_some();
     if let Some(path) = &opts.actions {
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let applied = parse_actions(&text).and_then(|actions| session.apply_all(&actions));
@@ -139,6 +146,18 @@ fn start_session(opts: &Options) -> Result<Session, String> {
     if let Some(tile) = opts.ship_menu {
         session.open_tile_menu(tile).map_err(|e| format!("--ship-menu: {e}"))?;
     }
+    if let Some(seconds) = opts.anim {
+        session.show_playback(seconds).map_err(|e| format!("--anim: {e}"))?;
+    }
+    if opts.screenshot.is_none() || opts.tips {
+        session.tips = Tips::new(true);
+        session.update_tips();
+    }
+    if opts.help_screen {
+        session.open_help();
+    }
+    // The actions of the file have no animations in the window. Each action of the player has one.
+    session.animate = true;
     Ok(session)
 }
 
@@ -205,7 +224,7 @@ fn main() -> AppExit {
     }
     app.insert_resource(SessionRes(session))
         .add_systems(Startup, setup)
-        .add_systems(Update, (redraw, move_cursor).chain())
+        .add_systems(Update, (redraw, draw_playback, move_cursor).chain())
         .run()
 }
 
@@ -341,6 +360,7 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::KeyF => Key::Repair,
         KeyCode::KeyL => Key::Launch,
         KeyCode::KeyR => Key::Restart,
+        KeyCode::KeyH => Key::Help,
         KeyCode::Escape => Key::Cancel,
         KeyCode::ShiftLeft
         | KeyCode::ShiftRight
@@ -433,6 +453,16 @@ impl Place {
         ]
     }
 
+    /// A line between two points in pixels. `width` is in pixels.
+    fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, color: Color, z: f32) -> impl Bundle + use<> {
+        let (a, b) = (self.point(a.0, a.1), self.point(b.0, b.1));
+        let d = b - a;
+        (
+            Sprite::from_color(color, Vec2::new(d.length(), width / self.0.sf)),
+            Transform::from_translation(((a + b) / 2.0).extend(z)).with_rotation(Quat::from_rotation_z(d.y.atan2(d.x))),
+        )
+    }
+
     /// A solid rectangle.
     fn fill(&self, r: Rect, color: Color, z: f32) -> impl Bundle + use<> {
         (Sprite::from_color(color, self.size(r)), Transform::from_translation(self.center(r, z)))
@@ -515,7 +545,90 @@ fn draw_hud(commands: &mut Commands, session: &Session, sprites: &SpriteImages) 
     }
 }
 
-/// Draws the map, units, markers and threats of the running expedition.
+/// Draws a unit with its HP bar and its label. `tag` marks the entities, so that they despawn with the others.
+fn draw_unit(commands: &mut Commands, place: Place, layout: &Layout, sprites: &SpriteImages, shot: &UnitShot, tag: impl Bundle + Clone) {
+    let (u, s, alpha) = (&shot.unit, layout.scale, shot.alpha);
+    let (dx, dy) = shot.offset(layout);
+    let moved = |r: Rect| Rect { x: r.x + dx, y: r.y + dy, ..r };
+    let faded = |key: char| pal(key).with_alpha(alpha);
+    let mut fill = |r: Rect, key: char, z: f32| {
+        commands.spawn((place.fill(moved(r), faded(key), z), tag.clone()));
+    };
+    // The places come from the layout, so that the threat labels can stay away from them.
+    let bar = layout.hp_bar(shot.from);
+    fill(bar, 'k', 3.0);
+    if u.hp > 0 {
+        let w = (bar.w * u.hp as i32 / u.max_hp.max(1) as i32).clamp(1, bar.w);
+        fill(Rect { w, ..bar }, if u.is_squad() { 'G' } else { 'r' }, 3.1);
+    }
+    // Top-right corner: a squad unit with an open mutation offer, also when it is not active.
+    if u.has_offer() {
+        // A white plus on a dark square, so that it does not mix with the colours of the mechs.
+        let mark = layout.offer_mark(shot.from);
+        fill(mark, 'k', 5.0);
+        fill(Rect { x: mark.x + s, y: mark.y + 3 * s, w: 5 * s, h: s }, 'w', 5.1);
+        fill(Rect { x: mark.x + 3 * s, y: mark.y + s, w: s, h: 5 * s }, 'w', 5.1);
+    }
+    let sprite = shot.sprite_box(layout);
+    commands.spawn((place.sprite(sprite, sprites.get(u.sprite_id()), Color::WHITE.with_alpha(alpha), 2.0), tag.clone()));
+    // A turned pilot also has a red ring and a red label.
+    let turned = u.is_turned();
+    if turned {
+        commands.spawn((place.sprite(sprite, sprites.get("highlight"), faded('r'), 2.1), tag.clone()));
+    }
+    let glyph = moved(layout.glyph_box(shot.from));
+    commands.spawn((place.label(glyph, 4.0 * s as f32, faded(if turned { 'r' } else { 'w' }), u.glyph(), 5.0), tag));
+}
+
+/// Draws the units and the effects of the running playback. It draws again only when the time or the camera changes.
+fn draw_playback(
+    mut commands: Commands,
+    session: Res<SessionRes>,
+    sprites: Res<SpriteImages>,
+    drawn: Query<Entity, With<DrawnAnim>>,
+    mut last: Local<Option<(f32, Layout)>>,
+) {
+    let session = &session.0;
+    let (place, layout) = (Place(session.frame), session.map_layout());
+    let now = session.playback.as_ref().map(|p| (p.time, layout));
+    if *last == now {
+        return;
+    }
+    *last = now;
+    for e in &drawn {
+        commands.entity(e).despawn();
+    }
+    let Some(playback) = &session.playback else { return };
+    let shot = playback.shot();
+    for unit in &shot.units {
+        draw_unit(&mut commands, place, &layout, &sprites, unit, DrawnAnim);
+    }
+    let font = 20.0 * session.frame.sf;
+    for effect in shot.effects {
+        match effect {
+            Effect::Trap { at } => {
+                commands.spawn((place.sprite(layout.sprite_box(at), sprites.get(TRAP_SPRITE), Color::WHITE, 0.97), DrawnAnim));
+            }
+            Effect::Line { from, to, head } => {
+                let ((ax, ay), (bx, by)) = (layout.hex_center(from), layout.hex_center(to));
+                let at = |k: f32| (ax as f32 + (bx - ax) as f32 * k, ay as f32 + (by - ay) as f32 * k);
+                let tail = (head - 0.3).max(0.0);
+                commands.spawn((place.line(at(tail), at(head), 1.5 * layout.scale as f32, pal('B'), 6.0), DrawnAnim));
+            }
+            Effect::Number { at, text, miss, rise } => {
+                let size = ((text.len() as f32 * font * 0.6) as i32, (font * 1.2) as i32);
+                let r = number_box(&layout, at, rise, size);
+                // The dark background makes the number clear on each terrain.
+                let back = Rect { x: r.x - r.h / 6, w: r.w + r.h / 3, ..r };
+                commands.spawn((place.fill(back, pal('k'), 6.9), DrawnAnim));
+                commands.spawn((place.label(r, font, pal(if miss { 'w' } else { 'C' }), text, 7.0), DrawnAnim));
+            }
+        }
+    }
+}
+
+/// Draws the map, units, markers and threats of the running expedition. During a playback, only the map itself: then
+/// `draw_playback` draws the units.
 fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &SpriteImages) {
     let place = Place(session.frame);
     let layout: Layout = session.map_layout();
@@ -561,6 +674,10 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
         }
     }
 
+    if session.playback.is_some() {
+        return;
+    }
+
     // Markers for the legal actions of the active unit, and the active unit itself.
     if let Some(active) = view.active() {
         commands.spawn(on_hex(active.pos, ring.clone(), pal('B'), 1.0));
@@ -598,13 +715,8 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
         if let Some(step) = t.move_to {
             commands.spawn(on_hex(step, ring.clone(), pal('P'), 1.2));
         }
-        let [a, b] = [from, target.pos].map(|h| layout.hex_center(h)).map(|(x, y)| place.point(x as f32, y as f32));
-        let d = b - a;
-        commands.spawn((
-            Sprite::from_color(pal('r').with_alpha(0.85), Vec2::new(d.length(), s as f32 / session.frame.sf)),
-            Transform::from_translation(((a + b) / 2.0).extend(1.5)).with_rotation(Quat::from_rotation_z(d.y.atan2(d.x))),
-            ChildOf(root),
-        ));
+        let [a, b] = [from, target.pos].map(|h| layout.hex_center(h)).map(|(x, y)| (x as f32, y as f32));
+        commands.spawn((place.line(a, b, s as f32, pal('r').with_alpha(0.85), 1.5), ChildOf(root)));
         if let Some(hit) = t.target_hit() {
             let text = format!("{}%", hit.chance);
             lines.push((from, target.pos, text.len()));
@@ -619,28 +731,8 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
 
     // Units, HP bars and map labels.
     for u in &view.units {
-        // A turned pilot also has a red ring and a red label.
-        let turned = u.is_turned();
-        commands.spawn(on_hex(u.pos, sprites.get(u.sprite_id()), white, 2.0));
-        if turned {
-            commands.spawn(on_hex(u.pos, ring.clone(), pal('r'), 2.1));
-        }
-        // The places come from the layout, so that the threat labels can stay away from them.
-        let bar = layout.hp_bar(u.pos);
-        commands.spawn(fill(bar, pal('k'), 3.0));
-        let hp_w = (bar.w * u.hp as i32 / u.max_hp.max(1) as i32).max(1);
-        let hp_color = if u.is_squad() { pal('G') } else { pal('r') };
-        commands.spawn(fill(layout::Rect { w: hp_w, ..bar }, hp_color, 3.1));
-        let color = pal(if turned { 'r' } else { 'w' });
-        commands.spawn((place.label(layout.glyph_box(u.pos), 4.0 * s as f32, color, u.glyph(), 5.0), ChildOf(root)));
-        // Top-right corner: a squad unit with an open mutation offer, also when it is not active.
-        if u.has_offer() {
-            // A white plus on a dark square, so that it does not mix with the colours of the mechs.
-            let mark = layout.offer_mark(u.pos);
-            commands.spawn(fill(mark, pal('k'), 5.0));
-            commands.spawn(fill(Rect { x: mark.x + s, y: mark.y + 3 * s, w: 5 * s, h: s }, pal('w'), 5.1));
-            commands.spawn(fill(Rect { x: mark.x + 3 * s, y: mark.y + s, w: s, h: 5 * s }, pal('w'), 5.1));
-        }
+        let shot = UnitShot { unit: u.clone(), from: u.pos, to: u.pos, part: 1.0, alpha: 1.0 };
+        draw_unit(commands, place, &layout, sprites, &shot, ChildOf(root));
     }
 }
 
@@ -721,5 +813,6 @@ mod tests {
         assert_eq!(key_of(KeyCode::KeyB), Some(Key::Absorb));
         assert_eq!(key_of(KeyCode::KeyM), Some(Key::Market));
         assert_eq!(key_of(KeyCode::KeyP), Some(Key::Planet));
+        assert_eq!(key_of(KeyCode::KeyH), Some(Key::Help));
     }
 }

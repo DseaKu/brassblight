@@ -126,8 +126,10 @@ fn short_warning(text: &str) -> String {
         return format!("{ap} AP{} lost", if text.contains("cards discarded") { ", cards" } else { "" });
     }
     [
+        // The core adds this warning after another one.
+        ("no extract in this turn", "no extract after"),
         ("cards discarded", "cards lost"),
-        ("[wakes ", "wakes an enemy"),
+        ("[wakes", "wakes an enemy"),
         ("turns at the start", "turns into enemy"),
         ("unstable", "becomes unstable"),
         ("[AP after this card", "no AP to attack"),
@@ -156,7 +158,7 @@ fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
     };
     let cost = format!("{} AP  {} steps", go.ap_cost, go.steps);
     let action = EntryAction::Game(Action::Go { to: hex });
-    Some(Entry { label: "Go".to_string(), cost, action, detail, warning: None, locked: None })
+    Some(Entry { label: "Go".to_string(), cost, action, detail, warning: go.warning, locked: None })
 }
 
 /// The short form of a reason of the core.
@@ -427,6 +429,8 @@ mod tests {
             ("[this pod gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]", "turns into enemy"),
             ("[AP after this card: 1; attack costs 2]", "no AP to attack"),
             ("[no target in range now: aim ends with this turn]", "no target in range"),
+            ("[ends the turn: no extract in this turn]", "no extract after"),
+            ("[wakes Blightling a] [ends the turn: no extract in this turn]", "no extract after"),
         ] {
             assert_eq!(short_warning(text), short);
         }
@@ -502,6 +506,38 @@ mod tests {
             let entry = m.entries.iter().find(|e| e.action.to_string() == info.action).unwrap();
             assert_eq!(entry.warning, info.warning);
         }
+    }
+
+    /// The warning of `go` shows in the menu, and a right click then opens the menu (`Session::right_click`).
+    #[test]
+    fn a_go_that_ends_the_turn_on_the_landing_zone_has_the_short_warning() {
+        let found = (1..=20).any(|seed| {
+            let game = Game::new(seed);
+            let view = View::from_game(&game);
+            let landing: Vec<Hex> = view.tiles.iter().filter(|t| t.landing).map(|t| t.hex()).collect();
+            landing.into_iter().any(|hex| {
+                let warning = game.go_preview(hex).ok().and_then(|go| go.warning);
+                let entry = at(&game, hex).entries.into_iter().find(|e| e.label == "Go");
+                assert_eq!(entry.as_ref().and_then(|e| e.warning.clone()), warning.clone().filter(|_| entry.is_some()));
+                entry.and_then(|e| e.warning).is_some_and(|w| short_warning(&w) == "no extract after")
+            })
+        });
+        // A walk of 3 steps inside the landing zone is rare, so another unit of the zone is sufficient.
+        let last_ap = (1..=20).any(|seed| {
+            let mut game = Game::new(seed);
+            for _ in 0..2 {
+                let landing = |a: &Action| {
+                    matches!(a, Action::Move { to } if View::from_game(&game).is_landing(*to) && game.go_preview(*to).is_ok())
+                };
+                let Some(step) = legal_actions(&game).into_iter().find(landing) else { return false };
+                game.act(&step).unwrap();
+            }
+            let here = View::from_game(&game).active().unwrap().pos;
+            let menus = here.neighbors().into_iter().map(|h| at(&game, h));
+            let warnings: Vec<String> = menus.flat_map(|m| m.entries).filter_map(|e| e.warning).collect();
+            warnings.iter().any(|w| short_warning(w) == "no extract after")
+        });
+        assert!(found || last_ap);
     }
 
     /// Walks to a supply cache: its hex has `Search` for the unit on it.

@@ -42,6 +42,9 @@ Options:
 | `--log` | Open the log, after the actions. It works on the ship, in the market and in an expedition. |
 | `--details` | Open the details panel, after the actions. Only in an expedition, and not together with `--log`. |
 | `--overview` | Show the full map (the smallest scale). |
+| `--help-screen` | Open the help screen, after the actions. (`--help` prints the options.) |
+| `--anim SECONDS` | Only with `--screenshot PATH`: draw the playback of the last action of the actions file at this time, for example `--anim 0.3`. After the end of the playback the image shows the normal state. The program stops with an error when the last action has no visible effect. |
+| `--tips` | Only with `--screenshot PATH`: show the tip of the current state. A screenshot has no tips without this option; the window always has them. |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
 | `--size WxH` | The size of the screenshot in pixels, from 320x200 to 8192x8192 (default 1920x1080). Only with `--screenshot PATH`. |
 | `--sprites` | Only with `--screenshot PATH` (otherwise exit code 2): render the sprite sheet and not the state (see "Sprites"). |
@@ -69,7 +72,9 @@ The mouse is sufficient for the full game.
 | Click on a card or an item | Play it. A card with a target first marks its targets; a click on one of them plays the card. `Esc` or a right click cancels. |
 | Click on a bonus (left side) | Take this bonus of the mutation offer. |
 | `End turn`, `Log`, `Details` | End the turn. Open or close the log or the details. Only one of the two is open at a time. |
+| `Help` | Open the help screen. |
 | `Menu` | Open a list with `Restart` and `Close`. `Restart` asks before it deletes the progress. |
+| A click, a right click or a key during an animation | Finish the animation. This input does nothing else. |
 
 | Input on the ship and in the market | Result |
 |---|---|
@@ -81,13 +86,43 @@ The mouse is sufficient for the full game.
 | Left click on an entry of the menu | Do this action. The menu closes. A grey entry only shows its reason, and the menu stays open. |
 | Left click outside of the menu, right click, `Esc` | Close the menu without an action. |
 | Mouse on a tile or on an entry | Show the description, and the reason when it does not work now. |
-| `Log`, `Menu`, mouse wheel over the log | As in an expedition. |
+| `Log`, `Help`, `Menu`, mouse wheel over the log | As in an expedition. |
 
 On the result view, the first click or key closes the view and does nothing else.
 
+### Animations
+
+After each action the map shows what happened, also in the enemy turns, one effect after the other:
+
+- **Step:** the sprite slides to the next hex (0.12 seconds). A unit that comes out of the fog appears, and a unit that
+  goes into the fog disappears.
+- **Attack:** a unit next to its target jumps at it, and a shot from a larger distance is a short line. Then the damage
+  or `MISS` shows above the target (0.4 seconds). An attacker out of sight has no line. The HP bar changes at the hit.
+- **Trap:** the trap disappears when it snaps, and the damage shows above the enemy.
+- **End:** a unit that dies, extracts or escapes stays until its moment, then it fades. A pilot that turns changes its
+  sprite.
+
+The animations use the cues of the core (`Game::cues`). They show only what the squad sees, and they change nothing: the
+action is done already. One playback has at most 6 seconds; if it is longer, all parts are faster. An effect out of the
+window takes no time. A click, a right click or a key finishes the playback and does nothing else. The rings, the threat
+lines and the last events show after it. The end of an expedition opens the result view at once.
+
+### The help screen
+
+The button `Help` in the top bar opens one box with the goal, the mouse control, the turns, the hit chance, the mutation,
+the extraction and the ship. It works on the ship, in the market and in an expedition. The button `Close`, a click
+outside of the box, a right click or `Esc` closes it and does nothing else.
+
+### Tips
+
+The first expedition of a campaign has short tips in a small box: at the first turn, the first enemy in sight, the first
+mutation offer, the start of the blight, the apex in sight and the death of the apex. Each tip shows one time, and one
+tip shows at a time. `OK` closes a tip, and `No more tips` stops all of them, also after a restart. A tip never blocks the
+map, and its box hides no squad unit and no button. The box is not there while a radial menu is open.
+
 ### The camera
 
-- The camera centers on the active squad unit at the start of its turn. It does not move when an enemy acts, and it
+- The camera centers on the active squad unit at the start of its turn, after the animations. It does not move when an enemy acts, and it
   does not move during a turn.
 - The scale has 6 steps: 1, 1.33, 1.67, 2, 2.5 and 3 times the smallest scale. The real scale is a whole number of
   pixels, so in a small window two steps can have the same scale. The game starts with the third step (5 pixels for
@@ -101,7 +136,7 @@ On the result view, the first click or key closes the view and does nothing else
 ### Optional keys
 
 The UI shows no key other than `Esc`, but these keys work: `1` - `9` (card or item), `E` (end turn), `X` (extract),
-`V` (escape), `S` (salvage), `C` (search), `B` (absorb), `F` (repair), `Q` / `W` / `T` (bonus 1, 2, 3), and on the ship
+`V` (escape), `S` (salvage), `C` (search), `B` (absorb), `F` (repair), `H` (help), `Q` / `W` / `T` (bonus 1, 2, 3), and on the ship
 `L` (launch), `M` (market), `P` (next open planet). `R`, then `R` again, restarts the campaign. A key that does not work
 now shows the reason.
 
@@ -113,7 +148,7 @@ market view.
 A normal start opens the ship screen. From top to bottom it shows:
 
 - **Top bar:** the stock of the three materials, the ship upgrades, the number of finished expeditions, and the buttons
-  `Log` and `Menu`.
+  `Log`, `Help` and `Menu`.
 - **Squad:** one tile for each mech: the sprite, the pilot, the mech model, the trait, the start values and the two
   slots. A slot shows its upgrade or `free`.
 - **Stations:** `Analysis`, `Research`, `Black market` and `Last expedition`. `Last expedition` is grey before the end of
@@ -215,18 +250,19 @@ The menu has all actions that the active unit can do now for the hex:
   and `End turn`.
 
 Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
-example `3 AP lost` or `wakes an enemy`. The mouse on an entry shows the full description and the full warning. A hex
+example `3 AP lost` or `wakes an enemy`. `no extract after` means that the action uses the last AP and ends the turn on
+the landing zone, so the unit cannot extract in this turn. The mouse on an entry shows the full description and the full warning. A hex
 without an action shows the reason, for example `Out of range`.
 
 ### The HUD
 
 - **Top bar:** the turn order (`?` for an enemy out of sight, a brass border for the active unit), the round, the goal,
-  the blight counter and the button `Menu`. The goal names the apex of the planet. While it is alive and out of sight,
+  the blight counter and the buttons `Help` and `Menu`. The goal names the apex of the planet. While it is alive and out of sight,
   the goal shows its sign: direction, nearest squad unit and distance band, for example `NE of Cog 10-12`. `hidden by
   rock or ridge` means that the apex is near, but the terrain blocks the line of sight.
 - **Left side:** one card for each squad unit: sprite, name, HP, AP, mutation, and the time until the blight makes it an
-  enemy, for example `blight: enemy in 19 rounds`. This is an estimate without new kills or pods: each of them makes the
-  time shorter. From mutation 12 on, the word is `unstable`, and Regrowth stops. A unit that is not active shows
+  enemy, for example `blight: enemy in 19 rounds`. This number counts only the blight: each kill or pod makes the time
+  shorter. From mutation 12 on, the word is `unstable`, and Regrowth stops. A unit that is not active shows
   `AP -/3`, because its AP has no use now. The mutation offer of the active unit is below the cards.
 - **Bottom bar:** the active unit, its cards and one-use items, and the buttons `End turn`, `Log` and `Details`. A grey
   card does not work now: its tooltip and a click on it show the reason, for example `Not now: no target.`

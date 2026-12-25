@@ -118,7 +118,7 @@ pub fn goal_text(view: &View) -> String {
 }
 
 /// The heading above the units. It explains the estimate of `mutation_text`, so that each row stays short.
-const UNITS_HEADING: &str = "UNITS (turns in N = turns into an enemy in N rounds without kills or pods)";
+const UNITS_HEADING: &str = "UNITS (turns in N = turns into an enemy in N rounds; kills and pods make it shorter)";
 
 /// `  mut 5/15, turns in 10` for a squad unit, `  mut 13/15 unstable, turns in 2` from `MUTATION_LIMIT` on, and
 /// `, turns this round` when its turn in this round is still to come. Empty for enemies.

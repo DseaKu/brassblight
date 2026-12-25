@@ -201,7 +201,8 @@ fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
                 assert_eq!(m.offer.len(), OFFER_SIZE);
                 assert!(m.offer.iter().enumerate().all(|(i, b)| !m.has(*b) && !m.offer[..i].contains(b)), "{m:?}");
                 let name = g.unit(g.test_entity(id)).name.clone();
-                let carapace = if level == 1 { " (its hits now ignore 1 carapace point)" } else { "" };
+                let note = " (each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)";
+                let carapace = if level == 1 { note } else { "" };
                 let text = format!(
                     "{name} reaches mutation level {level} (mutation {0} = blight {0} + 0 from kills + 0 from pods){carapace}. \
                      Choose: {1}. {name} chooses in the turn of {name} (0 AP).",
@@ -411,7 +412,7 @@ fn the_turn_estimate_is_never_before_the_next_turn_of_the_unit() {
     }
     // One round before the limit; an enemy has no estimate.
     g.test_set_blight(TURN_LIMIT - 1);
-    assert!(line(&g, 2).contains("mutation 14, turns in 1 round without kills or pods (unstable"), "{}", line(&g, 2));
+    assert!(line(&g, 2).contains("mutation 14, turns in 1 round, counting only the blight: each kill or pod makes it shorter (unstable"), "{}", line(&g, 2));
     assert_eq!(g.turns_in(g.test_entity(4)), None);
 }
 
@@ -419,12 +420,12 @@ fn the_turn_estimate_is_never_before_the_next_turn_of_the_unit() {
 fn state_and_rules_show_the_mutation() {
     let mut g = open_game();
     let line = |g: &Game, id: u32| lines_with(g, &format!("  [{id}] ")).remove(0);
-    assert!(line(&g, 1).ends_with("  range 4  mutation 0/15, turns in 19 rounds without kills or pods (level 0, next at 3) <- active"), "{}", line(&g, 1));
+    assert!(line(&g, 1).ends_with("  range 4  mutation 0/15, turns in 19 rounds, counting only the blight: each kill or pod makes it shorter (level 0, next at 3) <- active"), "{}", line(&g, 1));
     g.test_set_blight(1);
     state_mut(&mut g, 3).kills = 2;
     let cog = g.test_entity(3);
     g.update_mutation_level(cog);
-    let text = "  mutation 5/15, turns in 10 rounds without kills or pods (level 1, next at 6, 1 bonus to choose)";
+    let text = "  mutation 5/15, turns in 10 rounds, counting only the blight: each kill or pod makes it shorter (level 1, next at 6, 1 bonus to choose)";
     assert!(line(&g, 3).ends_with(text), "{}", line(&g, 3));
     let offer = state(&g, 3).offer.clone();
     let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions());
@@ -442,16 +443,16 @@ fn state_and_rules_show_the_mutation() {
     // At level 3 (the last bonus level), then unstable, then at the turn limit and above.
     g.test_set_blight(5);
     let shows = |g: &Game, text: &str| assert!(line(g, 3).contains(text), "{text}: {}", line(g, 3));
-    shows(&g, "mutation 9/15, turns in 6 rounds without kills or pods (level 3, all 3 bonus levels reached)");
+    shows(&g, "mutation 9/15, turns in 6 rounds, counting only the blight: each kill or pod makes it shorter (level 3, all 3 bonus levels reached)");
     g.test_set_blight(7);
-    shows(&g, "mutation 11/15, turns in 4 rounds without kills or pods (level 3, all 3 bonus levels reached)");
+    shows(&g, "mutation 11/15, turns in 4 rounds, counting only the blight: each kill or pod makes it shorter (level 3, all 3 bonus levels reached)");
     g.test_set_blight(9);
-    shows(&g, "mutation 13, turns in 2 rounds without kills or pods (unstable, turns at 15, level 3)");
+    shows(&g, "mutation 13, turns in 2 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)");
     // Regrowth is off from mutation 12 on.
     g.test_set_blight(8);
-    shows(&g, "mutation 12, turns in 3 rounds without kills or pods (unstable, turns at 15, level 3)");
+    shows(&g, "mutation 12, turns in 3 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)");
     state_mut(&mut g, 3).bonuses = vec![Bonus::Regrow];
-    shows(&g, "mutation 12, turns in 3 rounds without kills or pods (unstable, turns at 15, level 3; Regrowth is off)");
+    shows(&g, "mutation 12, turns in 3 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3; Regrowth is off)");
     g.test_set_blight(12);
     shows(&g, "mutation 16, turns in 1 round (unstable, turns at the start of its next turn, level 3; Regrowth is off)");
     g.test_set_blight(5);
@@ -620,7 +621,8 @@ fn go_shows_the_route_only_on_a_longer_path() {
     let path = g.go_path(Hex::new(-4, 0)).unwrap().len();
     assert!(path > 4, "{path}");
     let msg = g.test_act("go -4 0");
-    assert!(msg.contains(&format!(" AP left: 0. Route: {path} steps (straight distance 4). Stopped: out of AP.")), "{msg}");
+    let route = format!(" AP left: 0. Whole route: {path} steps, 3 done (straight distance 4). Stopped: out of AP.");
+    assert!(msg.contains(&route), "{msg}");
 }
 
 // ----- Measurements -----

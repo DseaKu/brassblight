@@ -35,6 +35,8 @@ pub enum Key {
     Planet,
     /// `R`: restart the campaign with the same seed (`Session` asks for a second `R`).
     Restart,
+    /// `H`: open or close the help screen.
+    Help,
     /// `Esc`: close a radial menu, or drop a card that waits for a target. Without them it closes the log, then the
     /// market view.
     Cancel,
@@ -142,7 +144,8 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
         Key::Planet => {
             KeyCommand::Nothing("The selection of a planet works only on the ship. The squad is on an expedition.".to_string())
         }
-        Key::Other => KeyCommand::Nothing("This key has no function.".to_string()),
+        // The session handles the help screen itself.
+        Key::Other | Key::Help => KeyCommand::Nothing("This key has no function.".to_string()),
         Key::Restart => KeyCommand::Restart,
         Key::Cancel => KeyCommand::Cancel,
         Key::Slot(n) => {

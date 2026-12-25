@@ -20,6 +20,7 @@ use crate::cards::{
     self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
     HARPOON_RANGE, ItemUses, JAB_DAMAGE, LEAP_DISTANCE, PATCH_HP, SURGE_AP, TRAP_DAMAGE, card_keys, item_text,
 };
+use crate::cue::{Cue, CueUnit};
 use crate::gear::{self, LENS_HIT, Materials, ShipUpgrade, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
@@ -612,12 +613,14 @@ impl Event {
 }
 
 /// The cost of a `go` (`Game::go_preview`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoPreview {
     /// The steps of the whole way.
     pub steps: u32,
     /// The AP that the unit uses in this turn: the whole way, or as many steps as its AP allow.
     pub ap_cost: u32,
+    /// The warning when the walk ends the turn on the landing zone (`Game::no_extract_warning`).
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -633,7 +636,7 @@ pub struct ActionInfo {
     #[serde(skip)]
     pub damage: Option<String>,
     /// The warning in `description`, word for word: the mutation after a kill or an `absorb`, `[wakes ...]`, an Aim
-    /// without a later attack, the hand that `salvage` discards, what an `escape` loses, and the AP and cards
+    /// without a later attack, the end of the turn on the landing zone (`Game::no_extract_warning`), the hand that `salvage` discards, what an `escape` loses, and the AP and cards
     /// that `end_turn` loses.
     /// `None` without a warning. For the render mode, like `damage`.
     #[serde(skip)]
@@ -675,7 +678,7 @@ struct UnitView {
     /// The personal mutation (`Game::mutation`). `null` for enemies, like the next four fields (but a
     /// turned pilot shows its bonuses in `mutations`).
     mutation: Option<u32>,
-    /// The rounds until the unit turns into an enemy without new kills or pods (`Game::turns_in`).
+    /// The rounds until the unit turns into an enemy, counting only the blight (`Game::turns_in`).
     turns_in: Option<u32>,
     /// 0 to 3.
     mutation_level: Option<u32>,
@@ -916,6 +919,11 @@ pub struct Game {
     /// True when the active unit stood outside the landing zone when its turn started
     /// (`begin_turn`). Then a turn that reaches the landing zone does not end at 0 AP (`act`).
     turn_started_off_landing: bool,
+    /// The visible effects of the last `act`, only for display (`Game::cues`).
+    cues: Vec<Cue>,
+    /// Tests only: for each cue, the hexes that the squad saw at its moment.
+    #[cfg(test)]
+    cue_sight: Vec<BTreeSet<Hex>>,
     /// Tests only: rolls that `roll_percent` returns before it uses `rng`.
     #[cfg(test)]
     forced_rolls: VecDeque<u32>,
@@ -1121,6 +1129,9 @@ impl Game {
             blight: 0,
             awake_enemy_at_turn_start: false,
             turn_started_off_landing: false,
+            cues: Vec::new(),
+            #[cfg(test)]
+            cue_sight: Vec::new(),
             #[cfg(test)]
             forced_rolls: VecDeque::new(),
         };
@@ -1134,6 +1145,8 @@ impl Game {
         game.check_outcome();
         game.start_round();
         game.run_enemy_turns();
+        // The cues belong to `act`.
+        game.clear_cues();
         game
     }
 
@@ -1296,6 +1309,13 @@ impl Game {
         let squad: Vec<Hex> =
             self.units.iter().filter(|e| self.unit(**e).faction == Faction::Squad).map(|e| self.pos(*e)).collect();
         self.fog.update(&self.map, squad.iter().copied());
+        let seen_now = self.enemies_in_sight();
+        for e in seen_before.iter().filter(|e| !seen_now.contains(e)) {
+            self.cue(Cue::Lost { unit: self.unit(*e).id });
+        }
+        for e in seen_now.iter().filter(|e| !seen_before.contains(e)) {
+            self.cue(Cue::Seen { unit: self.cue_unit(*e), at: self.pos(*e) });
+        }
         let near: Vec<Entity> = self
             .units
             .iter()
@@ -1340,6 +1360,39 @@ impl Game {
 
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// The visible effects of the last `act`, in their order. Empty after a rejected action. Only for display.
+    pub fn cues(&self) -> &[Cue] {
+        &self.cues
+    }
+
+    fn clear_cues(&mut self) {
+        self.cues.clear();
+        #[cfg(test)]
+        self.cue_sight.clear();
+    }
+
+    fn cue(&mut self, cue: Cue) {
+        self.cues.push(cue);
+        #[cfg(test)]
+        {
+            let squad = self.units.iter().filter(|e| self.unit(**e).faction == Faction::Squad).map(|e| self.pos(*e));
+            let visible = self.map.iter().map(|(h, _)| h).filter(|h| self.fog.is_visible(*h));
+            let seen = squad.chain(visible).collect();
+            self.cue_sight.push(seen);
+        }
+    }
+
+    /// The values of unit `e` now, for a cue.
+    fn cue_unit(&self, e: Entity) -> CueUnit {
+        let Unit { id, name, .. } = self.unit(e).clone();
+        CueUnit { id, name, hp: self.vitals(e).hp, max_hp: self.stats(e).max_hp }
+    }
+
+    /// The hex of unit `e`, when the squad knows where it is.
+    fn seen_pos(&self, e: Entity) -> Option<Hex> {
+        self.in_sight(e).then(|| self.pos(e))
     }
 
     /// `None` while play continues.
@@ -1506,9 +1559,9 @@ impl Game {
         self.world.get::<Mutation>(e).map_or(&[], |m| m.offer.as_slice())
     }
 
-    /// `mutation 5/15, turns in 10 rounds without kills or pods (level 1, next at 6)`, for the UNITS line of a squad
-    /// unit (the rounds: `turns_in`). From `MUTATION_LIMIT` on: `mutation 13, turns in 2 rounds without kills or pods
-    /// (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16, turns in 1 round (unstable,
+    /// `mutation 5/15, turns in 10 rounds, counting only the blight: each kill or pod makes it shorter (level 1, next
+    /// at 6)`, for the UNITS line of a squad unit (the rounds: `turns_in`). From `MUTATION_LIMIT` on: `mutation 13, turns
+    /// in 2 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16, turns in 1 round (unstable,
     /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
     /// `; Regrowth is off`. An open offer adds the number of bonuses that the unit can choose now, one
     /// after the other: `, 2 bonuses to choose`. Empty for enemies.
@@ -1518,11 +1571,12 @@ impl Game {
         };
         let level = mutation::level_for(value);
         // At the limit a kill or a pod makes no difference.
-        let without = if value < TURN_LIMIT { " without kills or pods" } else { "" };
+        let clock =
+            if value < TURN_LIMIT { ", counting only the blight: each kill or pod makes it shorter" } else { "" };
         let turns = match self.turns_in(e).unwrap_or(0) {
             0 => "turns in this round".to_string(),
-            1 => format!("turns in 1 round{without}"),
-            n => format!("turns in {n} rounds{without}"),
+            1 => format!("turns in 1 round{clock}"),
+            n => format!("turns in {n} rounds{clock}"),
         };
         let choose = match self.world.get::<Mutation>(e).filter(|m| !m.offer.is_empty()) {
             // Each reached level without a bonus is one choice.
@@ -1579,16 +1633,16 @@ impl Game {
         )
     }
 
-    /// ` (its hits now ignore 1 carapace point)`: what the new mutation `level` of a unit does against an apex
-    /// with this `carapace`. Empty when the level ignores no more points: without a carapace, and at each level
+    /// ` (each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)`: what the new
+    /// mutation `level` of a unit does against an apex with this `carapace`. The level gives it, not the bonus. Empty when the level ignores no more points: without a carapace, and at each level
     /// above the carapace.
     fn carapace_level_note(level: u32, carapace: u32) -> String {
-        match level {
-            // Each level ignores 1 point, so level `carapace` ignored the last one.
-            _ if level > carapace => String::new(),
-            1 => " (its hits now ignore 1 carapace point)".to_string(),
-            _ => format!(" (its hits now ignore {level} carapace points)"),
+        // Each level ignores 1 point, so level `carapace` ignored the last one.
+        if level > carapace {
+            return String::new();
         }
+        let s = if level == 1 { "" } else { "s" };
+        format!(" (each mutation level, with any bonus: its hits now ignore {level} carapace point{s} of the apex)")
     }
 
     /// `Brask chooses in the turn of Brask (0 AP).`, the end of each event about a mutation offer.
@@ -1988,6 +2042,7 @@ impl Game {
         self.world.get_mut::<Mutation>(e).expect("a squad unit").offer.clear();
         self.world.entity_mut(e).remove::<Deck>().insert(Turned);
         self.log(format!("{old} mutates completely at {at} and turns into an enemy: {}.", self.label(e)));
+        self.cue(Cue::Turn { unit: self.cue_unit(e), at });
         self.refresh();
         self.check_outcome();
     }
@@ -2155,6 +2210,13 @@ impl Game {
         });
     }
 
+    /// The cue of unit `e`, which leaves the map now.
+    fn cue_leave(&mut self, e: Entity, fate: Fate) {
+        if let Some(at) = self.seen_pos(e) {
+            self.cue(Cue::Leave { unit: self.unit(e).id, at, fate });
+        }
+    }
+
     /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill (for the
     /// squad, and for the mutation of the squad unit `killer` that did the last hit), collects its
     /// material (a Blightling: bio material, the apex: apex parts, a turned pilot: nothing), updates the
@@ -2169,6 +2231,7 @@ impl Game {
         if !enemy {
             self.record_fate(e, Fate::Dead);
         }
+        self.cue_leave(e, Fate::Dead);
         // A turned pilot gives no material.
         let haul = match (enemy, apex) {
             (true, true) => Materials::new(0, 0, self.planet.apex().parts),
@@ -2240,6 +2303,7 @@ impl Game {
         let e = self.active_unit();
         let (id, name) = (self.unit(e).id, self.unit(e).name.clone());
         self.record_fate(e, fate);
+        self.cue_leave(e, fate);
         self.order.remove(self.active);
         self.units.retain(|x| *x != e);
         self.world.despawn(e);
@@ -2970,6 +3034,10 @@ impl Game {
             self.label(e),
             self.stats(e).max_hp
         ));
+        let (seen_at, hex) = (self.fog.is_visible(at).then_some(at), self.seen_pos(e));
+        if seen_at.is_some() || hex.is_some() {
+            self.cue(Cue::Trap { at: seen_at, unit: self.cue_unit(e), hex, damage: TRAP_DAMAGE });
+        }
         if hp > 0 {
             self.wake(e, "is hit by the trap");
             return true;
@@ -3214,9 +3282,13 @@ impl Game {
         if let Some(outcome) = self.outcome {
             return Err(format!("the game is over: {outcome}"));
         }
-        let steps = self.go_path(to)?.len() as u32;
+        let path = self.go_path(to)?;
         let ap = self.vitals(self.active_unit()).ap;
-        Ok(GoPreview { steps, ap_cost: (steps * Action::MOVE_AP).min(ap) })
+        let ap_cost = (path.len() as u32 * Action::MOVE_AP).min(ap);
+        // `go_path` accepts only a unit with the AP for a step.
+        let end = path[(ap_cost / Action::MOVE_AP) as usize - 1];
+        let warning = if ap_cost == ap { self.no_extract_warning(end, false) } else { None };
+        Ok(GoPreview { steps: path.len() as u32, ap_cost, warning })
     }
 
     /// Why `action` is not legal now, with the text of a rejection in `act`. `None` for a legal action. Changes
@@ -3301,17 +3373,12 @@ impl Game {
     /// enemy in sight woke, the apex starts to hunt (in sight or not), or the next step is not
     /// possible. Logs and returns a summary that
     /// names every reason for the stop. When the whole path is longer than the hex distance, the
-    /// summary has `Route: 7 steps (straight distance 4).` before the reasons.
+    /// summary has `Whole route: 7 steps, 3 done (straight distance 4).` before the reasons.
     fn go(&mut self, to: Hex) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
         let path = self.go_path(to).expect("act checks the go path");
         let (total, straight) = (path.len(), self.pos(e).distance(to));
-        let route = if total > straight as usize {
-            format!(" Route: {total} steps (straight distance {straight}).")
-        } else {
-            String::new()
-        };
         let mut steps = 0;
         let mut stops: Vec<String> = Vec::new();
         for step in path {
@@ -3358,6 +3425,11 @@ impl Game {
             }
         }
         let s = if steps == 1 { "" } else { "s" };
+        let route = if total > straight as usize {
+            format!(" Whole route: {total} steps, {steps} done (straight distance {straight}).")
+        } else {
+            String::new()
+        };
         let msg = format!(
             "{name} goes toward {to}: {steps} step{s}, now at {}, AP left: {}.{route} Stopped: {}.",
             self.pos(e),
@@ -3726,6 +3798,42 @@ impl Game {
         (!names.is_empty()).then(|| format!("[wakes {}]", names.join(", ")))
     }
 
+    /// `[ends the turn: no extract in this turn]`: the warning of an action that uses the last AP of the active unit,
+    /// which then stands on `end`. `None` when `end` is not on the landing zone, and when the turn stays open there
+    /// (`stays_open_on`). `may_kill_apex`: a hit kills the apex, and then the turn stays open too.
+    fn no_extract_warning(&self, end: Hex, may_kill_apex: bool) -> Option<String> {
+        if !self.is_landing(end) || self.stays_open_on(end) {
+            return None;
+        }
+        let unless = if may_kill_apex { format!(" if the {} survives", self.apex_name()) } else { String::new() };
+        Some(format!("[ends the turn{unless}: no extract in this turn]"))
+    }
+
+    /// `no_extract_warning` for a legal action of the active unit. `None` also when AP are left after it, and for the
+    /// actions that always end the turn (`end_turn`, `extract`, `escape`).
+    fn last_ap_warning(&self, action: &Action) -> Option<String> {
+        let me = self.active_unit();
+        let here = self.pos(me);
+        if self.vitals(me).ap > action.ap_cost() {
+            return None;
+        }
+        let kills_apex = |target: u32, blow: Blow| {
+            let apex = self.entity_by_id(target).filter(|t| self.is_apex(*t));
+            apex.is_some_and(|t| self.blow_damage(me, t, blow).0 >= self.vitals(t).hp)
+        };
+        let (end, may_kill_apex) = match *action {
+            Action::EndTurn | Action::Extract | Action::Escape => return None,
+            // It gives AP.
+            Action::Play { card: Card::Surge, .. } => return None,
+            Action::Move { to } | Action::Climb { to } | Action::Flank { to } | Action::Leap { to } => (to, false),
+            Action::Attack { target } => (here, kills_apex(target, Blow::attack(self.stats(me)))),
+            Action::Play { card: Card::Jab, target: Some(t) } => (here, kills_apex(t, Blow::JAB)),
+            Action::Play { card: Card::Harpoon, target: Some(t) } => (here, kills_apex(t, Blow::HARPOON)),
+            _ => (here, false),
+        };
+        self.no_extract_warning(end, may_kill_apex)
+    }
+
     /// The legal actions of the active unit with their texts. Each warning has one source: `description`
     /// contains `ActionInfo::warning` word for word.
     pub fn legal_actions(&self) -> Vec<ActionInfo> {
@@ -3899,6 +4007,10 @@ impl Game {
                 // result already names the enemy that woke).
                 if let Action::Move { to } | Action::Climb { to } | Action::Flank { to } | Action::Leap { to } = &a {
                     mark = self.wake_mark(*to);
+                }
+                // The last part of the text. Another mark stands directly before it.
+                if let Some(end) = self.last_ap_warning(&a) {
+                    mark = Some(mark.map_or(end.clone(), |mark| format!("{mark} {end}")));
                 }
                 if let Some(mark) = &mark {
                     description += &format!(" {mark}");
@@ -4087,8 +4199,9 @@ impl Game {
     /// zone (`may_extract_at_zero_ap`) stays active, so it can still `extract`. If the turn passes to
     /// enemies, their turns run automatically until a squad unit is active or the game is over.
     /// Returns the action's own short result text (never the automatic end-turn text); everything that
-    /// happened is in `events`.
+    /// happened is in `events`, and the visible effects are in `cues`.
     pub fn act(&mut self, action: &Action) -> Result<String, String> {
+        self.clear_cues();
         if let Some(outcome) = self.outcome {
             return Err(format!("The game is over: {outcome}."));
         }
@@ -4118,7 +4231,12 @@ impl Game {
     /// True when the turn of the active squad unit does not end by itself at 0 AP: the unit stands on
     /// a landing hex, and it started this turn outside the landing zone or the apex is dead.
     fn may_extract_at_zero_ap(&self) -> bool {
-        self.is_landing(self.pos(self.active_unit())) && (self.turn_started_off_landing || !self.apex_alive)
+        self.stays_open_on(self.pos(self.active_unit()))
+    }
+
+    /// `may_extract_at_zero_ap` for the active unit on hex `h`.
+    fn stays_open_on(&self, h: Hex) -> bool {
+        self.is_landing(h) && (self.turn_started_off_landing || !self.apex_alive)
     }
 
     /// `OPEN TURN: Ada has 0 AP on a landing-zone hex. The turn stays open for 'extract'. ...` while the
@@ -4237,6 +4355,17 @@ impl Game {
         if shown {
             self.log(msg);
         }
+        self.cue_step(e, from);
+    }
+
+    /// The cue of a step of unit `e` from `from` to its hex, with the rule of `log_step`.
+    fn cue_step(&mut self, e: Entity, from: Hex) {
+        let squad = self.unit(e).faction == Faction::Squad;
+        let from = (squad || self.fog.is_visible(from)).then_some(from);
+        let to = self.seen_pos(e);
+        if from.is_some() || to.is_some() {
+            self.cue(Cue::Step { unit: self.cue_unit(e), from, to });
+        }
     }
 
     fn apply_action(&mut self, action: &Action) -> String {
@@ -4279,7 +4408,11 @@ impl Game {
                 // hex, so it is found before the unit moves.
                 let via = self.flank_via(e, to).expect("a legal flank has a via hex");
                 let targets: Vec<String> = self.flanked_targets(e, to).into_iter().map(|(t, _)| self.label(t)).collect();
-                self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+                let here = self.pos(e);
+                for (from, to) in [(here, via), (via, to)] {
+                    self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+                    self.cue_step(e, from);
+                }
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} flanks {}: dashes via {via} to {to}. AP left: {ap}.", targets.join(" and "));
                 self.log(msg.clone());
@@ -4349,7 +4482,9 @@ impl Game {
                 // No roll, and nothing on the way counts. `apply` updates the fog and wakes enemies, as for a move.
                 let used = self.deck_mut(e).use_up(Card::Leap);
                 debug_assert!(used, "{name} leaped without the card");
+                let from = self.pos(e);
                 self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+                self.cue_step(e, from);
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} leaps to {to}. AP left: {ap}.");
                 self.log(msg.clone());
@@ -4385,12 +4520,14 @@ impl Game {
         if roll >= hit.chance {
             let msg = format!("{head}, MISS. AP left: {ap}.");
             self.log(msg.clone());
+            self.cue_attack(e, t, None);
             return msg;
         }
         let hp = self.damage(t, dmg);
         let max_hp = self.stats(t).max_hp;
         let msg = format!("{head}, HIT for {dmg} damage{carapace}. {target_name} HP {hp}/{max_hp}. AP left: {ap}.");
         self.log(msg.clone());
+        self.cue_attack(e, t, Some(dmg));
         if hp == 0 {
             self.destroy(t, Some(e));
         } else {
@@ -4398,6 +4535,14 @@ impl Game {
             self.wake(t, "is hit");
         }
         msg
+    }
+
+    /// The cue of an attack of `e` on `t`, after its damage. `None` is a miss.
+    fn cue_attack(&mut self, e: Entity, t: Entity, damage: Option<u32>) {
+        if let Some(at) = self.seen_pos(t) {
+            let (attacker, from) = (self.unit(e).id, self.seen_pos(e));
+            self.cue(Cue::Attack { attacker, from, target: self.cue_unit(t), at, damage });
+        }
     }
 
     /// The damage of a hit of the basic attack of `enemy` on `target` (after Scale Plates).
@@ -4786,7 +4931,9 @@ impl Game {
             "BLIGHT: a squad-wide level (BLIGHT x/{TURN_LIMIT} in the first line) that rises by 1 at the start of \
              each round from round {} (round {} = 1) up to {TURN_LIMIT}; no randomness. It is the shared part of \
              the mutation of each squad unit. A BLIGHT WARNING line names a unit that turns into an enemy this round, \
-             next round, or before the unit can reach the landing zone. Extracted units are safe.\n\
+             next round, or before the unit can reach the landing zone. The round in this line, and 'turns in N rounds' in \
+             UNITS, count only the blight. This is no fixed countdown: each kill of the unit makes the time {KILL_MUTATION} \
+             rounds shorter, and each absorbed pod {POD_MUTATION} rounds. Extracted units are safe.\n\
              TURNING: from mutation {MUTATION_LIMIT} on a unit is unstable: Regrowth stops. A squad unit whose mutation \
              is {TURN_LIMIT} or more at the start of its own turn turns into an enemy, and the squad loses it (at blight \
              {TURN_LIMIT} this is every squad unit; a unit with kills or pods turns earlier). A kill or an absorb during a turn does not turn \
@@ -5659,6 +5806,8 @@ impl Game {
             blight: self.blight,
             awake_enemy_at_turn_start: self.awake_enemy_at_turn_start,
             turn_started_off_landing: self.turn_started_off_landing,
+            cues: self.cues.clone(),
+            cue_sight: self.cue_sight.clone(),
             forced_rolls: self.forced_rolls.clone(),
         }
     }
@@ -5710,6 +5859,9 @@ mod tests {
 
     /// Slice 22: the card leap of the upgrade springs, the seismograph and the text fixes.
     mod leap_tests;
+
+    /// UI 3: the cues, the warning about the last AP on the landing zone, the route text.
+    mod cue_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -9672,7 +9824,7 @@ mod tests {
             let msg = g.test_act("go -2 0");
             assert!(
                 msg.contains(
-                    ": 3 steps, now at (-2, 0), AP left: 0. Route: 3 steps (straight distance 2). Stopped: reached (-2, 0); \
+                    ": 3 steps, now at (-2, 0), AP left: 0. Whole route: 3 steps, 3 done (straight distance 2). Stopped: reached (-2, 0); \
                      out of AP."
                 ),
                 "{what}: {msg}"

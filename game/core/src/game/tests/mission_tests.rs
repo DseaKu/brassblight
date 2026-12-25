@@ -283,8 +283,8 @@ fn an_offer_event_names_the_unit_that_chooses() {
     for name in ["Ada", "Brask", "Cog"] {
         let end = format!(" {name} chooses in the turn of {name} (0 AP).");
         let start = format!(
-            "{name} reaches mutation level 1 (mutation 3 = blight 3 + 0 from kills + 0 from pods) (its hits now ignore 1 \
-             carapace point). "
+            "{name} reaches mutation level 1 (mutation 3 = blight 3 + 0 from kills + 0 from pods) (each mutation \
+             level, with any bonus: its hits now ignore 1 carapace point of the apex). "
         );
         assert!(texts.iter().any(|t| t.starts_with(&start) && t.ends_with(&end)), "{texts:?}");
     }

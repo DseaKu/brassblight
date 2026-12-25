@@ -60,6 +60,7 @@ impl Tile {
 pub struct Areas {
     pub top_bar: Rect,
     pub log_button: Rect,
+    pub help_button: Rect,
     pub menu_button: Rect,
     /// The headings above the rows of tiles.
     pub headings: Vec<(&'static str, Rect)>,
@@ -102,7 +103,8 @@ fn screen(f: &Frame, log_open: bool, rows: [Row; 3], button: Tile) -> Areas {
     let top_bar = Rect { x: 0, y: 0, w: f.w, h: f.px(TOP_H) };
     let (bw, bh) = (f.px(72), f.px(28));
     let menu_button = Rect { x: f.w - gap - bw, y: (top_bar.h - bh) / 2, w: bw, h: bh };
-    let log_button = Rect { x: menu_button.x - f.px(8) - bw, ..menu_button };
+    let help_button = Rect { x: menu_button.x - f.px(8) - bw, ..menu_button };
+    let log_button = Rect { x: help_button.x - f.px(8) - bw, ..menu_button };
 
     let top = top_bar.h + gap;
     let log_w = f.px(LOG_W);
@@ -125,7 +127,7 @@ fn screen(f: &Frame, log_open: bool, rows: [Row; 3], button: Tile) -> Areas {
         y += h + gap;
     }
     tiles.push((button, Rect { x: button_x, w: button_w, ..bottom }));
-    Areas { top_bar, log_button, menu_button, headings, tiles, message, log }
+    Areas { top_bar, log_button, help_button, menu_button, headings, tiles, message, log }
 }
 
 fn mechs() -> Vec<Tile> {
@@ -196,8 +198,9 @@ mod tests {
                         assert!(r.w > 0 && r.h > 0 && f.rect().contains(r), "{f:?}: {r:?}");
                         assert!(all[..i].iter().all(|o| !o.overlaps(r)), "{f:?}: {r:?}");
                     }
-                    assert!(areas.top_bar.contains(&areas.log_button) && areas.top_bar.contains(&areas.menu_button));
-                    assert!(!areas.log_button.overlaps(&areas.menu_button));
+                    let buttons = [areas.log_button, areas.help_button, areas.menu_button];
+                    assert!(buttons.iter().all(|b| areas.top_bar.contains(b)));
+                    assert!(!buttons[0].overlaps(&buttons[1]) && !buttons[1].overlaps(&buttons[2]));
                 }
             }
             let r = result(&f, f.px(200));

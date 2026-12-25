@@ -4,7 +4,9 @@
 //!
 //! On the ship, `build` has the tiles of `ship` instead of the HUD. The panel, the menus and the tooltips are the same.
 
+use crate::anim::Before;
 use crate::areas::Tile;
+use crate::help;
 use crate::input::offered;
 use crate::layout::Rect;
 use crate::log_view::{event_style, log_rows, squad_names};
@@ -14,6 +16,7 @@ use crate::radial::{self, detail_text};
 use crate::rows::{TextArea, wrap};
 use crate::session::{Panel, Screen, Session, System};
 use crate::ship;
+use crate::tips;
 use crate::view::{UnitView, View, actions_of, legal_actions};
 use brassblight_core::game::{COVER_SCRUB, HEIGHT_BONUS, MUTATION_LIMIT};
 use brassblight_core::{Action, ActionInfo, Card, Game, Hex};
@@ -41,6 +44,12 @@ pub enum Button {
     EndTurn,
     Log,
     Details,
+    /// Open the help screen.
+    Help,
+    CloseHelp,
+    /// The tip: show the next one, or never show one again.
+    TipOk,
+    NoTips,
     /// Open the menu with `Restart` and `Close`.
     Menu,
     Restart,
@@ -181,6 +190,16 @@ fn system_menu(session: &Session) -> Option<(Rect, Vec<Widget>)> {
             Some((rect, vec![widget(column(0), Button::ConfirmRestart), widget(column(1), Button::CancelRestart)]))
         }
     }
+}
+
+/// What the HUD shows of the state before an action, for the playback of this action.
+pub fn before_action(game: &Game) -> Before {
+    let (view, infos) = (View::from_game(game), game.legal_actions());
+    let legal = actions_of(&infos);
+    let cards = view.active().map(UnitView::playable).unwrap_or_default();
+    let problems = cards.into_iter().filter_map(|card| Some((card, problem_with(game, &legal, card)?))).collect();
+    let warnings = warnings(game, &view);
+    Before { view, infos, warnings, problems }
 }
 
 /// The warnings below the top bar: short texts. The details panel has the full texts.
@@ -370,7 +389,17 @@ struct Builder<'a> {
 impl Builder<'_> {
     /// True for a button under the mouse. An open menu takes the mouse first.
     fn hot(&self, rect: &Rect) -> bool {
-        self.session.menu.is_none() && self.session.system == System::Closed && mouse_on(self.session, rect)
+        let s = self.session;
+        let covered = s.menu.is_some() || s.system != System::Closed || s.help || s.playback.is_some();
+        !covered && mouse_on(s, rect)
+    }
+
+    /// Why `card` does not work now. During a playback: why it did not work before the action.
+    fn problem(&self, card: Card) -> Option<String> {
+        match &self.session.playback {
+            Some(p) => p.before.problems.iter().find(|(c, _)| *c == card).map(|(_, why)| why.clone()),
+            None => problem_with(self.game, &self.legal, card),
+        }
     }
 
     fn widget(&mut self, rect: Rect, button: Button, tip: Vec<(String, char)>) {
@@ -416,7 +445,11 @@ impl Builder<'_> {
         button(&mut self.canvas, menu, "Menu", hot, self.session.system != System::Closed);
         self.widget(menu, Button::Menu, vec![("Restart the campaign".to_string(), 'w')]);
         let blight = format!("Blight {}/{}", self.view.blight.level, self.view.blight.limit);
-        let blight_x = menu.x - f.px(12) - self.canvas.text_w(&blight, LARGE);
+        let help = Rect { x: menu.x - f.px(6) - menu.w, ..menu };
+        let hot = self.hot(&help);
+        button(&mut self.canvas, help, "Help", hot, false);
+        self.widget(help, Button::Help, vec![("The rules and the mouse control".to_string(), 'w')]);
+        let blight_x = help.x - f.px(12) - self.canvas.text_w(&blight, LARGE);
         self.canvas.text(blight_x, y, LARGE, 'P', blight);
 
         // The goal has the space between: one or two rows.
@@ -499,7 +532,9 @@ impl Builder<'_> {
         let area = f.bottom_bar();
         self.parts.push(("bottom bar", area));
         self.canvas.fill(area, 'k', 1.0);
-        let Some(u) = self.view.active().cloned() else { return };
+        // During a playback the active unit can be gone already.
+        let before = self.session.playback.as_ref().and_then(|p| p.before.view.active());
+        let Some(u) = self.view.active().or(before).cloned() else { return };
         // The active unit.
         let size = f.px(56);
         let sprite = Rect { x: f.px(8), y: area.y + (area.h - size) / 2, w: size, h: size };
@@ -548,7 +583,7 @@ impl Builder<'_> {
         let waits = self.session.pending.and_then(|card| cards.iter().position(|c| *c == card));
         for (i, card) in cards.into_iter().enumerate() {
             let rect = Rect { x: cards_x + (cw + gap) * i as i32, y: area.y + (area.h - ch) / 2, w: cw, h: ch };
-            let problem = problem_with(self.game, &self.legal, card);
+            let problem = self.problem(card);
             let playable = problem.is_none();
             let (hot, waits) = (self.hot(&rect), waits == Some(i));
             self.canvas.fill(rect, if hot { 'h' } else { 'd' }, if playable { 1.0 } else { 0.5 });
@@ -583,7 +618,11 @@ impl Builder<'_> {
         let mut free = ((column.h - reserve - 4 * pad) / row).max(2) as usize;
 
         let mut top = column.y;
-        let mut rows = wrapped(&f, text_w, NORMAL, &warnings(self.game, &self.view));
+        let texts = match &session.playback {
+            Some(p) => p.before.warnings.clone(),
+            None => warnings(self.game, &self.view),
+        };
+        let mut rows = wrapped(&f, text_w, NORMAL, &texts);
         if !rows.is_empty() {
             let most = free * 2 / 3;
             if rows.len() > most {
@@ -615,7 +654,8 @@ impl Builder<'_> {
     /// width `w`. The note comes first, then the newest events that fit completely.
     fn toasts(&self, w: i32, max: usize) -> Vec<(String, char)> {
         let f = self.session.frame;
-        let shown = self.session.toast_shown();
+        // The events of an action show after its playback.
+        let shown = self.session.toast_shown() && self.session.playback.is_none();
         let mut texts: Vec<(String, char)> = Vec::new();
         texts.extend(self.session.note.iter().filter(|_| shown).map(|text| (format!("> {text}"), 'B')));
         texts.extend(self.session.pending.map(|card| (crate::input::target_prompt(card), 'w')));
@@ -638,6 +678,36 @@ impl Builder<'_> {
             out = rows;
         }
         out
+    }
+
+    /// The tip of the first expedition with its two buttons, on a free place between the other parts. It hides no squad
+    /// unit, and no enemy when this is possible. An open radial menu hides it.
+    fn tip(&mut self) {
+        let Some(tip) = self.session.tips.now().filter(|_| self.session.menu.is_none()) else { return };
+        let f = self.session.frame;
+        let (pad, bh, w) = (f.px(8), f.px(26), f.px(300));
+        let rows = wrapped(&f, w - 2 * pad, NORMAL, &[(tip.text(), 'w')]);
+        let text_h = self.canvas.row_h(NORMAL) * rows.len() as i32;
+        let h = text_h + bh + 3 * pad;
+        let layout = self.session.map_layout();
+        let units = |squad: bool| self.view.units.iter().filter(move |u| u.is_squad() == squad).map(|u| layout.sprite_box(u.pos));
+        let taken: Vec<Rect> = self.parts.iter().map(|(_, r)| r.grown(f.px(4))).chain(units(true)).collect();
+        let foes: Vec<Rect> = units(false).collect();
+        let clear = f.clear_area(self.session.panel.is_some());
+        let place = |area: Rect| tips::place((w, h), area.grown(-f.px(6)), &taken, &foes, f.px(8));
+        let Some(rect) = place(clear).or_else(|| place(f.middle())) else { return };
+        self.parts.push(("tip", rect));
+        self.canvas.boxed(rect, 'B');
+        self.canvas.rows(rect.x + pad, rect.y + pad, NORMAL, rows);
+        let y = rect.y + rect.h - pad - bh;
+        let (ok_w, stop_w) = (f.px(70), f.px(120));
+        let ok = Rect { x: rect.x + pad, y, w: ok_w, h: bh };
+        let stop = Rect { x: rect.x + rect.w - pad - stop_w, w: stop_w, ..ok };
+        for (rect, label, what) in [(ok, "OK", Button::TipOk), (stop, "No more tips", Button::NoTips)] {
+            let hot = self.hot(&rect);
+            button(&mut self.canvas, rect, label, hot, false);
+            self.widget(rect, what, Vec::new());
+        }
     }
 
     /// True when the player sees the middle of `hex`: it is between the bars, and no part of the HUD is on it. The
@@ -702,13 +772,18 @@ pub fn build(session: &Session) -> Hud {
         return ship::build(session).expect("the ship has its screens when there is no expedition");
     };
     let canvas = Canvas::new(session.frame);
-    let infos = game.legal_actions();
-    let (view, legal) = (View::from_game(game), actions_of(&infos));
+    // During a playback the HUD stays as it was before the action. Only the places and the HP of the units change.
+    let (view, infos) = match &session.playback {
+        Some(p) => (p.view(), p.before.infos.clone()),
+        None => (View::from_game(game), game.legal_actions()),
+    };
+    let legal = actions_of(&infos);
     let mut b = Builder { session, game, view, legal, infos, canvas, parts: Vec::new(), widgets: Vec::new() };
     b.top_bar();
     b.left_column();
     b.bottom_bar();
     let panel = b.right_column();
+    b.tip();
     b.arrows();
     Hud { parts: b.parts, widgets: b.widgets, panel, paints: b.canvas.paints }
 }
@@ -739,7 +814,7 @@ pub(crate) fn open_menu(session: &Session) -> Option<(radial::Menu, radial::Ring
 /// True when the point `(x, y)` (pixels) is on the map of an expedition or on the free space around it: not on a part
 /// of the HUD and not on an entry of the radial menu. There the mouse moves the map and changes its scale.
 pub fn on_map(session: &Session, x: f32, y: f32) -> bool {
-    if session.campaign.expedition().is_none() || open_menu(session).is_some_and(|(_, ring)| ring.entry_at(x, y).is_some()) {
+    if session.help || session.campaign.expedition().is_none() || open_menu(session).is_some_and(|(_, ring)| ring.entry_at(x, y).is_some()) {
         return false;
     }
     !build(session).parts.iter().any(|(_, r)| r.has(x, y))
@@ -747,6 +822,9 @@ pub fn on_map(session: &Session, x: f32, y: f32) -> bool {
 
 /// What is at the point `(x, y)`, in pixels. An open menu takes the mouse first, then the HUD, then the map.
 pub fn hit(session: &Session, x: f32, y: f32) -> Hit {
+    if session.help {
+        return help::hit(session, x, y);
+    }
     if let Some((rect, widgets)) = system_menu(session) {
         let widget = widgets.into_iter().find(|w| w.rect.has(x, y));
         return widget.map_or(if rect.has(x, y) { Hit::Blocked } else { Hit::Nothing }, |w| Hit::Button(w.button));
@@ -788,7 +866,7 @@ fn tooltip(canvas: &mut Canvas, anchor: Rect, tip: &[(String, char)]) {
 }
 
 /// Everything above the map, or the whole screen of the ship: the HUD or the tiles, the marked unit, the tooltip, the
-/// radial menu and the menu for the restart.
+/// radial menu, the menu for the restart and the help screen.
 pub fn overlay(session: &Session) -> Vec<Paint> {
     let mut canvas = Canvas::new(session.ui_frame());
     let hud = build(session);
@@ -842,6 +920,9 @@ pub fn overlay(session: &Session) -> Vec<Paint> {
             };
             button(&mut canvas, w.rect, label, mouse_on(session, &w.rect), false);
         }
+    }
+    if session.help {
+        canvas.paints.extend(help::build(session).canvas.paints);
     }
     canvas.paints
 }

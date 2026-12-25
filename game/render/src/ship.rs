@@ -140,7 +140,8 @@ impl Painter<'_> {
     /// True for a button under the mouse. An open menu and the result view take the mouse first.
     fn hot(&self, rect: &Rect) -> bool {
         let s = self.session;
-        s.tile_menu.is_none() && s.system == System::Closed && s.screen() != Screen::Result && mouse_on(s, rect)
+        let covered = s.tile_menu.is_some() || s.system != System::Closed || s.help || s.screen() == Screen::Result;
+        !covered && mouse_on(s, rect)
     }
 
     fn widget(&mut self, rect: Rect, button: Button, tip: Tip) {
@@ -280,7 +281,7 @@ impl Painter<'_> {
         self.widget(rect, Button::Tile(tile), tip);
     }
 
-    /// The stock, the ship upgrades, the finished expeditions, and the buttons `Log` and `Menu`.
+    /// The stock, the ship upgrades, the finished expeditions, and the buttons `Log`, `Help` and `Menu`.
     fn top_bar(&mut self, areas: &Areas) {
         let (campaign, bar) = (&self.session.campaign, areas.top_bar);
         self.parts.push(("top bar", bar));
@@ -310,6 +311,7 @@ impl Painter<'_> {
         let system = self.session.system != System::Closed;
         for (rect, label, what, active, tip) in [
             (areas.log_button, "Log", Button::Log, log, "All events of this campaign"),
+            (areas.help_button, "Help", Button::Help, false, "The rules and the mouse control"),
             (areas.menu_button, "Menu", Button::Menu, system, "Restart the campaign"),
         ] {
             let hot = self.hot(&rect);
