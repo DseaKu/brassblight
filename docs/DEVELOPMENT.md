@@ -115,6 +115,8 @@ timeline
                : Cycle 0037 - slice 21, escape device and results for each unit - first expeditions 3 wins, 1 defeat
                : Cycle 0038 - slice 22, leap card and seismograph - first expeditions 3 wins, 1 retreat
                : Cycle 0039 - slice 23, blight pods - first expeditions 2 wins, 2 retreats
+               : Cycle 0040 - UI 1, larger window, radial menu, short HUD, log - no player data, the computer was asleep
+               : Cycle 0041 - UI 1b, larger map with camera, enemy arrows - first expeditions 1 win, 2 retreats, 1 stopped
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -125,14 +127,15 @@ builder's work is in `runs/cycle-NNNN/summary.md`.
 
 API-equivalent cost in USD, from `runs/ledger.jsonl`. With a subscription you
 do not pay this amount. It shows the relative size of each cycle. Cycle 0005
-failed and has no data.
+failed and has no data. Cycle 0040 also has no data, because its builder
+reached the time limit while the computer was asleep. Its real cost is not 0.
 
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]
     y-axis "USD" 0 --> 14
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79, 13.25, 10.47, 10.09, 9.15]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79, 13.25, 10.47, 10.09, 9.15, 0, 8.15]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -162,6 +165,8 @@ Cycle 0036 (Opus 5.6): builder 11.43 USD, cycle total 13.25 USD. It is the most 
 Cycle 0037 (Opus 5.6): builder 8.59 USD, cycle total 10.47 USD.
 Cycle 0038 (Opus 5.6): builder 8.45 USD, cycle total 10.09 USD.
 Cycle 0039 (Opus 5.6): builder 7.50 USD, cycle total 9.15 USD.
+Cycle 0040 (Opus 5.6): no cost data (see above).
+Cycle 0041 (Opus 5.6): builder 6.30 USD, cycle total 8.15 USD.
 
 ## 6. Where you find the resources
 
