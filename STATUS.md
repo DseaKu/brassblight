@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-25 04:43 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-25 04:44 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-25 04:43: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0039, session usage 59% + about 36% for a cycle > threshold 85%; waiting until 2026-12-25 08:52 (since 04:44)
 
 **Next step:** Slice 23: add blight pods as a chosen source of mutation, and fix four small problems
 
-**This run:** started 2026-12-25 04:17, 1 cycles finished, usage $10.09 of $40, time 27 min of 8 h.  
+**This run:** started 2026-12-25 04:44, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $20.56.  
-**Subscription:** session 58% (resets 2026-12-25 08:50, threshold 85%), week 66% (resets 2026-12-29 04:00, threshold 90%). Measured 04:43.
+**Subscription:** session 59% (resets 2026-12-25 08:50, threshold 85%), week 66% (resets 2026-12-29 04:00, threshold 90%). Measured 04:44.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0039 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0038 | 2026-12-25 04:17 | 26 min | ok | $8.45 (1x) | $1.09 | $0.55 | **$10.09** | Slice 23: add blight pods as a chosen source of mutation, and fix four small problems |
 | 0037 | 2026-12-25 03:52 | 25 min | ok | $8.59 (1x) | $1.31 | $0.57 | **$10.47** | Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts |
 | 0036 | 2026-12-24 23:11 | 28 min | ok | $11.43 (1x) | $1.23 | $0.58 | **$13.25** | Slice 21: add the escape device, record session results, and make three texts clear |
@@ -25,13 +26,12 @@ _Updated 2026-12-25 04:43 (local time on the dev PC). Written by the harness; do
 | 0030 | 2026-12-24 08:44 | 21 min | ok | $6.78 (1x) | $1.52 | $0.79 | **$9.09** | Slice 15: mission selection with three planets and two new apex monsters |
 | 0029 | 2026-12-24 08:26 | 18 min | ok | $3.81 (1x) | $1.15 | $0.76 | **$5.71** | Slice 14: the black market with new mechs and new pilots, in text mode and window mode |
 | 0028 | 2026-12-24 08:08 | 18 min | ok | $5.44 (1x) | $1.14 | $0.72 | **$7.31** | Slice 13: add the black market with new mechs and new pilots |
-| 0027 | 2026-12-24 07:52 | 16 min | ok | $5.52 (1x) | $0.68 | $0.57 | **$6.77** | Slice 12: start MVP 3 with the ship, materials and mech upgrades, and fix `go` |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-25 | 2 | $20.56 | 57 min | - |
+| 2026-12-25 | 2 | $20.56 | 57 min | 4 h 07 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
 | 2026-12-14 | 2 | $12.16 | 44 min | - |

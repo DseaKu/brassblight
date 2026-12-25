@@ -375,3 +375,7 @@
 {"cache_read_tokens":355412,"cache_write_tokens":90064,"cost_usd":0.5455092,"cycle":38,"effort":"high","end":1798170204,"input_tokens":16,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":14968,"role":"logic-lead","seconds":94,"session_pct":58.0,"start":1798170109,"ts":1798170204,"turns":31,"type":"agent","week_pct":66.0}
 {"cycle":38,"end":1798170204,"result":"ok","start":1798168648,"title":"Slice 23: add blight pods as a chosen source of mutation, and fix four small problems","ts":1798170204,"type":"cycle"}
 {"cycle":38,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798170214,"type":"run_stop"}
+{"cycle":0,"session_reset":1798185000,"session_util":0.59,"ts":1798170226,"type":"usage","week_reset":1798513200,"week_util":0.66}
+{"cycle":0,"ts":1798170249,"type":"run_start"}
+{"cycle":39,"session_reset":1798185000,"session_util":0.59,"ts":1798170251,"type":"usage","week_reset":1798513200,"week_util":0.66}
+{"cycle":39,"label":"cycle-start","message":"session usage 59% + about 36% for a cycle > threshold 85%","seconds":14869,"ts":1798170251,"type":"limit_wait"}
