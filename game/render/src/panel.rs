@@ -54,7 +54,7 @@ impl Line {
     }
 
     /// The line with the mark `keep`.
-    fn kept(self) -> Line {
+    pub(crate) fn kept(self) -> Line {
         Line { keep: true, ..self }
     }
 }
@@ -220,9 +220,11 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
     let mut out = Vec::new();
     out.push(line(format!("{head}   round {}", view.round), Style::Title));
 
+    // Only after an escape.
+    let escaped = if view.escaped.is_empty() { String::new() } else { format!("   Escaped: {}", view.escaped.len()) };
     out.push(line(
         format!(
-            "Enemies: {} remain ({}), {} out of sight   Extracted: {}",
+            "Enemies: {} remain ({}), {} out of sight   Extracted: {}{escaped}",
             view.enemies_remaining,
             goal_text(&view),
             view.hidden_enemies,
@@ -308,8 +310,8 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>, compact: bool) -> 
         out.push(line(format!("Blight {}/{}", view.blight.level, view.blight.limit), Style::Dim));
     }
     // The text of the text mode. These lines are above the threats and the legal actions, because
-    // `cut_rows` removes the last rows.
-    out.extend(game.blight_warning_lines().into_iter().map(|text| line(text, Style::Bad)));
+    // `cut_rows` removes the last rows. It removes these lines only after all lines without `keep`.
+    out.extend(game.blight_warning_lines().into_iter().map(|text| line(text, Style::Bad).kept()));
     if view.apex.state != "dead" {
         out.extend(apex_lines(&game.planet().apex()));
     }
@@ -403,8 +405,8 @@ pub fn panel_rows(session: &Session, area: &TextArea) -> Vec<Line> {
 mod tests {
     use super::*;
     use crate::input::Key;
-    use brassblight_core::Planet;
     use brassblight_core::cache::ITEM_USES;
+    use brassblight_core::{Planet, Upgrade};
 
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|l| l.text.as_str()).collect()
@@ -933,7 +935,7 @@ mod tests {
             (Planet::Rustmoor, "attack 10", " damage (carapace 1"),
             (Planet::Ironreach, "attack 10", " damage (carapace 3"),
             (Planet::Fumefen, "attack 10", "  3 damage"),
-            (Planet::Rustmoor, "play jab 10", "  1 damage, carapace 1: no effect (minimum 1 damage)"),
+            (Planet::Rustmoor, "play jab 10", "  1 damage, carapace 1 does not reduce this hit (minimum 1 damage)"),
             (Planet::Rustmoor, "play harpoon 10", "  4 damage (ignores the carapace)"),
         ] {
             let game = with_apex_target(planet, wanted);
@@ -963,6 +965,37 @@ mod tests {
         assert!(shown.iter().all(|l| l.style == Style::Bad));
         let text = s.game().render_text();
         assert!(expected.iter().all(|l| text.contains(&format!("\n{l}\n"))), "{text}");
+    }
+
+    /// The key, the loss and the BLIGHT WARNING with `escape` show only with the device, and the panel does not
+    /// cut them.
+    #[test]
+    fn the_panel_shows_the_escape_only_with_the_device() {
+        for device in [false, true] {
+            let mut squad = Game::basic_squad();
+            if device {
+                squad[0].upgrades = vec![Upgrade::Escape];
+            }
+            let mut game = Game::with_squad(1, &squad);
+            let area = TextArea::panel();
+            let mut named = false;
+            // The squad waits on the landing zone until Ada turns into an enemy.
+            while game.outcome().is_none() && View::from_game(&game).unit(1).is_some_and(UnitView::is_squad) {
+                let ada = View::from_game(&game).active().is_some_and(|u| u.id == 1);
+                let mut rows = wrap_lines(&game_lines(&game, "", None, true), area.cols());
+                cut_rows(&mut rows, area.max_rows());
+                // The rows of a wrapped line start with two spaces.
+                let text = rows.iter().map(|r| r.text.trim_start()).collect::<Vec<_>>().join(" ");
+                assert_eq!(text.contains("key V"), device && ada, "{text}");
+                assert_eq!(text.contains("! the device is used; an escape carries no materials"), device && ada, "{text}");
+                for warning in game.blight_warning_lines() {
+                    assert!(text.contains(&warning), "{warning}: {text}");
+                    named |= warning.contains("use 'escape' (1 AP)");
+                }
+                game.act(&Action::EndTurn).unwrap();
+            }
+            assert_eq!(named, device);
+        }
     }
 
     #[test]

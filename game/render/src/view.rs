@@ -321,6 +321,9 @@ pub struct View {
     pub enemies_remaining: u32,
     pub hidden_enemies: u32,
     pub extracted: Vec<u32>,
+    /// The units that left with the escape device. Empty when the JSON has no `escaped` (older states).
+    #[serde(default)]
+    pub escaped: Vec<u32>,
     /// Squad units and the enemies in sight.
     pub units: Vec<UnitView>,
     pub threats: Vec<ThreatView>,

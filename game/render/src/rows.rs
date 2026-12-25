@@ -35,7 +35,7 @@ impl TextArea {
     /// The ship screen and the result screen: the whole window.
     pub fn full() -> TextArea {
         let (w, h) = (SCREEN_W - 2 * MARGIN, SCREEN_H - 2 * MARGIN);
-        TextArea { x: MARGIN, y: MARGIN, w, h, font_size: 14.0, row_h: 17 }
+        TextArea { x: MARGIN, y: MARGIN, w, h, font_size: 14.0, row_h: 16 }
     }
 
     /// The number of characters that fit in one row.

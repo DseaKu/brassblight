@@ -541,7 +541,7 @@ fn the_same_seed_and_actions_give_the_same_result_with_traps() {
 #[test]
 fn the_level_event_names_the_carapace_points() {
     for (planet, blight, notes) in [
-        (Planet::Rustmoor, 6, [" (its hits now ignore 1 carapace point)", " (its hits already ignore the full carapace)"]),
+        (Planet::Rustmoor, 6, [" (its hits now ignore 1 carapace point)", " (carapace 1: ignored since level 1)"]),
         (Planet::Ironreach, 6, [" (its hits now ignore 1 carapace point)", " (its hits now ignore 2 carapace points)"]),
         (Planet::Fumefen, 6, ["", ""]),
     ] {

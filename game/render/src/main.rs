@@ -276,6 +276,7 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::KeyP => Key::Planet,
         KeyCode::KeyE => Key::EndTurn,
         KeyCode::KeyX => Key::Extract,
+        KeyCode::KeyV => Key::Escape,
         KeyCode::KeyS => Key::Salvage,
         KeyCode::KeyC => Key::Search,
         KeyCode::KeyF => Key::Repair,

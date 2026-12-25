@@ -15,6 +15,8 @@ pub enum Key {
     EndTurn,
     /// `X`: extract the active unit (on the landing zone).
     Extract,
+    /// `V`: the active unit leaves the map with its escape device. (`Esc` is `Cancel`.)
+    Escape,
     /// `S`: salvage the wreck under the active unit.
     Salvage,
     /// `C`: search the supply cache under the active unit.
@@ -115,7 +117,7 @@ pub fn far_move(active: Option<Hex>, hex: Hex) -> Option<Action> {
 /// What a key press does, given the active unit's hand with its one-use items after it
 /// (`UnitView::playable`) and the legal actions. Card keys use the slot (key 1 = first card). A card without a target is played at once (`Game::act` gives
 /// the reason when it is not legal); a card with a target waits for a click when some target is
-/// legal. `X` extracts only when `extract` is legal, `S` salvages only when `salvage` is legal, `C`
+/// legal. `X` extracts only when `extract` is legal, `V` escapes only when `escape` is legal, `S` salvages only when `salvage` is legal, `C`
 /// searches only when `search` is legal, `F`
 /// repairs only when `repair` is legal. `Q`, `W` and `T` take a bonus of the open offer (`offered`).
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
@@ -123,6 +125,11 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
         Key::Extract if legal.contains(&Action::Extract) => KeyCommand::Act(Action::Extract),
         Key::Extract => KeyCommand::Nothing("Extract works only on a landing-zone hex (L), for a squad unit.".to_string()),
+        Key::Escape if legal.contains(&Action::Escape) => KeyCommand::Act(Action::Escape),
+        Key::Escape => KeyCommand::Nothing(format!(
+            "Escape works only when the mech has the escape device (from the ship), with {} AP or more.",
+            Action::ESCAPE_AP
+        )),
         Key::Salvage if legal.contains(&Action::Salvage) => KeyCommand::Act(Action::Salvage),
         Key::Salvage => {
             KeyCommand::Nothing("Salvage works only on a wreck (W) that is not salvaged, with 1 AP or more.".to_string())
@@ -226,6 +233,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
         Action::Search => Some("key C".to_string()),
         Action::Repair => Some("key F".to_string()),
         Action::Extract => Some("key X".to_string()),
+        Action::Escape => Some("key V".to_string()),
         Action::EndTurn => Some("key E".to_string()),
         // The panel line of the bonus also takes a click.
         Action::Mutate { .. } => offered(legal).position(|a| a == action).map(|i| format!("key {}", mutate_key(i + 1))),
@@ -238,7 +246,7 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
 mod tests {
     use super::*;
     use crate::view::{View, legal_actions};
-    use brassblight_core::{Bonus, Game};
+    use brassblight_core::{Bonus, Game, Upgrade};
 
     fn h(q: i32, r: i32) -> Hex {
         Hex::new(q, r)
@@ -442,6 +450,24 @@ mod tests {
         assert_eq!(key_command(Key::Extract, &[], &legal), KeyCommand::Act(Action::Extract));
     }
 
+    #[test]
+    fn key_v_escapes_only_with_the_device() {
+        let mut squad = Game::basic_squad();
+        let nothing = KeyCommand::Nothing(
+            "Escape works only when the mech has the escape device (from the ship), with 1 AP or more.".into(),
+        );
+        // Without the device.
+        let legal = legal_actions(&Game::with_squad(1, &squad));
+        assert_eq!(key_command(Key::Escape, &[], &legal), nothing);
+        // With the device: the key, and every action of the list still has its own input.
+        squad[0].upgrades = vec![Upgrade::Escape];
+        let game = Game::with_squad(1, &squad);
+        let legal = legal_actions(&game);
+        assert_eq!(key_command(Key::Escape, &[], &legal), KeyCommand::Act(Action::Escape));
+        assert_eq!(input_hint(&Action::Escape, &legal, &UNITS, &[]).as_deref(), Some("key V"));
+        assert_all_reachable(&game);
+    }
+
     /// Every legal action has a hint, and the input of the hint gives exactly this action.
     fn assert_all_reachable(game: &Game) {
         let view = View::from_game(game);
@@ -463,6 +489,7 @@ mod tests {
                     "C" => Key::Search,
                     "F" => Key::Repair,
                     "X" => Key::Extract,
+                    "V" => Key::Escape,
                     "E" => Key::EndTurn,
                     k => match MUTATE_KEYS.iter().position(|m| *m == k) {
                         Some(i) => Key::Mutate(i + 1),

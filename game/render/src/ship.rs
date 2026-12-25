@@ -15,24 +15,27 @@ fn names(list: &[String]) -> String {
     if list.is_empty() { "none".to_string() } else { list.join(", ") }
 }
 
-/// The result of an expedition: the outcome with its reason, then the pilots.
+/// The result of an expedition: the outcome with its reason, the pilots, then one line for each unit. `cut_rows`
+/// removes these lines last.
 fn report_lines(r: &ExpeditionReport) -> Vec<Line> {
     let style = if r.outcome == Outcome::Victory { Style::Good } else { Style::Bad };
     let outcome = r.outcome.to_string().to_uppercase();
-    vec![
+    let mut out = vec![
         Line::new(format!("Expedition {}: {outcome} in round {}: {}", r.expedition, r.round, r.reason()), style),
         Line::new(
             format!(
                 "Planet: {}.   Pay: {}.   Back on the ship: {}.   Lost: {}.   New recruits: {}.",
                 r.planet.name(),
                 r.pay.cost_text(),
-                names(&r.extracted),
+                names(&r.back()),
                 names(&r.lost),
                 names(&r.recruits)
             ),
             Style::Normal,
         ),
-    ]
+    ];
+    out.extend(r.units.iter().map(|u| Line::new(format!("  {u}"), Style::Normal)));
+    out.into_iter().map(Line::kept).collect()
 }
 
 /// One action: `[click] analyse minerals   1 mineral   Analyse minerals. ...`. An action that is not legal
@@ -217,6 +220,6 @@ pub fn result_rows(session: &Session, area: &TextArea) -> Vec<Line> {
     for e in &events[events.len().saturating_sub(RESULT_EVENTS)..] {
         lines.push(Line::new(format!("{} {}", e.tag(), e.text), Style::Dim));
     }
-    lines.push(Line::new("Press a key or click to open the ship screen.", Style::Heading));
+    lines.push(Line::new("Press a key or click to open the ship screen.", Style::Heading).kept());
     with_message(&lines, session, area)
 }

@@ -189,26 +189,26 @@ fn the_carapace_note_says_when_it_has_no_effect() {
         (
             Planet::Rustmoor,
             1,
-            ", carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)",
-            ", carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)",
+            ", carapace 1 ignored: Ada has mutation level 1",
+            ", carapace 1 ignored: Ada has mutation level 1",
         ),
         (
             Planet::Rustmoor,
             2,
-            ", carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)",
-            ", carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)",
+            ", carapace 1 ignored: Ada has mutation level 2",
+            ", carapace 1 ignored: Ada has mutation level 2",
         ),
         (
             Planet::Ironreach,
             2,
             " (carapace 3, mutation level 2 ignores 2: damage -1)",
-            ", carapace 3: no effect (minimum 1 damage)",
+            ", carapace 3 does not reduce this hit (minimum 1 damage)",
         ),
         (
             Planet::Ironreach,
             3,
-            ", carapace 3: no effect (Ada has mutation level 3; each level ignores 1 carapace point)",
-            ", carapace 3: no effect (Ada has mutation level 3; each level ignores 1 carapace point)",
+            ", carapace 3 ignored: Ada has mutation level 3",
+            ", carapace 3 ignored: Ada has mutation level 3",
         ),
         (Planet::Fumefen, 0, "", ""),
     ];

@@ -52,7 +52,7 @@ fn a_campaign_starts_on_the_ship() {
     for part in [
         "STOCK: minerals 4, bio material 2, apex parts 0\n",
         "ANALYSIS: minerals not done | bio not done | apex not done\n",
-        "RESEARCH: plating not done | lens not done | piston not done | piercer not done\n",
+        "RESEARCH: plating not done | lens not done | piston not done | piercer not done | escape not done\n",
         "LAST EXPEDITION: none\n",
         "  [1] Ada ",
         "SHIP RULES: 'launch' starts",
@@ -203,7 +203,7 @@ fn defeat_loses_only_the_materials_of_the_expedition() {
 fn the_costs_and_unlocks_are_the_table() {
     let m = Materials::new;
     let analyses = [
-        (Analysis::Minerals, m(1, 0, 0), vec![Upgrade::Plating]),
+        (Analysis::Minerals, m(1, 0, 0), vec![Upgrade::Plating, Upgrade::Escape]),
         (Analysis::Bio, m(0, 1, 0), vec![Upgrade::Lens, Upgrade::Piston]),
         (Analysis::Apex, m(0, 0, 1), vec![Upgrade::Piercer]),
     ];
@@ -217,7 +217,7 @@ fn the_costs_and_unlocks_are_the_table() {
             assert_eq!(c.ship_action_problem(ShipAction::Research(u)).is_none(), unlocks.contains(&u), "{a}: {u}");
         }
     }
-    let costs = [m(2, 0, 0), m(0, 1, 0), m(2, 2, 0), m(2, 0, 1)];
+    let costs = [m(2, 0, 0), m(0, 1, 0), m(2, 2, 0), m(2, 0, 1), m(1, 0, 0)];
     assert_eq!(Upgrade::ALL.map(research_cost), costs);
     assert_eq!(FIT_COST, m(1, 0, 0));
 }
@@ -360,6 +360,108 @@ fn recruit_names_are_new_every_time() {
         assert!(!seen.contains(&name), "{name}");
         seen.push(name);
     }
+}
+
+// ----- Escape device -----
+
+/// An expedition in which the mechs of these units have the escape device. The mech of unit 1 also has
+/// plating.
+fn launched_with_device(ids: &[u32]) -> Campaign {
+    let mut c = rich();
+    for a in ["analyse minerals", "research plating", "research escape", "fit plating 1"] {
+        act(&mut c, a);
+    }
+    for id in ids {
+        act(&mut c, &format!("fit escape {id}"));
+    }
+    act(&mut c, "launch");
+    c
+}
+
+fn leave(c: &mut Campaign, id: u32, action: &str) {
+    game(c).test_make_active(id);
+    act(c, action);
+}
+
+#[test]
+fn an_escaped_unit_keeps_the_pilot_and_the_mech_but_not_the_device() {
+    let mut c = launched_with_device(&[1, 2]);
+    let squad = c.roster().clone();
+    game(&mut c).test_set_kills(1, 2);
+    leave(&mut c, 1, "escape");
+    leave(&mut c, 2, "extract");
+    leave(&mut c, 3, "extract");
+    assert_eq!(names(&c), ["Ada", "Brask", "Cog"]);
+    assert_eq!((c.roster()[0].model, c.roster()[0].skill), (squad[0].model, squad[0].skill));
+    // The second upgrade stays. A device that is not used stays too.
+    assert_eq!(c.roster()[0].upgrades, [Upgrade::Plating]);
+    assert_eq!(c.roster()[1].upgrades, [Upgrade::Escape]);
+    let r = &c.reports()[0];
+    assert_eq!((r.extracted.as_slice(), r.escaped.as_slice()), (&["Brask".into(), "Cog".into()][..], &["Ada".into()][..]));
+    assert_eq!((r.back(), r.lost.len(), r.recruits.len()), (vec!["Ada".into(), "Brask".into(), "Cog".into()], 0, 0));
+    let text = c.ship_text(false);
+    assert!(text.contains("  Ada [1]: escaped in round 1 | damage taken 0 | mutation 4 (level "), "{text}");
+    for part in ["  Brask [2]: extracted in round 1 | ", "  Cog [3]: extracted in round 2 | ", "Back on the ship: Ada, Brask, Cog."] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // A new device has the normal cost, and the mutation is gone.
+    act(&mut c, "fit escape 1");
+    act(&mut c, "launch");
+    let g = game(&mut c);
+    assert_eq!(g.mutation(g.test_entity(1)), Some(0));
+}
+
+#[test]
+fn the_materials_and_the_pay_need_an_extraction() {
+    // (apex dead, action of each unit, outcome, the stock gets the materials)
+    let cases = [
+        (false, ["escape"; 3], Outcome::Retreat, false),
+        (true, ["escape"; 3], Outcome::Retreat, false),
+        (true, ["extract", "escape", "escape"], Outcome::Victory, true),
+        (false, ["extract", "escape", "escape"], Outcome::Retreat, true),
+    ];
+    for (apex_dead, actions, outcome, carried) in cases {
+        let mut c = launched_with_device(&[1, 2, 3]);
+        let before = c.stock();
+        game(&mut c).test_damage(4, 99);
+        if apex_dead {
+            game(&mut c).test_damage(crate::apex::APEX_ID, 99);
+        }
+        for (id, action) in (1..).zip(actions) {
+            leave(&mut c, id, action);
+        }
+        let r = &c.reports()[0];
+        assert_eq!((r.outcome, r.apex_destroyed), (outcome, apex_dead));
+        assert_eq!((r.materials.bio, r.pay), (1, if outcome == Outcome::Victory { r.planet.pay() } else { Materials::default() }));
+        let mut stock = before;
+        if carried {
+            stock.add(r.materials);
+        }
+        stock.add(r.pay);
+        assert_eq!(c.stock(), stock, "{apex_dead} {actions:?}");
+        // The end text states the loss.
+        assert_eq!(r.reason().contains("Materials lost: "), !carried, "{}", r.reason());
+        assert_eq!(c.victories(Planet::Rustmoor), usize::from(outcome == Outcome::Victory));
+    }
+}
+
+#[test]
+fn an_expedition_with_an_escape_is_the_same_for_the_same_seed() {
+    let run = || {
+        let mut c = launched_with_device(&[1, 3]);
+        for a in ["end_turn", "escape", "end_turn", "escape"] {
+            act(&mut c, a);
+        }
+        while c.expedition().is_some() {
+            act(&mut c, "end_turn");
+        }
+        c
+    };
+    let (a, b) = (run(), run());
+    assert_eq!(a.reports()[0].escaped, ["Ada", "Cog"]);
+    assert_eq!(a.events(), b.events());
+    assert_eq!(a.snapshot(), b.snapshot());
+    assert_eq!(a.ship_text(true), b.ship_text(true));
 }
 
 // ----- Black market -----

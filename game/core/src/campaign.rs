@@ -10,6 +10,7 @@ use crate::game::{Action, BatchWatch, Event, Game, Outcome};
 use crate::gear::{self, Materials, SLOTS, SquadMember, Upgrade, upgrade_keys};
 use crate::market::{Model, Pilot, deck_text, trait_key};
 use crate::mission::{Level, Planet};
+use crate::report::{Fate, UnitReport};
 use crate::rng::Rng;
 use serde::Serialize;
 use serde_json::json;
@@ -77,7 +78,7 @@ impl fmt::Display for Analysis {
 /// The analysis that the research of `upgrade` needs.
 pub fn analysis_for(upgrade: Upgrade) -> Analysis {
     match upgrade {
-        Upgrade::Plating => Analysis::Minerals,
+        Upgrade::Plating | Upgrade::Escape => Analysis::Minerals,
         Upgrade::Lens | Upgrade::Piston => Analysis::Bio,
         Upgrade::Piercer => Analysis::Apex,
     }
@@ -90,6 +91,7 @@ pub fn research_cost(upgrade: Upgrade) -> Materials {
         Upgrade::Lens => Materials::new(0, 1, 0),
         Upgrade::Piston => Materials::new(2, 2, 0),
         Upgrade::Piercer => Materials::new(2, 0, 1),
+        Upgrade::Escape => Materials::new(1, 0, 0),
     }
 }
 
@@ -110,8 +112,8 @@ pub enum ShipAction {
 }
 
 impl ShipAction {
-    const HELP: &'static str = "Ship actions: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer>', \
-                                'fit <plating|lens|piston|piercer> <unit id>', \
+    const HELP: &'static str = "Ship actions: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer|escape>', \
+                                'fit <plating|lens|piston|piercer|escape> <unit id>', \
                                 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>', \
                                 'hire <agna|corvin|sabeth> <unit id>', 'select <rustmoor|fumefen|ironreach>', 'launch'";
 
@@ -210,16 +212,22 @@ pub struct ExpeditionReport {
     pub outcome: Outcome,
     /// The round in which it ended.
     pub round: u32,
-    /// The materials that the squad collected. A defeat loses them.
+    /// The materials that the squad collected. They are lost when no unit extracted (a DEFEAT, or a RETREAT with
+    /// only escapes).
     pub materials: Materials,
     /// The pay of the planet for a VICTORY; nothing after a RETREAT or a DEFEAT. Not in `materials`.
     pub pay: Materials,
-    /// Names of the pilots that came back.
+    pub apex_destroyed: bool,
+    /// Names of the pilots that extracted at the landing zone.
     pub extracted: Vec<String>,
+    /// Names of the pilots that came back with the escape device.
+    pub escaped: Vec<String>,
     /// Names of the dead and the turned pilots.
     pub lost: Vec<String>,
     /// Names of the recruits that fill the empty places.
     pub recruits: Vec<String>,
+    /// The results of the three squad units, by id.
+    pub units: Vec<UnitReport>,
     /// The reason of the outcome as text.
     #[serde(skip)]
     reason: String,
@@ -229,6 +237,11 @@ impl ExpeditionReport {
     /// The reason of the outcome as text.
     pub fn reason(&self) -> &str {
         &self.reason
+    }
+
+    /// Names of all pilots that came back to the ship (extracted or escaped), by unit id.
+    pub fn back(&self) -> Vec<String> {
+        self.units.iter().filter(|u| u.fate.is_back()).map(|u| u.name.clone()).collect()
     }
 }
 
@@ -493,8 +506,8 @@ impl Campaign {
     }
 
     /// Brings the campaign back to the ship when the expedition is over: the materials go to the stock
-    /// (not after a defeat), a victory adds the pay of the planet, and a recruit fills each place without an
-    /// extracted pilot.
+    /// (only when a unit extracted), a victory adds the pay of the planet, the mech of an escaped unit loses its
+    /// escape device, and a recruit fills the place of each dead or turned pilot.
     fn finish_expedition(&mut self) {
         let Some(outcome) = self.expedition.as_ref().and_then(Game::outcome) else {
             return;
@@ -502,7 +515,7 @@ impl Campaign {
         let game = self.expedition.take().expect("a finished expedition");
         let (planet, materials) = (game.planet(), game.materials());
         let pay = if outcome == Outcome::Victory { planet.pay() } else { Materials::default() };
-        if outcome == Outcome::Defeat {
+        if !game.carries_materials() {
             self.log(format!("The materials of the expedition are lost: {materials}. Ship stock: {}.", self.stock));
         } else {
             self.stock.add(materials);
@@ -518,14 +531,26 @@ impl Campaign {
                 self.stock
             ));
         }
-        let home = game.extracted_ids();
-        let (mut extracted, mut lost, mut recruits) = (Vec::new(), Vec::new(), Vec::new());
+        let units = game.unit_reports();
+        let (mut extracted, mut escaped) = (Vec::new(), Vec::new());
+        let (mut lost, mut recruits) = (Vec::new(), Vec::new());
         for seat in 0..self.roster.len() {
             let id = seat as u32 + 1;
             let old = self.roster[seat].name.clone();
-            if home.contains(&id) {
-                extracted.push(old);
-                continue;
+            match units.iter().find(|u| u.id == id).map(|u| u.fate) {
+                Some(Fate::Extracted) => {
+                    extracted.push(old);
+                    continue;
+                }
+                Some(Fate::Escaped) => {
+                    let upgrades = &mut self.roster[seat].upgrades;
+                    upgrades.retain(|u| *u != Upgrade::Escape);
+                    let left = upgrade_keys(upgrades);
+                    self.log(format!("{old} [{id}] is back. The escape device is used up. Upgrades of the mech: {left}."));
+                    escaped.push(old);
+                    continue;
+                }
+                Some(Fate::Dead | Fate::Turned) | None => {}
             }
             let recruit = self.next_recruit();
             self.roster[seat] = Game::basic_member(seat, &recruit);
@@ -544,9 +569,12 @@ impl Campaign {
             round: game.round(),
             materials,
             pay,
+            apex_destroyed: game.apex_destroyed(),
             extracted,
+            escaped,
             lost,
             recruits,
+            units,
             reason: game.outcome_reason(),
         });
         // The report counts for the locks.
@@ -814,16 +842,17 @@ impl Campaign {
             None => "LAST EXPEDITION: none\n".to_string(),
             Some(r) => {
                 let names = |list: &[String]| if list.is_empty() { "none".to_string() } else { list.join(", ") };
+                let units: String = r.units.iter().map(|u| format!("  {u}\n")).collect();
                 format!(
                     "LAST EXPEDITION: number {}, {} in round {}: {} Planet: {}. Pay: {}. Back on the ship: {}. Lost: {}. \
-                     New recruits: {}.\n",
+                     New recruits: {}.\n{units}",
                     r.expedition,
                     r.outcome.to_string().to_uppercase(),
                     r.round,
                     r.reason,
                     r.planet.name(),
                     r.pay.cost_text(),
-                    names(&r.extracted),
+                    names(&r.back()),
                     names(&r.lost),
                     names(&r.recruits)
                 )
@@ -865,8 +894,9 @@ impl Campaign {
             out += &format!(
                 "SHIP RULES: 'launch' starts an expedition with the squad in the roster on the selected planet. Its end \
                  (VICTORY, RETREAT or DEFEAT) \
-                 brings the campaign back to the ship. VICTORY and RETREAT add the materials of the expedition to the stock; \
-                 DEFEAT loses them, but the stock stays. A VICTORY also adds the pay of the planet; RETREAT and DEFEAT give \
+                 brings the campaign back to the ship. The materials of the expedition go to the stock when at least \
+                 1 unit extracted at the landing zone. A DEFEAT, or a RETREAT with only escapes, loses them, but the stock \
+                 stays. A VICTORY also adds the pay of the planet; RETREAT and DEFEAT give \
                  no pay. 'select <planet key>' costs nothing, and the selection stays after an expedition. Each planet has \
                  its own terrain and its own apex monster (see PLANETS). A hard planet opens after 1 VICTORY on {}. Each analysis and each research works once per campaign. An \
                  analysis unlocks research, and a research unlocks 'fit' of its upgrade. 'fit <key> <unit id>' costs {} and \
@@ -875,7 +905,8 @@ impl Campaign {
                  deck, the upgrades move to the new mech, and the old mech is gone. 'hire <key> <unit id>' puts a pilot \
                  with a trait in the place of one unit: the old pilot leaves the crew, and the mech and its upgrades stay. \
                  You can hire each pilot one time in a campaign. A trait adds to upgrades and mutation bonuses. An \
-                 extracted pilot keeps the trait, the mech and its upgrades. A dead or turned pilot is lost with the mech \
+                 extracted pilot keeps the trait, the mech and its upgrades. An escaped pilot keeps them too, but the used \
+                 escape device is gone: pay 'fit escape <unit id>' again for a new one. A dead or turned pilot is lost with the mech \
                  and its upgrades, and a free recruit gets the place, with the start mech of the place (1 strider, 2 \
                  bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards, perks and HP loss do not go to the \
                  next expedition.\n\

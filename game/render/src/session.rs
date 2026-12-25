@@ -601,6 +601,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_ship_screen_researches_and_fits_the_escape_device_and_v_uses_it() {
+        let mut s = Session::new(1);
+        let row = |s: &Session, part: &str| screen_rows(s).1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
+        // Before the analysis the research shows with its reason.
+        assert!(row(&s, "  -     research escape ").is_some_and(|r| r.contains("1 mineral")));
+        assert!(row(&s, "Not legal: it needs 'analyse minerals' first").is_some());
+        s.click_row("[click] analyse minerals");
+        s.click_row("[click] research escape");
+        assert_fits(&s);
+        for id in [1, 3] {
+            s.click_row("[click] fit escape");
+            assert_fits(&s);
+            s.click_row(&format!("  fit escape {id} "));
+        }
+        assert_eq!([0, 1, 2].map(|i| s.campaign.roster()[i].upgrades.len()), [1, 0, 1]);
+        s.key(Key::Launch);
+        for name in ["Ada", "Cog"] {
+            assert_fits(&s);
+            assert!(row(&s, "key V ").is_some_and(|r| r.contains("escape (1 AP)")), "{name}");
+            s.key(Key::Escape);
+            assert!(s.message.starts_with(&format!("{name} escapes from ")), "{}", s.message);
+        }
+        // Brask has no device: no key in the panel, and the key gives the reason.
+        assert!(row(&s, "key V ").is_none() && row(&s, "Escaped: 2").is_some());
+        s.key(Key::Escape);
+        assert!(s.message.starts_with("Escape works only when the mech has the escape device"), "{}", s.message);
+        while s.screen() == Screen::Expedition {
+            s.key(Key::Extract);
+        }
+        // The result screen and the ship screen show the end text and one line for each unit.
+        for screen in [Screen::Result, Screen::Ship] {
+            assert_eq!(s.screen(), screen);
+            assert_fits(&s);
+            assert!(row(&s, "an escape does not count for VICTORY").is_some());
+            for part in ["  Ada [1]: escaped in round 1 | damage taken 0 | ", "  Brask [2]: extracted in round ", "  Cog [3]: escaped in round 1 | "] {
+                assert!(row(&s, part).is_some(), "{part}");
+            }
+            s.key(Key::Other);
+        }
+        // Then all ship actions still fit and have a click.
+        let clicked = assert_every_ship_action_has_a_click(
+            "analyse minerals\nresearch escape\nfit escape 1\nlaunch\nescape\nextract\nextract",
+        );
+        for action in ["research escape", "fit escape 1", "fit escape 3"] {
+            assert!(clicked.contains(action), "{action}: {clicked:?}");
+        }
+    }
+
+    /// Random campaigns with escapes and extractions: the result screen, the ship screen (with each selection)
+    /// and the market always fit.
+    #[test]
+    fn the_ship_and_the_result_screen_fit_in_random_campaigns() {
+        let mut escapes = 0;
+        for seed in 1..=20 {
+            let mut s = Session::new(seed);
+            let mut rng = brassblight_core::Rng::new(seed);
+            for _ in 0..60 {
+                match s.campaign.expedition() {
+                    Some(game) => {
+                        let legal = legal_actions(game);
+                        let turns = rng.next_u64() % 4;
+                        let leave = [Action::Escape, Action::Extract].into_iter().find(|a| legal.contains(a));
+                        let action = leave.filter(|_| turns == 0).unwrap_or(Action::EndTurn);
+                        escapes += usize::from(action == Action::Escape);
+                        s.act(&action);
+                    }
+                    None => {
+                        if s.screen() == Screen::Result {
+                            assert_fits(&s);
+                            s.key(Key::Other);
+                        }
+                        assert_fits(&s);
+                        // A click selects an upgrade only when at least one mech can get it.
+                        for u in Upgrade::ALL {
+                            if (1..=3).any(|id| s.campaign.ship_action_problem(ShipAction::Fit(u, id)).is_none()) {
+                                s.selected = Some(Choice::Fit(u));
+                                assert_fits(&s);
+                            }
+                        }
+                        s.selected = None;
+                        s.key(Key::Market);
+                        assert_fits(&s);
+                        s.key(Key::Market);
+                        let infos = s.campaign.ship_actions();
+                        let legal: Vec<ShipAction> =
+                            infos.iter().filter(|i| i.locked.is_none()).filter_map(|i| ShipAction::parse(&i.action).ok()).collect();
+                        s.ship_act(legal[(rng.next_u64() % legal.len() as u64) as usize]);
+                    }
+                }
+            }
+        }
+        assert!(escapes > 0, "no unit escapes");
+    }
+
     /// The row of `select <planet>` on the ship screen.
     fn planet_row(s: &Session, planet: Planet) -> crate::panel::Line {
         let text = format!(" select {planet} ");

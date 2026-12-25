@@ -7,7 +7,8 @@
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
-//! one-use items and perks (see `cache`), steam traps that stop enemies (see `trap`), the field repair of a unit (`REPAIR_HP`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
+//! one-use items and perks (see `cache`), steam traps that stop enemies (see `trap`), the field repair of a unit (`REPAIR_HP`), the escape
+//! device (`Game::escape`), the results of each squad unit (see `report`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
@@ -22,6 +23,7 @@ use crate::map::{HexMap, Terrain};
 use crate::market::{GUNNER_HIT, MECHANIC_REPAIR_HP, Model, Trait, VETERAN_HP, trait_key};
 use crate::mission::Planet;
 use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bonus_keys};
+use crate::report::{Fate, UnitReport};
 use crate::rng::Rng;
 use crate::trap::{TRAP_GLYPH, Trap};
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
@@ -178,14 +180,14 @@ pub enum Faction {
     Enemy,
 }
 
-/// How the game ended. The game ends when no squad unit is left on the map (each one is extracted
-/// or destroyed, or it turned into an enemy).
+/// How the game ended. The game ends when no squad unit is left on the map (each one is extracted,
+/// escaped or destroyed, or it turned into an enemy).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// The apex is dead and at least one squad unit extracted.
     Victory,
-    /// At least one squad unit extracted, but the apex is alive. Not a win.
+    /// At least one squad unit extracted or escaped, but the apex is alive or no unit extracted. Not a win.
     Retreat,
     /// All squad units are dead or turned.
     Defeat,
@@ -270,6 +272,8 @@ pub enum Action {
     Mutate { bonus: Bonus },
     /// Squad only, on a landing-zone hex: the unit leaves the map for good (0 AP).
     Extract,
+    /// Squad only, with the escape device (`Upgrade::Escape`): the unit leaves the map for good, from any hex.
+    Escape,
     EndTurn,
     /// Squad only: repeated `move` along the shortest known free path toward a known hex, or toward
     /// an open wreck or supply cache (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
@@ -286,6 +290,7 @@ impl Action {
     pub const SALVAGE_AP: u32 = 1;
     pub const SEARCH_AP: u32 = 1;
     pub const EXTRACT_AP: u32 = 0;
+    pub const ESCAPE_AP: u32 = gear::ESCAPE_AP;
     pub const MUTATE_AP: u32 = 0;
 
     pub fn ap_cost(&self) -> u32 {
@@ -302,6 +307,7 @@ impl Action {
             Action::Repair => REPAIR_AP,
             Action::Mutate { .. } => Self::MUTATE_AP,
             Action::Extract => Self::EXTRACT_AP,
+            Action::Escape => Self::ESCAPE_AP,
             Action::EndTurn => 0,
             // Per step; a go takes as many steps as the AP allow.
             Action::Go { .. } => Self::MOVE_AP,
@@ -311,7 +317,7 @@ impl Action {
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
     /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `salvage`, `search`, `repair`, `mutate <key>`,
-    /// `extract` or `end_turn`.
+    /// `extract`, `escape` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
@@ -332,6 +338,10 @@ impl Action {
             ["end_turn"] => Ok(Action::EndTurn),
             ["extract"] => Ok(Action::Extract),
             ["extract", ..] => Err(format!("'{s}': extract takes no arguments. Use 'extract' on a landing-zone hex (L).")),
+            ["escape"] => Ok(Action::Escape),
+            ["escape", ..] => Err(format!(
+                "'{s}': escape takes no arguments. Use 'escape': the active unit leaves the map with its escape device."
+            )),
             ["salvage"] => Ok(Action::Salvage),
             ["salvage", ..] => Err(format!("'{s}': salvage takes no arguments. Use 'salvage' on a wreck ({WRECK_GLYPH}).")),
             ["search"] => Ok(Action::Search),
@@ -385,9 +395,9 @@ impl Action {
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
                 "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, \
-                 mutate, extract, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
+                 mutate, extract, escape, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
                  'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'search', 'repair', \
-                 'mutate hide', 'extract' or 'end_turn', or 'go 3 -2' to walk toward a known hex, a wreck or a supply cache."
+                 'mutate hide', 'extract', 'escape' or 'end_turn', or 'go 3 -2' to walk toward a known hex, a wreck or a supply cache."
             )),
         }
     }
@@ -409,6 +419,7 @@ impl fmt::Display for Action {
             Action::Repair => write!(f, "repair"),
             Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
+            Action::Escape => write!(f, "escape"),
             Action::EndTurn => write!(f, "end_turn"),
             Action::Go { to } => write!(f, "go {} {}", to.q, to.r),
         }
@@ -470,6 +481,10 @@ pub struct BlightWarning {
     /// The number of turns the unit needs for the walk (text only).
     #[serde(skip)]
     turns: u32,
+    /// `None` without the escape device. Else true when the unit has a turn for `escape` before it turns
+    /// (text only).
+    #[serde(skip)]
+    escape: Option<bool>,
 }
 
 /// What the squad saw before an action of a batch (`Game::batch_watch`), to find out whether the
@@ -585,7 +600,8 @@ pub struct ActionInfo {
     #[serde(skip)]
     pub damage: Option<String>,
     /// The warning in `description`, word for word: the mutation after a kill, `[wakes ...]`, an Aim
-    /// without a later attack, the hand that `salvage` discards, and the AP and cards that `end_turn` loses.
+    /// without a later attack, the hand that `salvage` discards, what an `escape` loses, and the AP and cards
+    /// that `end_turn` loses.
     /// `None` without a warning. For the render mode, like `damage`.
     #[serde(skip)]
     pub warning: Option<String>,
@@ -773,6 +789,8 @@ struct Snapshot {
     hidden_enemies: u32,
     /// Ids of the extracted squad units, in the order they left.
     extracted: Vec<u32>,
+    /// Ids of the squad units that left with the escape device, in the order they left.
+    escaped: Vec<u32>,
     /// Squad units and the enemies in sight. Enemies out of sight are left out.
     units: Vec<UnitView>,
     /// For each enemy in sight, by id: its attack on its next turn if no unit moves first. Empty
@@ -842,6 +860,12 @@ pub struct Game {
     kills: u32,
     /// Extracted squad units (id, name), in the order they left.
     extracted: Vec<(u32, String)>,
+    /// Squad units that left with the escape device (id, name), in the order they left.
+    escaped: Vec<(u32, String)>,
+    /// The HP that hits took off each squad unit so far (index = id - 1). It stops when the unit turns.
+    damage_taken: [u32; 3],
+    /// The results of the squad units that left the game, in the order they left.
+    unit_reports: Vec<UnitReport>,
     /// Squad-wide blight level (the mutation clock), `blight_for_round(round)`. Raised in
     /// `start_round`; no randomness.
     blight: u32,
@@ -939,8 +963,8 @@ impl Game {
             match upgrade {
                 Upgrade::Plating => stats.max_hp += gear::PLATING_HP,
                 Upgrade::Piston => stats.damage += gear::PISTON_DAMAGE,
-                // Checked where they apply: `hit_chance_from`, `damage_on`.
-                Upgrade::Lens | Upgrade::Piercer => {}
+                // Checked where they apply: `hit_chance_from`, `damage_on`, `has_escape`.
+                Upgrade::Lens | Upgrade::Piercer | Upgrade::Escape => {}
             }
         }
         stats
@@ -1043,6 +1067,9 @@ impl Game {
             traps: Vec::new(),
             kills: 0,
             extracted: Vec::new(),
+            escaped: Vec::new(),
+            damage_taken: [0; 3],
+            unit_reports: Vec::new(),
             blight: 0,
             awake_enemy_at_turn_start: false,
             turn_started_off_landing: false,
@@ -1080,6 +1107,23 @@ impl Game {
     /// Names of the extracted squad units, in the order they left.
     pub fn extracted(&self) -> Vec<&str> {
         self.extracted.iter().map(|(_, n)| n.as_str()).collect()
+    }
+
+    /// Names of the squad units that left with the escape device, in the order they left.
+    pub fn escaped(&self) -> Vec<&str> {
+        self.escaped.iter().map(|(_, n)| n.as_str()).collect()
+    }
+
+    /// The results of the squad units that left the game so far, by id. After the end of the game: all units.
+    pub fn unit_reports(&self) -> Vec<UnitReport> {
+        let mut out = self.unit_reports.clone();
+        out.sort_by_key(|r| r.id);
+        out
+    }
+
+    /// True after the death of the apex.
+    pub fn apex_destroyed(&self) -> bool {
+        !self.apex_alive
     }
 
     /// `(draw pile, discard pile)` sizes of the active unit. `None` when the game is over or the
@@ -1249,9 +1293,20 @@ impl Game {
         self.materials
     }
 
+    /// True when the materials go to the ship: a unit extracted at the landing zone. An escape does not carry
+    /// them.
+    pub fn carries_materials(&self) -> bool {
+        !self.extracted.is_empty()
+    }
+
     /// Ids of the extracted squad units, in the order they left.
     pub fn extracted_ids(&self) -> Vec<u32> {
         self.extracted.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Ids of the squad units that left with the escape device, in the order they left.
+    pub fn escaped_ids(&self) -> Vec<u32> {
+        self.escaped.iter().map(|(id, _)| *id).collect()
     }
 
     /// `(level, limit)` of the squad-wide blight.
@@ -1435,12 +1490,13 @@ impl Game {
     }
 
     /// ` (its hits now ignore 1 carapace point)`: what the new mutation `level` of a unit does against an apex
-    /// with this `carapace`. With no point left, the note says that the hits ignore the full carapace. Empty
-    /// without a carapace.
+    /// with this `carapace`. With no point left: ` (carapace 1: ignored since level 1)`. Empty without a
+    /// carapace.
     fn carapace_level_note(level: u32, carapace: u32) -> String {
         match (level, carapace) {
             (_, 0) => String::new(),
-            _ if level > carapace => " (its hits already ignore the full carapace)".to_string(),
+            // Each level ignores 1 point, so level `carapace` ignored the last one.
+            _ if level > carapace => format!(" (carapace {carapace}: ignored since level {carapace})"),
             (1, _) => " (its hits now ignore 1 carapace point)".to_string(),
             _ => format!(" (its hits now ignore {level} carapace points)"),
         }
@@ -1566,7 +1622,7 @@ impl Game {
         self.is_apex(target) && self.planet.apex().carapace > 0
     }
 
-    /// ` (carapace 1: damage -1)` or `, carapace 1: no effect (Ada has mutation level 1; ...)`: the damage that the
+    /// ` (carapace 1: damage -1)` or `, carapace 1 ignored: Ada has mutation level 1`: the damage that the
     /// carapace takes off a hit of `amount` by `attacker` on `target`, and why (`apex::carapace_note`). Empty when `target` has no carapace.
     fn carapace_note(&self, attacker: Entity, target: Entity, amount: u32) -> String {
         if !self.has_carapace(target) {
@@ -1586,8 +1642,8 @@ impl Game {
         (self.damage_on(attacker, target, blow.damage), self.carapace_note(attacker, target, blow.damage))
     }
 
-    /// `BLIGHT 8/15 (rises each round; a unit turns into an enemy when its mutation is 15: blight + 2
-    /// per own kill)`, or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
+    /// `BLIGHT 8/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into
+    /// an enemy at mutation 15)`, or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
     /// of its turn)` at the limit.
     fn blight_text(&self) -> String {
         if self.blight >= TURN_LIMIT {
@@ -1597,8 +1653,8 @@ impl Game {
             )
         } else {
             format!(
-                "BLIGHT {}/{TURN_LIMIT} (rises each round; a unit turns into an enemy when its mutation is {TURN_LIMIT}: \
-                 blight + {KILL_MUTATION} per own kill)",
+                "BLIGHT {}/{TURN_LIMIT} (rises each round; mutation of a squad unit = blight + {KILL_MUTATION} per own \
+                 kill; a unit turns into an enemy at mutation {TURN_LIMIT})",
                 self.blight
             )
         }
@@ -1644,12 +1700,16 @@ impl Game {
                 let turn_round = self.round + self.turns_in(e)?;
                 let walk = self.landing_walk(e, acted);
                 let too_late = walk.is_none_or(|(_, arrival)| arrival >= turn_round);
+                // The next round in which the unit has AP for an escape. In `turn_round` it turns before it can act.
+                let can_act = if e == self.active_unit() { self.vitals(e).ap >= Action::ESCAPE_AP } else { !acted };
+                let in_time = self.round + u32::from(!can_act) < turn_round;
                 (too_late || turn_round <= self.round + 1).then(|| BlightWarning {
                     unit: self.unit(e).id,
                     mutation: self.mutation(e).unwrap_or(0),
                     turn_round,
                     arrival_round: walk.map(|(_, arrival)| arrival),
                     turns: walk.map_or(0, |(turns, _)| turns),
+                    escape: self.has_escape(e).then_some(in_time),
                 })
             })
             .collect()
@@ -1657,7 +1717,8 @@ impl Game {
 
     /// `BLIGHT WARNING: Cog [3] (mutation 13) turns into an enemy in round 18, at the start of its
     /// turn, before it can act; needs 3 turns to reach the landing zone (round 19)`, one line (without a
-    /// newline) for each of `blight_warnings`.
+    /// newline) for each of `blight_warnings`. With the escape device the line also names `escape`, or it says
+    /// that no turn is left for it.
     pub fn blight_warning_lines(&self) -> Vec<String> {
         self.blight_warnings()
             .into_iter()
@@ -1671,9 +1732,18 @@ impl Game {
                         format!("needs {n} turn{s} to reach the landing zone (round {r})")
                     }
                 };
+                let escape = match w.escape {
+                    None => String::new(),
+                    Some(true) => format!(
+                        "; it has the escape device: use 'escape' ({} AP) before round {}",
+                        Action::ESCAPE_AP,
+                        w.turn_round
+                    ),
+                    Some(false) => "; it has the escape device, but no turn is left for 'escape'".to_string(),
+                };
                 format!(
                     "BLIGHT WARNING: {who} (mutation {}) turns into an enemy in round {}, at the start of its \
-                     turn, before it can act; {walk}",
+                     turn, before it can act; {walk}{escape}",
                     w.mutation, w.turn_round
                 )
             })
@@ -1810,6 +1880,7 @@ impl Game {
     /// squad loses its sight and the unit itself (fog update and outcome check). No randomness.
     fn turn_pilot(&mut self, e: Entity) {
         let (old, at) = (self.unit(e).name.clone(), self.pos(e));
+        self.record_fate(e, Fate::Turned);
         let mut unit = self.world.get_mut::<Unit>(e).expect("unit");
         unit.faction = Faction::Enemy;
         unit.name = format!("Turned {old}");
@@ -1952,11 +2023,34 @@ impl Game {
         v.ap
     }
 
-    /// Lowers HP of `e` by `amount` (not below 0). Returns the HP left.
+    /// Lowers HP of `e` by `amount` (not below 0). Counts the lost HP of a squad unit (`damage_taken`). Returns
+    /// the HP left.
     fn damage(&mut self, e: Entity, amount: u32) -> u32 {
         let mut v = self.world.get_mut::<Vitals>(e).expect("vitals");
-        v.hp = v.hp.saturating_sub(amount);
-        v.hp
+        let lost = v.hp.min(amount);
+        v.hp -= lost;
+        let left = v.hp;
+        let Unit { id, faction, .. } = *self.unit(e);
+        if faction == Faction::Squad {
+            self.damage_taken[id as usize - 1] += lost;
+        }
+        left
+    }
+
+    /// Adds the result of squad unit `e`, which leaves the game now. The unit must still be a squad unit.
+    fn record_fate(&mut self, e: Entity, fate: Fate) {
+        let Unit { id, name, .. } = self.unit(e).clone();
+        let mutation = self.mutation(e).unwrap_or(0);
+        self.unit_reports.push(UnitReport {
+            id,
+            name,
+            fate,
+            round: self.round,
+            damage_taken: self.damage_taken[id as usize - 1],
+            mutation,
+            mutation_level: mutation::level_for(mutation),
+            kills: self.world.get::<Mutation>(e).map_or(0, |m| m.kills),
+        });
     }
 
     /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill (for the
@@ -1970,6 +2064,9 @@ impl Game {
         let name = self.unit(e).name.clone();
         let enemy = self.unit(e).faction == Faction::Enemy;
         let apex = self.is_apex(e);
+        if !enemy {
+            self.record_fate(e, Fate::Dead);
+        }
         // A turned pilot gives no material.
         let haul = match (enemy, apex) {
             (true, true) => Materials::new(0, 0, self.planet.apex().parts),
@@ -2007,12 +2104,8 @@ impl Game {
     /// The active squad unit leaves the map at the landing zone. The next unit's turn starts
     /// (unless the game is over). Returns the result text.
     fn extract(&mut self) -> String {
-        let e = self.active_unit();
-        let (id, name) = (self.unit(e).id, self.unit(e).name.clone());
-        let here = self.pos(e);
-        self.order.remove(self.active);
-        self.units.retain(|x| *x != e);
-        self.world.despawn(e);
+        let here = self.pos(self.active_unit());
+        let (id, name) = self.take_off_map(Fate::Extracted);
         self.extracted.push((id, name.clone()));
         let names: Vec<&str> = self.extracted.iter().map(|(_, n)| n.as_str()).collect();
         let apex_name = self.apex_name();
@@ -2021,17 +2114,53 @@ impl Game {
             names.join(", "),
             if self.apex_alive { "alive" } else { "dead" }
         );
-        self.log(msg.clone());
-        self.refresh();
-        self.check_outcome();
-        if self.outcome.is_none() {
-            // `active` now points at the unit after the extracted one.
-            self.continue_turns();
-        }
+        self.after_leaving(&msg);
         msg
     }
 
-    /// The game ends when no squad unit is left on the map: DEFEAT when none was extracted,
+    /// The active squad unit uses its escape device: it leaves the map from any hex. The turn order goes on as
+    /// after `extract`. The campaign takes the device off the mech. Returns the result text.
+    fn escape(&mut self) -> String {
+        let here = self.pos(self.active_unit());
+        let (id, name) = self.take_off_map(Fate::Escaped);
+        self.escaped.push((id, name.clone()));
+        let msg = format!(
+            "{name} escapes from {here} and leaves the planet. The escape device of {name} is used. An escape carries \
+             no materials and does not count for VICTORY."
+        );
+        self.after_leaving(&msg);
+        msg
+    }
+
+    /// Removes the active squad unit from the game and adds its result. Returns its id and its name. `active`
+    /// then points at the unit after it.
+    fn take_off_map(&mut self, fate: Fate) -> (u32, String) {
+        let e = self.active_unit();
+        let (id, name) = (self.unit(e).id, self.unit(e).name.clone());
+        self.record_fate(e, fate);
+        self.order.remove(self.active);
+        self.units.retain(|x| *x != e);
+        self.world.despawn(e);
+        (id, name)
+    }
+
+    /// The end of `extract` and `escape`: logs `msg`, then the next unit's turn starts (unless the game is
+    /// over).
+    fn after_leaving(&mut self, msg: &str) {
+        self.log(msg);
+        self.refresh();
+        self.check_outcome();
+        if self.outcome.is_none() {
+            self.continue_turns();
+        }
+    }
+
+    /// True for a squad unit with the escape device. A turned pilot keeps the upgrade, but it cannot use it.
+    fn has_escape(&self, e: Entity) -> bool {
+        self.unit(e).faction == Faction::Squad && self.has_upgrade(e, Upgrade::Escape)
+    }
+
+    /// The game ends when no squad unit is left on the map: DEFEAT when none was extracted or escaped,
     /// VICTORY when at least one was extracted and the apex is dead, RETREAT otherwise.
     fn check_outcome(&mut self) {
         if self.outcome.is_some() {
@@ -2040,9 +2169,9 @@ impl Game {
         if self.units.iter().any(|e| self.unit(*e).faction == Faction::Squad) {
             return;
         }
-        let outcome = if self.extracted.is_empty() {
+        let outcome = if self.extracted.is_empty() && self.escaped.is_empty() {
             Outcome::Defeat
-        } else if self.apex_alive {
+        } else if self.apex_alive || self.extracted.is_empty() {
             Outcome::Retreat
         } else {
             Outcome::Victory
@@ -2055,16 +2184,28 @@ impl Game {
     /// Why the game ended, for the log and the text view. Empty while play continues.
     pub(crate) fn outcome_reason(&self) -> String {
         let apex_name = self.apex_name();
-        let n = self.extracted.len();
-        let units = if n == 1 { "unit" } else { "units" };
+        let units = |n: usize| format!("{n} squad unit{}", if n == 1 { "" } else { "s" });
+        let extracted = units(self.extracted.len());
+        // Only after an escape.
+        let escaped = match self.escaped.len() {
+            0 => String::new(),
+            n => format!(" {} escaped (an escape does not count for VICTORY).", units(n)),
+        };
         match self.outcome {
             Some(Outcome::Victory) => format!(
-                "the {apex_name} is destroyed and {n} squad {units} extracted. Materials carried home: {}.",
+                "the {apex_name} is destroyed and {extracted} extracted.{escaped} Materials carried home: {}.",
+                self.materials
+            ),
+            Some(Outcome::Retreat) if self.extracted.is_empty() => format!(
+                "{} escaped, no unit extracted, and the {apex_name} is {}. An escape does not count for VICTORY. A \
+                 retreat is not a win. An escape carries no materials. Materials lost: {}.",
+                units(self.escaped.len()),
+                if self.apex_alive { "alive" } else { "destroyed" },
                 self.materials
             ),
             Some(Outcome::Retreat) => format!(
-                "{n} squad {units} extracted, but the {apex_name} is alive. A retreat is not a win. Materials carried \
-                 home: {}.",
+                "{extracted} extracted, but the {apex_name} is alive.{escaped} A retreat is not a win. Materials \
+                 carried home: {}.",
                 self.materials
             ),
             Some(Outcome::Defeat) => {
@@ -2409,6 +2550,20 @@ impl Game {
                     reasons.push(format!(
                         "{name} at {here} is not on the landing zone (L hexes on the map; the nearest is {nearest} hexes away)"
                     ));
+                }
+            }
+            Action::Escape => {
+                if self.unit(e).faction != Faction::Squad {
+                    return format!("{name} cannot escape");
+                }
+                if !self.has_escape(e) {
+                    reasons.push(format!(
+                        "the mech of {name} has no escape device (on the ship: 'research {0}', then 'fit {0} <unit id>')",
+                        Upgrade::Escape
+                    ));
+                }
+                if ap < Action::ESCAPE_AP {
+                    reasons.push(format!("{name} has {ap} AP, an escape needs {}", Action::ESCAPE_AP));
                 }
             }
             Action::EndTurn => {}
@@ -3262,6 +3417,10 @@ impl Game {
         if self.can_repair(e) {
             out.push(Action::Repair);
         }
+        // Only squad units with the escape device, on any hex.
+        if ap >= Action::ESCAPE_AP && self.has_escape(e) {
+            out.push(Action::Escape);
+        }
         // Only squad units extract, and only from the landing zone.
         if self.unit(e).faction == Faction::Squad && self.is_landing(here) {
             out.push(Action::Extract);
@@ -3443,6 +3602,11 @@ impl Game {
                              When no squad unit is left on the map, the run ends: VICTORY if the {apex_name} is dead, \
                              otherwise RETREAT. The {apex_name} is {state} ({result} if the run ended now)."
                         )
+                    }
+                    Action::Escape => {
+                        let cost = "the device is used; an escape carries no materials and does not count for VICTORY";
+                        inner = Some(cost.to_string());
+                        format!("{} leaves the map; {cost}. It works on any hex.", self.unit(me).name)
                     }
                     Action::EndTurn => {
                         let hand = self.deck(me).map(|d| d.hand.as_slice()).unwrap_or_default();
@@ -3678,8 +3842,8 @@ impl Game {
         }
         let msg = self.apply(action);
         // A squad unit cannot die in its own turn (only enemies trigger traps), so the active unit is still
-        // the unit that acted (an extraction already passed the turn on).
-        if !matches!(action, Action::EndTurn | Action::Extract)
+        // the unit that acted (an extraction or an escape already passed the turn on).
+        if !matches!(action, Action::EndTurn | Action::Extract | Action::Escape)
             && self.outcome.is_none()
             && self.vitals(self.active_unit()).ap == 0
             && !self.may_extract_at_zero_ap()
@@ -3775,11 +3939,11 @@ impl Game {
         if apex_seen(&now) && !apex_seen(before) {
             why.push(format!("the {apex_name} came into sight"));
         }
-        let extracted_now: Vec<u32> = self.extracted.iter().map(|(id, _)| *id).collect();
+        let left_now: Vec<u32> = self.extracted.iter().chain(&self.escaped).map(|(id, _)| *id).collect();
         for (id, unit, hp) in &before.squad_hp {
             match now.squad_hp.iter().find(|(x, _, _)| x == id) {
                 Some((_, _, now_hp)) if now_hp < hp => why.push(format!("{unit} lost HP ({hp} -> {now_hp})")),
-                None if extracted_now.contains(id) => {}
+                None if left_now.contains(id) => {}
                 // Still on the map: a turned pilot is no longer a squad unit.
                 None if self.entity_by_id(*id).is_some() => why.push(format!("{unit} turned into an enemy")),
                 None => why.push(format!("{unit} died")),
@@ -3925,6 +4089,7 @@ impl Game {
             Action::Repair => self.repair(),
             Action::Mutate { bonus } => self.mutate(bonus),
             Action::Extract => self.extract(),
+            Action::Escape => self.escape(),
             Action::EndTurn => self.end_turn(),
             Action::Go { to } => self.go(to),
         }
@@ -4166,7 +4331,8 @@ impl Game {
     fn hit_chance_rules() -> String {
         format!(
             "HIT CHANCE: base {BASE_HIT}; cover {COVER_SCRUB:+} if the target stands on scrub; \
-             flank {FLANK_BONUS:+} if another unit of the attacker's side stands next to the target; \
+             flank {FLANK_BONUS:+} if another unit of the attacker's side stands next to the target (flank works for \
+             both sides: an enemy next to your unit gives {FLANK_BONUS:+} to another enemy that attacks this unit); \
              height {HEIGHT_BONUS:+} if the attacker stands on a ridge and the target does not, \
              -{HEIGHT_BONUS} if the target stands on a ridge and the attacker does not; \
              distance {DISTANCE_PENALTY} per hex beyond the first; \
@@ -4174,7 +4340,7 @@ impl Game {
              lens {LENS_HIT:+} if the mech of the attacker has the lens upgrade (from the ship); \
              gunner {GUNNER_HIT:+} if the pilot of the attacker has the trait gunner (from the ship); \
              clamped to {MIN_HIT}..{MAX_HIT}; a hit needs a roll (0 to 99) below the chance; \
-             the same rules apply to enemy attacks on the squad (enemies flank for each other too).",
+             the same rules apply to enemy attacks on the squad.",
             mutation::EYE_HIT
         )
     }
@@ -4226,8 +4392,9 @@ impl Game {
                  level of the attacker ignores 1 point of the carapace, and the piercer upgrade (from the ship) ignores {} \
                  more; the minimum is {} damage; '(carapace C, mutation level L ignores M, piercer ignores P: damage -N)' \
                  in an attack: C is the carapace, M and P are the carapace points that the attacker ignores, and N is the \
-                 damage that the carapace takes off; 'minimum {} damage' shows that the minimum applies; 'carapace C: no \
-                 effect (...)' shows that the carapace takes off no damage, and why; a harpoon (see \
+                 damage that the carapace takes off; 'minimum {} damage' shows that the minimum applies; 'carapace C \
+                 ignored: ...' names the reason why the hit does its full damage; 'carapace C does not reduce this hit' \
+                 shows a hit that has only the minimum damage; a harpoon (see \
                  WRECK SALVAGE) and a steam trap (see SUPPLY CACHES) ignore the full carapace. \
                  The HP of the apex does not change its carapace. So grow before you hunt: an attack ({} damage) does {} \
                  damage at mutation level {}.",
@@ -4353,8 +4520,8 @@ impl Game {
         let apex_name = self.apex_name();
         format!(
             "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling = {:+} bio material (a turned \
-             pilot gives none); the destroyed {apex_name} = {:+} apex parts. VICTORY and RETREAT carry them to the ship; \
-             DEFEAT loses them. On the ship they pay analysis, research, mech upgrades, new mechs and new pilots. \
+             pilot gives none); the destroyed {apex_name} = {:+} apex parts. They go to the ship only when at least 1 \
+             unit extracts at the landing zone: an escape alone does not carry them, and a DEFEAT loses them. On the ship they pay analysis, research, mech upgrades, new mechs and new pilots. \
              A mech without a line 'upgrades' in UNITS has no upgrades.\n",
             Self::MINERALS_PER_ROCK,
             gear::SALVAGE_MINERALS,
@@ -4366,7 +4533,7 @@ impl Game {
     /// `ENEMIES: 7 remain (goal: destroy the Brassback, then extract) | in sight: 0 | extracted: none`.
     /// With enemies in sight and out of sight: `ENEMIES: 6 remain: 1 in sight, 5 out of sight (goal:
     /// ...) | in sight: 1 | extracted: none`. After the death of the apex: `(the Brassback is dead:
-    /// extract to win)`. The apex is one of the enemies.
+    /// extract to win)`. After an escape the line ends with ` | escaped: Cog`. The apex is one of the enemies.
     fn enemies_line(&self) -> String {
         let apex_name = self.apex_name();
         let remain = self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy).count();
@@ -4384,7 +4551,10 @@ impl Game {
         };
         let names = self.extracted();
         let extracted = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-        format!("ENEMIES: {remain} ({progress}) | in sight: {in_sight} | extracted: {extracted}\n")
+        // Only after an escape.
+        let names = self.escaped();
+        let escaped = if names.is_empty() { String::new() } else { format!(" | escaped: {}", names.join(", ")) };
+        format!("ENEMIES: {remain} ({progress}) | in sight: {in_sight} | extracted: {extracted}{escaped}\n")
     }
 
     pub fn snapshot(&self) -> serde_json::Value {
@@ -4462,7 +4632,8 @@ impl Game {
             enemies_remaining: enemies,
             hidden_enemies: enemies
                 - self.units.iter().filter(|e| self.unit(**e).faction == Faction::Enemy && self.in_sight(**e)).count() as u32,
-            extracted: self.extracted.iter().map(|(id, _)| *id).collect(),
+            extracted: self.extracted_ids(),
+            escaped: self.escaped_ids(),
             units,
             threats: self
                 .threats()
@@ -4624,6 +4795,9 @@ impl Game {
              unit; a dormant enemy and a roaming apex are not awake, so they do not stop a repair; \
              mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
+             escape = {} AP, only for a unit with the escape device ('escape' in its upgrades in UNITS), on any hex: the \
+             unit leaves the map at once and keeps its pilot and its mech; the device works one time; an escape carries \
+             no materials and does not count for VICTORY; \
              unused AP is lost at the end of a turn; a squad unit's turn ends automatically when its AP reaches 0; \
              exception: on a landing-zone hex it goes on at 0 AP when the unit started this turn outside the landing \
              zone or the {apex_name} is dead (then use extract or end_turn); \
@@ -4643,7 +4817,8 @@ impl Game {
             Action::SALVAGE_AP,
             Action::SEARCH_AP,
             Action::MUTATE_AP,
-            Action::EXTRACT_AP
+            Action::EXTRACT_AP,
+            Action::ESCAPE_AP
         );
         out += &Self::hit_chance_rules();
         out += "\n";
@@ -4658,8 +4833,8 @@ impl Game {
         out += &format!(
             "Goal: destroy the {apex_name}, then extract every living squad unit at the landing zone (L) with \
              'extract'. The run ends when no squad unit is left on the map: VICTORY when the {apex_name} is dead and at \
-             least 1 squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the {apex_name} is \
-             alive, DEFEAT when all squad units are destroyed or turned. Blightling kills are optional: they give mutation.\n"
+             least 1 squad unit extracted, DEFEAT when all squad units are destroyed or turned, RETREAT (not a win) in \
+             all other cases (at least 1 unit extracted or escaped). An escape does not count for VICTORY. Blightling kills are optional: they give mutation.\n"
         );
         out
     }
@@ -4748,8 +4923,8 @@ impl Game {
             out += &format!("{line}\n");
         }
         out += &format!(
-            "SQUAD MATERIALS: {} (not used in this fight; they go to the ship when at least 1 unit extracts, a \
-             DEFEAT loses them)\n",
+            "SQUAD MATERIALS: {} (not used in this fight; they go to the ship when at least 1 unit extracts; an \
+             escape alone or a DEFEAT loses them)\n",
             self.materials
         );
         // What each enemy in sight will attack next; nothing when the game is over.
@@ -5170,6 +5345,9 @@ impl Game {
             traps: self.traps.clone(),
             kills: self.kills,
             extracted: self.extracted.clone(),
+            escaped: self.escaped.clone(),
+            damage_taken: self.damage_taken,
+            unit_reports: self.unit_reports.clone(),
             blight: self.blight,
             awake_enemy_at_turn_start: self.awake_enemy_at_turn_start,
             turn_started_off_landing: self.turn_started_off_landing,
@@ -5215,6 +5393,9 @@ mod tests {
 
     /// Slice 20: steam traps, the carapace text of a new mutation level.
     mod trap_tests;
+
+    /// Slice 21: the escape device and the report of the squad units.
+    mod escape_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -5910,8 +6091,9 @@ mod tests {
         assert!(text.contains(
             "Goal: destroy the Brassback, then extract every living squad unit at the landing zone (L) with 'extract'. \
              The run ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 \
-             squad unit extracted, RETREAT (not a win) when at least 1 unit extracted and the Brassback is alive, \
-             DEFEAT when all squad units are destroyed or turned. Blightling kills are optional: they give mutation.\n"
+             squad unit extracted, DEFEAT when all squad units are destroyed or turned, RETREAT (not a win) in all \
+             other cases (at least 1 unit extracted or escaped). An escape does not count for VICTORY. Blightling kills \
+             are optional: they give mutation.\n"
         ));
         let apex = text.lines().find(|l| l.starts_with("APEX: ")).expect("an APEX line");
         for part in ["the Brassback [10] (map 'A')", "within 4 hexes of it or when it is damaged", "does 2, 3 damage at mutation level 0, 1."] {
@@ -6554,7 +6736,7 @@ mod tests {
             let err = Action::parse(s).unwrap_err();
             assert!(
                 err.contains(
-                    "move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, end_turn"
+                    "move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, escape, end_turn"
                 ),
                 "{err}"
             );
@@ -7050,7 +7232,8 @@ mod tests {
             lines[0],
             format!(
                 "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0 | APEX roaming | BLIGHT \
-                 0/15 (rises each round; a unit turns into an enemy when its mutation is 15: blight + 2 per own kill)",
+                 0/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy \
+                 at mutation 15)",
                 d.draw.len()
             )
         );
@@ -7295,7 +7478,7 @@ mod tests {
             Action::Play { .. } | Action::PlaceTrap { .. } => 5,
             Action::Salvage | Action::Search => 6,
             Action::Repair => 7,
-            Action::Extract => 8,
+            Action::Escape | Action::Extract => 8,
             Action::EndTurn => 9,
             Action::Mutate { .. } => unreachable!("no unit has an offer in round 1"),
             Action::Go { .. } => unreachable!("go is never listed"),
@@ -7405,17 +7588,18 @@ mod tests {
         assert_eq!(
             lines[rules + 1],
             "HIT CHANCE: base 75; cover -25 if the target stands on scrub; flank +10 if another unit of the \
-             attacker's side stands next to the target; height +15 if the attacker stands on a ridge and the target \
+             attacker's side stands next to the target (flank works for both sides: an enemy next to your unit gives \
+             +10 to another enemy that attacks this unit); height +15 if the attacker stands on a ridge and the target \
              does not, -15 if the target stands on a ridge and the attacker does not; distance -10 per hex beyond \
              the first; aim +20; brace -20; mutation +10 if the attacker has Lens Eye; lens +5 if the mech of the \
              attacker has the lens upgrade (from the ship); gunner +5 if the pilot of the attacker has the trait \
              gunner (from the ship); clamped to 5..95; a hit needs a roll (0 to 99) below the chance; the same rules \
-             apply to enemy attacks on the squad (enemies flank for each other too)."
+             apply to enemy attacks on the squad."
         );
         assert!(
             lines[rules + 1].ends_with(
                 "clamped to 5..95; a hit needs a roll (0 to 99) below the chance; the same rules apply to enemy \
-                 attacks on the squad (enemies flank for each other too)."
+                 attacks on the squad."
             ),
             "{}",
             lines[rules + 1]
@@ -7997,7 +8181,7 @@ mod tests {
         assert!(text.contains("SQUAD MATERIALS: minerals 0,"), "{text}");
         let minerals = lines
             .iter()
-            .position(|l| *l == "SQUAD MATERIALS: minerals 0, bio material 0, apex parts 0 (not used in this fight; they go to the ship when at least 1 unit extracts, a DEFEAT loses them)")
+            .position(|l| *l == "SQUAD MATERIALS: minerals 0, bio material 0, apex parts 0 (not used in this fight; they go to the ship when at least 1 unit extracts; an escape alone or a DEFEAT loses them)")
             .expect("a SQUAD MATERIALS line");
         // After the UNITS list, before the map.
         let units = lines.iter().position(|l| l.starts_with("UNITS (")).expect("UNITS");
@@ -8012,7 +8196,7 @@ mod tests {
         let before = rocks(&g);
         g.test_act("mine 1 -1");
         let text = g.render_text();
-        assert!(text.contains("SQUAD MATERIALS: minerals 1, bio material 0, apex parts 0 (not used in this fight; they go to the ship when at least 1 unit extracts, a DEFEAT loses them)\n"), "{text}");
+        assert!(text.contains("SQUAD MATERIALS: minerals 1, bio material 0, apex parts 0 (not used in this fight; they go to the ship when at least 1 unit extracts; an escape alone or a DEFEAT loses them)\n"), "{text}");
         assert_eq!(g.snapshot()["minerals"], 1);
         assert_eq!(rocks(&g), before - 1);
         assert_eq!(g.map.get(ROCK), Some(Terrain::Scrub));
@@ -8304,7 +8488,7 @@ mod tests {
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
         let verbs =
-            "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, end_turn.";
+            "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, repair, mutate, extract, escape, end_turn.";
         assert!(err.contains(verbs), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");
     }
@@ -8807,7 +8991,7 @@ mod tests {
         let text = g.render_text();
         assert!(!text.lines().any(|l| l.starts_with("THREATS")), "{text}");
         // SQUAD MATERIALS is still followed by the blank line and MAP.
-        assert!(text.contains(", a DEFEAT loses them)\n\nMAP "), "{text}");
+        assert!(text.contains(" or a DEFEAT loses them)\n\nMAP "), "{text}");
         assert_eq!(g.snapshot()["threats"], serde_json::json!([]));
     }
 
@@ -9555,8 +9739,8 @@ mod tests {
                 assert_eq!(left, 15 - level);
             }
             let header = format!(
-                "BLIGHT {level}/15 (rises each round; a unit turns into an enemy when its mutation is 15: blight + 2 per \
-                 own kill)"
+                "BLIGHT {level}/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns \
+                 into an enemy at mutation 15)"
             );
             assert!(first.ends_with(&header), "{first}");
             let json = g.snapshot();
@@ -9568,8 +9752,8 @@ mod tests {
         let texts = g.test_event_texts();
         assert!(
             texts.contains(
-                &"The blight grows: BLIGHT 1/15 (rises each round; a unit turns into an enemy when its mutation is 15: \
-                  blight + 2 per own kill)."
+                &"The blight grows: BLIGHT 1/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a \
+                  unit turns into an enemy at mutation 15)."
             ),
             "{texts:?}"
         );

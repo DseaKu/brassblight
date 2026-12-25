@@ -188,11 +188,11 @@ fn the_carapace_takes_damage_off_and_mutation_ignores_it() {
         }
         // The Brassback has carapace 1, so a higher level ignores no more than level 1.
         let no_effect =
-            format!(", carapace 1: no effect (Ada has mutation level {level}; each level ignores 1 carapace point)");
+            format!(", carapace 1 ignored: Ada has mutation level {level}");
         let (note, jab) = if level > 0 {
             (no_effect.clone(), format!("1 damage{no_effect}"))
         } else {
-            (" (carapace 1: damage -1)".to_string(), "1 damage, carapace 1: no effect (minimum 1 damage)".to_string())
+            (" (carapace 1: damage -1)".to_string(), "1 damage, carapace 1 does not reduce this hit (minimum 1 damage)".to_string())
         };
         let info = info_for(&g, "attack 10");
         assert!(info.description.contains(&format!(", {damage} damage{note}, ")), "{}", info.description);
@@ -214,9 +214,9 @@ fn the_carapace_note_explains_the_damage_in_the_list_the_result_and_the_event() 
     // (mutation level, action, damage and note)
     let cases = [
         (0, "attack 10", "2 damage (carapace 1: damage -1)"),
-        (0, "play jab 10", "1 damage, carapace 1: no effect (minimum 1 damage)"),
-        (1, "attack 10", "3 damage, carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)"),
-        (2, "attack 10", "3 damage, carapace 1: no effect (Ada has mutation level 2; each level ignores 1 carapace point)"),
+        (0, "play jab 10", "1 damage, carapace 1 does not reduce this hit (minimum 1 damage)"),
+        (1, "attack 10", "3 damage, carapace 1 ignored: Ada has mutation level 1"),
+        (2, "attack 10", "3 damage, carapace 1 ignored: Ada has mutation level 2"),
     ];
     for (level, action, text) in cases {
         let mut g = open_game_with_apex(Hex::new(-1, 0));

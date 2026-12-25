@@ -1,106 +1,103 @@
-# Next step: Slice 21: add the escape device, record session results, and make three texts clear
+# Next step: Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts
 
 ## Why
-- **MVP 1–4 features are in the build.** Two design items are not complete:
-  - §3.1 and §4 name the escape device. The build does not have it.
-  - §6 requires measurable results for each session. The `game_over` log entry has no damage taken and no mutation level.
-- **Pilots die, and the player has no way to save them.**
-  - p2 loses Cog (round 9) and Ada (round 12).
-  - p3 loses Cog in round 11. The threat line shows `(lethal)` before this loss.
-  - p1 and p4 leave with units at low HP.
-- **The boiler text and the state do not agree for the players.**
-  - p1 and p4 see the new speed at once. The text says "from the next round on".
-  - `game.rs` changes the speed stat at once. Only the turn order changes at the next round.
-- **The source of mutation is not clear.**
-  - p2, p3 and p4 see mutation increase without kills. They do not connect this with the blight.
-- **The carapace text is still not clear.**
-  - p2 reads "no effect" as "the attack does no damage".
-  - p4 does not understand "already ignore the full carapace".
-- **Slice 20 misses its measurement target.**
-  - `loot2` wins 25 games and `grow` wins 30. `TRAP_DAMAGE` 4 or 6 does not change this.
-  - **Decision:** keep `TRAP_DAMAGE` = 6. Stop the cache tuning. Do not try to reach this target in this step.
-  - The trap works in real games. p2 and p4 trigger traps and call them strong.
+- **Balance is good enough for this step.** p1, p2 and p4 win on Rustmoor. p3 loses in round 13.
+- **Slice 21 works in the logs.** The `game_over` entries have `units` and `apex_destroyed`. No player uses `escape`.
+- **MVP 3 is not complete.** §3.1 says: "Research gives new gear, new cards, and ship upgrades."
+  - `gear.rs` has five mech upgrades. No research gives a new card.
+  - The build has no ship upgrade.
+- **§3.2 names sensors.** They give knowledge of the apex location. The build shows only a direction and a distance band.
+- **Players report long walks.** p3 spends full turns on moves of 3 hexes. p1 has many turns with no enemy in sight.
+- **The BLIGHT line is wrong in rounds 1–5.**
+  - The line says "rises each round". `blight_for_round` returns 0 up to round 5.
+  - p3 sees `turns in 19 rounds` and a limit of 15. The two numbers do not agree for p3.
+- **The Steam Heart text is wrong.** `mutation.rs` says "-2 speed from the next round on". The speed changes at once (p1).
+- **The level-up carapace note confuses players.** p2, p3 and p4 do not understand `(carapace 1: ignored since level 1)`.
+- **The start of the apex hunt has no reason.** p2 and p4 see only `The Brassback starts hunting.`
 
 ## Tasks
 
-### A. Escape device (`gear.rs`, `campaign.rs`, `game.rs`)
-1. Add `Upgrade::Escape` with the key `escape`. It uses one equipment slot.
-2. `analyse minerals` unlocks its research. The research costs 1 mineral. `fit` uses the normal `FIT_COST`.
-3. Add the expedition action `escape`. It costs 1 AP.
-   - It is legal if the mech of the active unit has the device.
-   - The unit leaves the map at once, from any hex.
-4. The device works one time. At the return, the mech does not have it. The other upgrades stay.
-5. An escaped unit keeps its pilot and its mech. The return removes its mutation, as for an extracted unit.
-6. **Outcome rules:**
-   - VICTORY: the apex is dead, and one unit or more extracts at L.
-   - RETREAT: all other cases with one unit or more that extracts or escapes.
-   - DEFEAT: no unit extracts or escapes.
-7. **Materials:** they go to the ship only if one unit or more extracts at L. An escape alone does not carry them.
-8. The action list states the effect. Example: `escape (1 AP): Cog leaves the map; the device is used; an escape carries no materials`.
-9. The end text states the loss of materials. Also state that an escape does not count for VICTORY.
-10. Use the turn-order code of `extract`. A batch must stop after `escape`, in the same way as after `extract`.
-11. A BLIGHT WARNING for a unit with the device names `escape`. A THREATS line with `(lethal)` needs no change.
+### A. Text fixes (do these first)
+1. **BLIGHT line, rounds 1–5** (`game.rs`, `blight_text`):
+   - Use `BLIGHT 0/15 (starts to rise in round 6, then rises each round; …)`.
+   - Calculate `6` from `MUTATION_PER_ROUND_AFTER`.
+   - Keep the rest of the line. Keep the later text from round 6 on.
+2. **Steam Heart** (`mutation.rs`): use `+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes from the next round)`. Use the constants.
+3. **Level-up event** (`carapace_level_note`):
+   - Show a carapace note only if the new level ignores one more point.
+   - Show no note at higher levels. Keep the notes on hit lines.
+4. **Apex hunt out of sight** (`wake_seen`): use `The Brassback <why> and starts hunting (out of sight).` Do not show the position.
+5. **Search at full HP:** do not show `+0 HP` in the action text or in the result.
 
-### B. Session results (`game.rs`, `campaign.rs`, `game/headless/src/main.rs`)
-12. Count the damage that each squad unit takes.
-13. Add `units` to the expedition report and to the `game_over` log entry. Each element has these fields:
-    - `id`, `name`
-    - `fate`: `extracted`, `escaped`, `dead` or `turned`
-    - `round`: the round in which the unit leaves the game
-    - `damage_taken`, `mutation`, `mutation_level`, `kills`
-14. Add `apex_destroyed` to the same entry. Keep all current fields.
-15. The LAST EXPEDITION text on the ship shows one short line for each unit.
+### B. Mech upgrade `springs` with the card `leap` (`gear.rs`, `cards.rs`, `campaign.rs`, `game.rs`)
+6. Add `Upgrade::Springs` with the key `springs`. It uses one equipment slot.
+7. `analyse bio` unlocks its research. The research costs 1 bio material. `fit` uses `FIT_COST`.
+8. A mech with `springs` adds 2 `leap` cards to the deck of its unit.
+9. Add `Card::Leap`. The action is `play leap <q> <r>`. It costs 1 AP.
+10. A legal target obeys all these rules:
+    - The distance from the unit is exactly 2.
+    - The squad has seen the hex.
+    - The hex is free and passable. It is not a ridge.
+11. The leap ignores the hex between the start and the target. It uses no random value.
+12. A leap has the same effects as a move: fog update, wake, batch stop and `[wakes …]` mark.
+13. `leap` follows the normal hand, discard and HAND NOTE rules.
+14. `go` does not use `leap`.
 
-### C. Window mode (`game/render`)
-16. Add an unused key for `escape`. The panel shows the key only if the active mech has the device.
-17. The ship screen can research and fit `escape`.
-18. The panel does not cut the warnings or the end text.
+### C. Ship upgrade `seismograph` (`campaign.rs`, `game.rs`)
+15. Add a separate type for ship upgrades. Its first value is `seismograph`.
+16. `analyse minerals` unlocks its research. `research seismograph` costs 2 minerals.
+17. The upgrade is active at once. It needs no `fit` and no slot. A DEFEAT does not remove it.
+18. `fit seismograph 1` gives a clear error: `seismograph is a ship upgrade; it works without 'fit'`.
+19. With the upgrade, the APEX SIGN line also gives the exact hex of the living apex. Example: `…, 10-12 hexes away; seismograph: at (5, -4)`.
+20. Add the hex to the JSON `apex_sign` as `pos`. Without the upgrade, the field is absent.
+21. The upgrade does not reveal terrain, fog or other enemies.
+22. The ship text and the ship JSON show the owned ship upgrades.
 
-### D. Clear texts
-19. **Boiler:** `+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes from the next round)`.
-20. **BLIGHT line:** state the formula. Example: `BLIGHT 2/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy at mutation 15)`.
-21. **Carapace, full block by mutation:** `carapace 1 ignored: Ada has mutation level 1`.
-22. **Carapace, jab at minimum damage:** `carapace 1 does not reduce this hit (minimum 1 damage)`.
-23. **Level-up event above the carapace:** `(carapace 1: ignored since level 1)`.
-24. **Rules text:** state that flank works for both sides. An enemy next to your unit gives +10 to another enemy.
-25. **Batch result with a rejected action:** the first line states the partial result. Example: `PARTIAL: 3 of 4 actions done; action 4 was rejected.` Keep the `isError` value as it is now.
-26. Update the rules text, the tool descriptions and `game/render/README.md`.
+### D. Window mode (`game/render`) and documents
+23. `leap` works like `trap`: the player selects the card, then clicks a marked hex.
+24. The panel shows the key only if the active unit has `leap` in its hand.
+25. The ship screen can research `springs` and `seismograph`, and can fit `springs`.
+26. The panel shows the `seismograph` hex in the apex sign line.
+27. All rows of the ship screen and the panel stay visible. Do not make the font smaller.
+28. Update the rules text, the ship help text, the tool descriptions and `game/render/README.md`.
 
 ## Acceptance criteria
-- The gate passes: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Do not run `cargo fmt`.
+- The gate passes:
+  - `cargo build --workspace`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo test --workspace`
+- Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- You can change old test expectations only for the new texts, the new research and the new report fields.
+- You can change old test expectations only for the new texts, research, card and fields.
 - **Core tests to add:**
-  - `escape` is illegal without the device and with 0 AP.
-  - `escape` removes the unit, and the next unit gets its turn.
-  - The device is not on the mech after the return. A second upgrade stays.
-  - The escaped pilot and mech stay in the roster.
-  - All units escape: the result is RETREAT, and the stock gets no materials.
-  - One unit extracts and one unit escapes, with a dead apex: the result is VICTORY, and the stock gets the materials.
-  - One unit escapes and the other units die: the result is RETREAT.
-  - A dead apex with only escapes gives RETREAT and no pay.
-  - The report shows the correct `fate`, `damage_taken`, `mutation`, `mutation_level` and `kills`.
+  - The BLIGHT line is correct in round 1, round 5 and round 6.
+  - A level above the carapace value gives a level-up event with no carapace note.
+  - The hunt of an apex out of sight gives the reason and no position.
+  - The deck has 2 `leap` cards only with `springs`.
+  - `play leap` moves the unit 2 hexes, costs 1 AP and moves the card to the discard pile.
+  - `play leap` can pass over a rock.
+  - `play leap` is illegal for these targets: distance 1, distance 3, unseen, occupied, rock and ridge.
+  - A leap into the alert range wakes a dormant enemy.
+  - `research seismograph` pays 2 minerals, and a second research is illegal.
+  - The upgrade stays after a DEFEAT.
+  - `apex_sign` has `pos` only with the upgrade. The number of visible hexes does not change.
+  - `go` to the `seismograph` hex is legal.
   - Two runs with the same seed and actions give the same result.
 - **Headless tests to add:**
-  - The `game_over` entry has the new fields.
-  - A batch stops after `escape`.
-  - A batch with a rejected action starts with the `PARTIAL` line.
+  - `act` runs `research seismograph`, and the next expedition shows the hex.
+  - A batch stops if a `leap` wakes an enemy.
 - **Render tests to add:**
-  - The escape key gives the `escape` action only with the device.
-  - The ship screen shows the `escape` research.
-- Make one screenshot of the panel for a unit with the device. Report what you see.
+  - The `leap` card and a click give the `play leap` action.
+  - The ship screen shows the two new research lines and fits its area.
+- Make one screenshot of the ship screen and one of the `leap` targets. Report what you see.
 
 ## Out of scope
-- Changes to apex, Blightling, squad, card, trap, cache, market, mutation, blight or carapace values.
-- Changes to the hand limit, the keep rule or the deck contents.
-- New cache targets and new measurement scripts.
-- Ship upgrades, sensors and saved games.
+- Changes to apex, Blightling, squad, cache, trap, market, mutation, blight or carapace values.
+- Changes to the hand size, the keep rule or the start decks.
+- A change to the rule of `aim`. The action list already shows a warning.
+- A shorter `observe` output.
+- A second ship upgrade, more new cards and saved games.
 - New enemy types, new sprites, new animations and sound.
 - A change of a manifest status to `approved`.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
-- These player reports need no change:
-  - p1, enemy "flank +10": this is the normal rule. Task 24 explains it.
-  - p3, the `mine` error names Cog: Cog is the active unit at that time.
-  - p3, long `go` routes: the result already shows the route length.
-  - p2 and p4, weak jab and strong enemies: balance stays for this step.

@@ -38,7 +38,8 @@ own `launch`. A file without actions stays on the ship.
 A normal start opens the ship screen. From top to bottom it shows:
 
 - the result of the last expedition: outcome, planet, pay, the pilots that came back, the lost pilots
-  and the new recruits;
+  and the new recruits, then one line for each squad unit, for example
+  `Cog [3]: escaped in round 9 | damage taken 12 | mutation 5 (level 1) | kills 1`;
 - the stock of the three materials;
 - the roster: the mech model, the trait of the pilot, the start values, the free slots and the upgrades
   of each mech;
@@ -58,7 +59,11 @@ last line: Iron Reach opens after one VICTORY on Rustmoor or Fume Fen.
 `fit` needs two clicks: first the upgrade, then the mech. The mech has a line below the selected
 upgrade, and its line in the roster does the same. `Esc` cancels the selection.
 
-The end of an expedition opens a result screen with the outcome and the last events. One key or one
+The upgrade `escape` is the escape device (see `V` in the controls). `analyse minerals` unlocks its research,
+and the research costs 1 mineral. The device works one time: after an escape the mech does not have it, and the
+other upgrade stays. `fit` puts a new device on the mech.
+
+The end of an expedition opens a result screen with the outcome, the line of each squad unit and the last events. One key or one
 click then opens the ship screen. This input does nothing else.
 
 ### The market view
@@ -112,7 +117,7 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   Dormant enemies and the roaming apex have no line. An enemy that a steam trap stops has no line; the panel
   shows `no attack [trap at (2, -1) stops it]` for it.
 - **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
-  extracted units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
+  extracted units, and after an escape also of escaped units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
   nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
   between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand, pile sizes
   and one-use items (each kind with its number key and the uses left, for example `Items: [3] trap x2`),
@@ -122,7 +127,7 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   `items: trap x2`; a unit that is not active shows `AP -/3`, because its AP has no use now), the materials that
   the squad carries, the blight counter (`Blight 2/15`: it rises by 1 each round from round 6),
   the `BLIGHT WARNING` lines of the text mode (a unit that turns into an enemy soon, or before it can
-  reach the landing zone), the apex with its values (HP, damage, speed, range, carapace) while it is alive,
+  reach the landing zone; for a unit with the escape device the line also names `escape`), the apex with its values (HP, damage, speed, range, carapace) while it is alive,
   with a note if it has a carapace, threats, a `Signs:` line when hidden enemies are
   within 6 hexes (squad unit, direction, distance band `1-3` or `4-6`, and `x2` or more when
   several hidden enemies share one sign; never a hex), the `FAR SIGN` line of the text mode when no
@@ -132,20 +137,22 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   a `Traps (T):` line with the hex of each steam trap (only when there are traps),
   the notes of the text mode for the active unit (`HAND NOTE`, `NOTE`, `OPEN TURN` and `RETURN`),
   the legal actions with the click or key that does each one (an attack, jab or harpoon on the apex also
-  shows its damage and the carapace note, for example `2 damage (carapace 1: damage -1)`, or
-  `3 damage, carapace 1: no effect (Ada has mutation level 1; each level ignores 1 carapace point)` when the carapace takes nothing off), up to 10 of the last
+  shows its damage and the carapace note, for example `2 damage (carapace 1: damage -1)`,
+  `3 damage, carapace 1 ignored: Ada has mutation level 1`, or
+  `1 damage, carapace 1 does not reduce this hit (minimum 1 damage)`), up to 10 of the last
   events (fewer when the panel is full), and the result of your last input. The text mode also has a `LANDING ZONE` line; the
   panel does not show it, because the map shows the landing zone.
 - **Warnings:** a line that starts with `!` below a legal action is the warning of the text mode, with the
   same words: a kill that makes the unit unstable or turns it, `[wakes ...]`, an Aim without a later
-  attack, the hand that `salvage` discards, and the AP and cards that `end_turn` loses. When the panel is too
+  attack, the hand that `salvage` discards, what an `escape` loses, and the AP and cards that `end_turn` loses. When the panel is too
   small, the moves, climbs, mines and flanks without a warning share one line (`click the hex: ...`), and the
   target hexes of a trap share another line (`key 3, click the hex: ...`). The notes
   and the warnings stay.
-- **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), RETREAT
-  (extracted while the apex is alive; not a win) or DEFEAT (all squad units are destroyed or
-  turned). The materials (minerals, bio material, apex parts) go to the ship after a VICTORY or
-  RETREAT. A VICTORY also gives the pay of the planet. A DEFEAT loses them, but the stock of the ship stays.
+- **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), DEFEAT (all squad
+  units are destroyed or turned) or RETREAT (all other cases with at least 1 unit that extracted or escaped;
+  not a win). An escape does not count for VICTORY. The materials (minerals, bio material, apex parts) go to
+  the ship only when at least 1 unit extracted at the landing zone. An escape alone or a DEFEAT loses them, but
+  the stock of the ship stays. A VICTORY also gives the pay of the planet.
 - **Mutation:** the mutation of a squad unit is the blight + 2 for each of its own kills. From 12 on
   the panel shows `unstable`: Regrowth stops. `turns in 3` is the turn estimate: without new kills, the unit
   turns into an enemy in 3 rounds, at the start of its turn. Each kill makes the estimate shorter. The panel
@@ -165,10 +172,11 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
 | Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex; otherwise, on a hex that is 2 or more hexes away, `go q r`: walk toward it, up to the AP of the unit. The last line shows the result or the reason why `go` does not work. While a card waits for a target, a far click does not walk. |
 | `1` - `9` | Play the card in that hand slot, or a one-use item: the items have the numbers after the hand, as the `Hand:` line shows. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. Surge and Trap are one-use items from a supply cache, not cards: each play costs 1 AP and removes 1 use, and only the unit that searched the cache can play them. Surge gives the unit 2 AP in this turn. Trap waits for a click on a highlighted hex: an adjacent passable hex without a unit and without a trap. The trap snaps when an enemy moves onto its hex or next to it: the enemy takes 6 damage (the carapace does not count) and its turn ends. Squad units do not trigger it. |
 | `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
-| `C` | Search the supply cache under the active unit (1 AP). Each search gives this unit +4 HP, up to its max HP. An item cache gives this unit 3 uses of a one-use item (`surge` or `trap`); the hand does not change. A perk cache gives this unit a perk for this expedition: `boiler` (+1 max AP from the next turn of the unit on and -2 speed from the next round on; speed sets only the turn order) or `barrel` (+1 attack range). Each cache works once. Elsewhere the key does nothing and the panel says why. |
+| `C` | Search the supply cache under the active unit (1 AP). Each search gives this unit +4 HP, up to its max HP. An item cache gives this unit 3 uses of a one-use item (`surge` or `trap`); the hand does not change. A perk cache gives this unit a perk for this expedition: `boiler` (+1 max AP from the next turn of the unit on; -2 speed at once: speed sets only the turn order, which changes from the next round) or `barrel` (+1 attack range). Each cache works once. Elsewhere the key does nothing and the panel says why. |
 | `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy and a roaming apex are not awake). Otherwise the key does nothing and the panel says why. |
 | `Esc` | Drop a card that waits for a target, or an upgrade, a mech model or a pilot that waits for a mech. Without a selection, close the market view. |
 | `X` | Extract the active unit: only on a landing-zone hex (it leaves the map for good). Elsewhere the key does nothing and the panel says why. It also works with 0 AP when the unit came to the landing zone in this turn, or when the apex is dead: then the turn does not end by itself. |
+| `V` | Escape (1 AP): the active unit leaves the map at once, from any hex. The panel shows the key only when the mech of the active unit has the escape device. The device works one time. An escape carries no materials and does not count for VICTORY. Without the device the key does nothing and the panel says why. |
 | `E` | End the turn. |
 | `R`, then `R` | Restart the full campaign with the same seed. All progress is lost, so the first `R` only asks. Any other input cancels the restart and does nothing else. On the result screen, `R` opens the ship screen, as any other key does. |
 

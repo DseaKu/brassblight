@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "brassblight": {
+      "args": [
+        "--seed",
+        "147018307",
+        "--log",
+        "/Users/minimop/Workspace/projects/brassblight/runs/cycle-0037/sessions/p3/log.jsonl",
+        "--max-calls",
+        "80",
+        "--max-actions",
+        "200"
+      ],
+      "command": "/Users/minimop/Workspace/projects/brassblight/target/release/brassblight-headless"
+    }
+  }
+}

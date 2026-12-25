@@ -25,6 +25,9 @@ pub const PISTON_DAMAGE: u32 = 1;
 /// `Upgrade::Piercer`: points of the carapace that the attacks of the mech ignore.
 pub const PIERCER_POINTS: u32 = 1;
 
+/// AP cost of the action `escape`, which `Upgrade::Escape` gives.
+pub const ESCAPE_AP: u32 = 1;
+
 /// Equipment slots of each mech. Each upgrade uses one slot.
 pub const SLOTS: usize = 2;
 
@@ -93,10 +96,13 @@ pub enum Upgrade {
     Lens,
     Piston,
     Piercer,
+    /// The escape device. It works one time: after an `escape` the mech comes back without it.
+    Escape,
 }
 
 impl Upgrade {
-    pub const ALL: [Upgrade; 4] = [Upgrade::Plating, Upgrade::Lens, Upgrade::Piston, Upgrade::Piercer];
+    pub const ALL: [Upgrade; 5] =
+        [Upgrade::Plating, Upgrade::Lens, Upgrade::Piston, Upgrade::Piercer, Upgrade::Escape];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -104,6 +110,7 @@ impl Upgrade {
             Upgrade::Lens => "lens",
             Upgrade::Piston => "piston",
             Upgrade::Piercer => "piercer",
+            Upgrade::Escape => "escape",
         }
     }
 
@@ -120,6 +127,8 @@ impl Upgrade {
             Upgrade::Piercer => {
                 format!("attacks and jabs of this mech ignore {PIERCER_POINTS} carapace point of the apex")
             }
+            // Short, so that the line of each mech on the ship screen of the render mode fits in one row.
+            Upgrade::Escape => format!("the action 'escape' ({ESCAPE_AP} AP, one use: leave from any hex, no materials)"),
         }
     }
 }

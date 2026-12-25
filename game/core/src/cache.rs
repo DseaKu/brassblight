@@ -59,8 +59,8 @@ impl Perk {
         match self {
             // `Game::begin_turn` gives the max AP, and `Game::start_round` sorts the units by speed.
             Perk::Boiler => format!(
-                "+{BOILER_AP} max AP from the next turn of the unit on and -{BOILER_SPEED} speed from the next round on \
-                 (speed sets only the turn order)"
+                "+{BOILER_AP} max AP from the next turn of the unit on; -{BOILER_SPEED} speed at once (speed sets only the \
+                 turn order, which changes from the next round)"
             ),
             Perk::Barrel => format!("+{BARREL_RANGE} attack range"),
         }

@@ -136,8 +136,8 @@ fn the_state_shows_the_caches_from_the_start() {
         "one-use item (see SUPPLY CACHES) = 1 AP",
         "surge (1 AP): this unit gets 2 AP in this turn",
         "trap <q> <r> (1 AP): place a steam trap",
-        "boiler = +1 max AP from the next turn of the unit on and -2 speed from the next round on (speed sets only the \
-         turn order)",
+        "boiler = +1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which \
+         changes from the next round)",
         "barrel = +1 attack range",
     ] {
         assert!(text.contains(part), "{part}: {text}");
@@ -332,8 +332,8 @@ fn boiler_gives_1_ap_from_the_next_turn_and_takes_speed_from_the_next_round_on()
     let speed = g.stats(ada).speed;
     let order = g.order.clone();
     let msg = g.test_act("search");
-    let effect = "+1 max AP from the next turn of the unit on and -2 speed from the next round on (speed sets only the turn \
-                  order)";
+    let effect = "+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which \
+                  changes from the next round)";
     assert!(msg.contains(&format!("Ada gets the perk boiler ({effect}) for this run")), "{msg}");
     assert_eq!((g.stats(ada).max_ap, g.stats(ada).speed), (4, speed - BOILER_SPEED));
     // The AP of this turn and the turn order of this round stay.
