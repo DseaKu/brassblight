@@ -89,7 +89,10 @@ impl Bonus {
             Bonus::Eye => format!("{EYE_HIT:+} to hit on attack, jab and harpoon"),
             Bonus::Plates => format!("each enemy hit does {PLATES_BLOCK} less damage (minimum {MIN_ENEMY_HIT})"),
             Bonus::Heart => {
-                format!("+{HEART_AP} max AP from the next turn on and -{HEART_SPEED} speed from the next round on")
+                format!(
+                    "+{HEART_AP} max AP from the next turn of the unit on; -{HEART_SPEED} speed at once (speed sets only the \
+                     turn order, which changes from the next round)"
+                )
             }
             Bonus::Regrow => format!(
                 "+{REGROW_HP} HP at the start of each turn, up to max HP; it works only below mutation {MUTATION_LIMIT}"

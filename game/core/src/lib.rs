@@ -23,7 +23,7 @@ pub use cache::{Cache, CacheContent, Perk};
 pub use campaign::{Campaign, CampaignWatch, ExpeditionReport, ShipAction, ShipActionInfo};
 pub use cards::{Card, Deck};
 pub use game::{Action, ActionInfo, BatchWatch, Event, Faction, Game, HitChance, Outcome, SPEED_RULE};
-pub use gear::{Materials, SquadMember, Upgrade};
+pub use gear::{Materials, ShipUpgrade, SquadMember, Upgrade};
 pub use hex::Hex;
 pub use map::{HexMap, Terrain, TerrainMix};
 pub use market::{Model, Pilot, Trait};

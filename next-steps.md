@@ -1,65 +1,73 @@
-# Next step: Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts
+# Next step: Slice 23: add blight pods as a chosen source of mutation, and fix four small problems
 
 ## Why
-- **Balance is good enough for this step.** p1, p2 and p4 win on Rustmoor. p3 loses in round 13.
-- **Slice 21 works in the logs.** The `game_over` entries have `units` and `apex_destroyed`. No player uses `escape`.
-- **MVP 3 is not complete.** §3.1 says: "Research gives new gear, new cards, and ship upgrades."
-  - `gear.rs` has five mech upgrades. No research gives a new card.
-  - The build has no ship upgrade.
-- **§3.2 names sensors.** They give knowledge of the apex location. The build shows only a direction and a distance band.
-- **Players report long walks.** p3 spends full turns on moves of 3 hexes. p1 has many turns with no enemy in sight.
-- **The BLIGHT line is wrong in rounds 1–5.**
-  - The line says "rises each round". `blight_for_round` returns 0 up to round 5.
-  - p3 sees `turns in 19 rounds` and a limit of 15. The two numbers do not agree for p3.
-- **The Steam Heart text is wrong.** `mutation.rs` says "-2 speed from the next round on". The speed changes at once (p1).
-- **The level-up carapace note confuses players.** p2, p3 and p4 do not understand `(carapace 1: ignored since level 1)`.
-- **The start of the apex hunt has no reason.** p2 and p4 see only `The Brassback starts hunting.`
+- **MVP 3 is complete after slice 22.** Research gives gear, a card and a ship upgrade.
+- **§3.4 of MVP 2 has one open part.** It says: "Kills and other actions on the planet increase the mutation of a unit."
+  - The build has only two sources: the blight (time) and own kills.
+  - The player cannot choose more power for more danger. Pillar 3 needs this choice.
+- **The early rounds are empty.** p2, p3 and p4 report long walks with little to do. p1 says that the blight forces the mutation choices.
+- **Balance is good enough for this step.** p2, p3 and p4 win on Rustmoor. p1 ends with RETREAT.
+- **A batch moves the wrong unit.** See `runs/cycle-0038/sessions/p1/log.jsonl`, lines 15–16.
+  - p1 sends the same `go 2 -6` two times for Ada.
+  - The first `go` ends the turn of Ada.
+  - The second `go` moves Cog 3 steps. Cog then discards the hand.
+- **The level-up event gives no reason.** p1 does not understand a level that comes only from the blight.
+- **The surge text does not give the net gain.** p1 and p4 report this.
+- **The APEX SIGN line looks wrong.** p4 sees `1-3 hexes away`, but the apex is not in sight.
+  - The p4 log shows an apex 3 hexes from Cog. Terrain hides it. The text does not say this.
 
 ## Tasks
 
-### A. Text fixes (do these first)
-1. **BLIGHT line, rounds 1–5** (`game.rs`, `blight_text`):
-   - Use `BLIGHT 0/15 (starts to rise in round 6, then rises each round; …)`.
-   - Calculate `6` from `MUTATION_PER_ROUND_AFTER`.
-   - Keep the rest of the line. Keep the later text from round 6 on.
-2. **Steam Heart** (`mutation.rs`): use `+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes from the next round)`. Use the constants.
-3. **Level-up event** (`carapace_level_note`):
-   - Show a carapace note only if the new level ignores one more point.
-   - Show no note at higher levels. Keep the notes on hit lines.
-4. **Apex hunt out of sight** (`wake_seen`): use `The Brassback <why> and starts hunting (out of sight).` Do not show the position.
-5. **Search at full HP:** do not show `+0 HP` in the action text or in the result.
+### A. Small fixes (do these first)
+1. **Repeated `go` in a batch** (`game/headless/src/main.rs`, `act_batch`):
+   - Stop the batch before a `go q r` if all these conditions are true:
+     - The action immediately before is a `go` with the same target.
+     - The turn changed.
+   - Use the current `BATCH STOPPED … the turn of … ended` text.
+   - `go` with a different target still runs.
+   - `go 2 -1; extract; go 2 -1; extract` still runs.
+2. **Level-up event** (`game.rs`, `update_mutation_level`):
+   - Add the sources: `(mutation 3 = blight 3 + 0 from kills + 0 from pods)`.
+3. **Surge** (all places with the surge text): use `this unit gets 2 AP (net +1 AP after the cost)`. Calculate the numbers from the constants.
+4. **Hidden apex near the squad** (`apex.rs`, `game.rs`):
+   - Condition: the apex is out of sight, and a living squad unit is at most `VISION_RANGE` hexes from it.
+   - Add `, hidden by rock or ridge` to the APEX SIGN line.
+   - Add the JSON field `blocked: true` to `apex_sign`.
+   - Show the same text in the window panel.
 
-### B. Mech upgrade `springs` with the card `leap` (`gear.rs`, `cards.rs`, `campaign.rs`, `game.rs`)
-6. Add `Upgrade::Springs` with the key `springs`. It uses one equipment slot.
-7. `analyse bio` unlocks its research. The research costs 1 bio material. `fit` uses `FIT_COST`.
-8. A mech with `springs` adds 2 `leap` cards to the deck of its unit.
-9. Add `Card::Leap`. The action is `play leap <q> <r>`. It costs 1 AP.
-10. A legal target obeys all these rules:
-    - The distance from the unit is exactly 2.
-    - The squad has seen the hex.
-    - The hex is free and passable. It is not a ridge.
-11. The leap ignores the hex between the start and the target. It uses no random value.
-12. A leap has the same effects as a move: fog update, wake, batch stop and `[wakes …]` mark.
-13. `leap` follows the normal hand, discard and HAND NOTE rules.
-14. `go` does not use `leap`.
+### B. Blight pods (new module `game/core/src/pod.rs`, similar to `cache.rs`)
+5. Put 3 pods on each map.
+   - Each pod is 3–7 hexes from (0, 0).
+   - Pods are at least 3 hexes apart.
+   - A pod is not on a cache, a wreck, a unit or a blocked hex.
+6. Use a separate random stream for the pods. For the same seed, terrain, enemies, caches and wrecks do not change.
+7. Show the pods from the start, also on unseen hexes.
+   - Map glyph: `*`. Use a different glyph if `*` is in use.
+   - Add a `PODS:` line and a JSON list `pods` with the hex and the state.
+8. A pod does not block movement. Enemies ignore pods.
+9. `go` accepts the hex of a full pod, also when the hex is unseen.
+10. Add the action `absorb`. It costs 1 AP. Only a squad unit on a full pod can use it.
+11. `absorb` has these effects:
+    - The unit gets +3 mutation for this expedition (`POD_MUTATION`).
+    - The squad gets +1 bio material (`POD_BIO`).
+    - The pod becomes empty.
+    - A new mutation level gives an offer immediately, with the current offer rules.
+12. The mutation of a squad unit is now: blight + 2 × own kills + 3 × absorbed pods.
+    - The turn estimate, BLIGHT WARNING, unstable state and turn rule use this value.
+    - Change `without kills` to `without kills or pods`.
+13. Add a warning to `absorb` if the new mutation is 12 or more. Use the same form as the kill warning.
+14. `absorb` obeys the current batch rules:
+    - The batch stops before `absorb` after a turn change.
+    - The batch stops after a new mutation level.
+15. Add `pods` (the absorbed number) to each unit in `unit_reports` and in the `game_over` log entry.
+16. Update the rules text, the `INSTRUCTIONS` string and the tool descriptions. Say that `absorb` gives power and costs time.
 
-### C. Ship upgrade `seismograph` (`campaign.rs`, `game.rs`)
-15. Add a separate type for ship upgrades. Its first value is `seismograph`.
-16. `analyse minerals` unlocks its research. `research seismograph` costs 2 minerals.
-17. The upgrade is active at once. It needs no `fit` and no slot. A DEFEAT does not remove it.
-18. `fit seismograph 1` gives a clear error: `seismograph is a ship upgrade; it works without 'fit'`.
-19. With the upgrade, the APEX SIGN line also gives the exact hex of the living apex. Example: `…, 10-12 hexes away; seismograph: at (5, -4)`.
-20. Add the hex to the JSON `apex_sign` as `pos`. Without the upgrade, the field is absent.
-21. The upgrade does not reveal terrain, fog or other enemies.
-22. The ship text and the ship JSON show the owned ship upgrades.
-
-### D. Window mode (`game/render`) and documents
-23. `leap` works like `trap`: the player selects the card, then clicks a marked hex.
-24. The panel shows the key only if the active unit has `leap` in its hand.
-25. The ship screen can research `springs` and `seismograph`, and can fit `springs`.
-26. The panel shows the `seismograph` hex in the apex sign line.
-27. All rows of the ship screen and the panel stay visible. Do not make the font smaller.
-28. Update the rules text, the ship help text, the tool descriptions and `game/render/README.md`.
+### C. Window mode and assets
+17. Draw a full pod with a new sprite `blight_pod` in `game/sprites`. Add the manifest entry. Do not set the status to `approved`.
+18. A click on a far pod hex does `go`.
+19. The key `B` does `absorb`. Without a legal `absorb`, the panel says why.
+20. The panel shows a `Pods (*):` line, the legal action and its warning. All lines stay visible. Do not make the font smaller.
+21. Update `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes:
@@ -69,35 +77,34 @@
 - Do not run `cargo fmt`.
 - The four tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- You can change old test expectations only for the new texts, research, card and fields.
+- You can change old test expectations only for the new texts, fields, glyph and line.
 - **Core tests to add:**
-  - The BLIGHT line is correct in round 1, round 5 and round 6.
-  - A level above the carapace value gives a level-up event with no carapace note.
-  - The hunt of an apex out of sight gives the reason and no position.
-  - The deck has 2 `leap` cards only with `springs`.
-  - `play leap` moves the unit 2 hexes, costs 1 AP and moves the card to the discard pile.
-  - `play leap` can pass over a rock.
-  - `play leap` is illegal for these targets: distance 1, distance 3, unseen, occupied, rock and ridge.
-  - A leap into the alert range wakes a dormant enemy.
-  - `research seismograph` pays 2 minerals, and a second research is illegal.
-  - The upgrade stays after a DEFEAT.
-  - `apex_sign` has `pos` only with the upgrade. The number of visible hexes does not change.
-  - `go` to the `seismograph` hex is legal.
+  - For seeds 1–20 on all planets, the 3 pods obey the placement rules.
+  - `absorb` costs 1 AP, adds 3 mutation, adds 1 bio material and empties the pod.
+  - A unit with 0 mutation gets a level-1 offer from `absorb`.
+  - `absorb` is illegal off a pod, on an empty pod and with 0 AP.
+  - The warning shows at a new mutation of 12, and not at 11.
+  - A unit with 15 or more mutation turns at the start of its next turn.
+  - The level-up event shows the blight, kill and pod parts.
+  - `go` to an unseen pod hex is legal.
+  - `apex_sign` has `blocked` for a hidden apex within `VISION_RANGE`, and not for a far apex.
   - Two runs with the same seed and actions give the same result.
 - **Headless tests to add:**
-  - `act` runs `research seismograph`, and the next expedition shows the hex.
-  - A batch stops if a `leap` wakes an enemy.
+  - `go X; go X` stops after a turn change.
+  - `go X; go Y` runs after a turn change.
+  - `go X; extract; go X` runs.
+  - The batch stops before `absorb` after a turn change.
+  - The `game_over` entry has `pods` for each unit.
 - **Render tests to add:**
-  - The `leap` card and a click give the `play leap` action.
-  - The ship screen shows the two new research lines and fits its area.
-- Make one screenshot of the ship screen and one of the `leap` targets. Report what you see.
+  - The key `B` gives the `absorb` action.
+  - The panel shows the `Pods` line.
+- Make one screenshot of a map with pods. Report what you see.
 
 ## Out of scope
-- Changes to apex, Blightling, squad, cache, trap, market, mutation, blight or carapace values.
-- Changes to the hand size, the keep rule or the start decks.
-- A change to the rule of `aim`. The action list already shows a warning.
+- Changes to apex, Blightling, squad, cache, wreck, trap, market or carapace values.
+- Changes to the blight start, the mutation levels, the mutation limits or the bonuses.
+- Changes to the hand size, the keep rule, the decks or the `play aim` rule.
+- Pods that wake, spawn or hurt enemies.
+- New research, cards, enemy types, saved games, animations and sound.
 - A shorter `observe` output.
-- A second ship upgrade, more new cards and saved games.
-- New enemy types, new sprites, new animations and sound.
-- A change of a manifest status to `approved`.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

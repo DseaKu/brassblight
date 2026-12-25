@@ -64,7 +64,7 @@ impl ApexState {
 }
 
 /// The apex sign (the APEX SIGN line): direction and distance band of the living apex out of sight,
-/// from the nearest squad unit. It never holds the position.
+/// from the nearest squad unit. It holds the position only with the ship upgrade seismograph.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ApexSign {
     /// Id of the nearest squad unit.
@@ -73,6 +73,9 @@ pub struct ApexSign {
     pub direction: &'static str,
     /// `1-3`, `4-6`, `7-9`, `10-12` or `13+` (see `band`).
     pub band: &'static str,
+    /// The hex of the apex. `None` (and not in the JSON) without `ShipUpgrade::Seismograph`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pos: Option<Hex>,
 }
 
 /// The random generator of the apex: its spawn and its waypoints. It comes from the seed, but it is

@@ -3,7 +3,7 @@
 //! change of the state goes through `Campaign::ship_act` and `Campaign::expedition_act`, exactly as in the
 //! text mode.
 
-use crate::input::{Key, KeyCommand, click_action, far_move, key_command, target_prompt, wrong_target};
+use crate::input::{Key, KeyCommand, click_action, far_move, key_command, slot_of, target_prompt, wrong_target};
 use crate::map_layout;
 use crate::panel::Click;
 use crate::rows::screen_rows;
@@ -23,11 +23,14 @@ pub struct Options {
     pub actions: Option<PathBuf>,
     /// Open the market view (after the actions).
     pub market: bool,
+    /// Select this card of the active unit (after the actions), so that the map marks its targets.
+    pub card: Option<Card>,
     /// Render the sprite sheet and not the state. Only with `screenshot`.
     pub sprites: bool,
 }
 
-pub const USAGE: &str = "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--screenshot PATH [--sprites]]";
+pub const USAGE: &str =
+    "Usage: brassblight-render [--seed N] [--actions FILE] [--market] [--card KEY] [--screenshot PATH [--sprites]]";
 
 impl Options {
     /// Parses the arguments after the program name. The default seed is 1, as in the headless mode.
@@ -44,6 +47,11 @@ impl Options {
                 "--screenshot" => opts.screenshot = Some(PathBuf::from(value()?)),
                 "--actions" => opts.actions = Some(PathBuf::from(value()?)),
                 "--market" => opts.market = true,
+                "--card" => {
+                    let v = value()?;
+                    let card = Card::from_key(&v);
+                    opts.card = Some(card.ok_or_else(|| format!("--card needs a card key, not '{v}'. {USAGE}"))?);
+                }
                 "--sprites" => opts.sprites = true,
                 "-h" | "--help" => return Err(USAGE.to_string()),
                 other => return Err(format!("unknown argument: {other}. {USAGE}")),
@@ -176,6 +184,19 @@ impl Session {
         (self.show_result, self.market_open) = (false, false);
         self.toggle_market();
         Ok(())
+    }
+
+    /// Selects a card of the active unit that needs a target, as its number key does. An error when the unit does
+    /// not have the card, or when the card has no target now or needs none.
+    pub fn select_card(&mut self, card: Card) -> Result<(), String> {
+        let game = self.campaign.expedition().ok_or("a card needs an expedition, and the squad is on the ship")?;
+        let hand = View::from_game(game).active().map(|u| u.playable()).unwrap_or_default();
+        let slot = slot_of(&hand, card).ok_or_else(|| format!("the active unit does not have the card {card}"))?;
+        if !card.needs_hex() && !card.needs_target() {
+            return Err(format!("the card {card} needs no target"));
+        }
+        self.key(Key::Slot(slot));
+        if self.pending == Some(card) { Ok(()) } else { Err(self.message.clone()) }
     }
 
     /// Opens or closes the market view. A selection does not go to the other view.
@@ -390,7 +411,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brassblight_core::Planet;
+    use brassblight_core::{Planet, ShipUpgrade};
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
@@ -402,7 +423,7 @@ mod tests {
 
     #[test]
     fn options() {
-        let default = Options { seed: 1, screenshot: None, actions: None, market: false, sprites: false };
+        let default = Options { seed: 1, screenshot: None, actions: None, market: false, card: None, sprites: false };
         assert_eq!(Options::parse(args("")).unwrap(), default);
         assert!(Options::parse(args("--sprites --screenshot /tmp/bb.png")).unwrap().sprites);
         assert!(Options::parse(args("--sprites")).unwrap_err().starts_with("--sprites works only with --screenshot PATH"));
@@ -410,6 +431,8 @@ mod tests {
         assert_eq!((o.seed, o.market), (4, true));
         assert_eq!(o.screenshot, Some(PathBuf::from("/tmp/bb.png")));
         assert_eq!(o.actions, Some(PathBuf::from("a.txt")));
+        assert_eq!(Options::parse(args("--card leap")).unwrap().card, Some(Card::Leap));
+        assert!(Options::parse(args("--card fly")).unwrap_err().contains("--card needs a card key, not 'fly'"));
         assert!(Options::parse(args("--seed x")).unwrap_err().contains("--seed needs a number"));
         assert!(Options::parse(args("--seed")).unwrap_err().contains("--seed needs a value"));
         assert!(Options::parse(args("--fly")).unwrap_err().starts_with("unknown argument: --fly"));
@@ -648,6 +671,75 @@ mod tests {
         for action in ["research escape", "fit escape 1", "fit escape 3"] {
             assert!(clicked.contains(action), "{action}: {clicked:?}");
         }
+    }
+
+    #[test]
+    fn the_ship_screen_researches_springs_and_the_seismograph() {
+        let mut s = Session::new(1);
+        let row = |s: &Session, part: &str| screen_rows(s).1.into_iter().find(|r| r.text.contains(part)).map(|r| r.text);
+        assert_fits(&s);
+        assert!(row(&s, "  -     research springs ").is_some_and(|r| r.contains("1 bio material")));
+        assert!(row(&s, "  -     research seismograph ").is_some_and(|r| r.contains("2 minerals")));
+        assert!(row(&s, "SHIP UPGRADES: none").is_some());
+        s.click_row("[click] analyse minerals");
+        s.click_row("[click] research seismograph");
+        assert_eq!(s.campaign.ship_upgrades(), [ShipUpgrade::Seismograph]);
+        assert!(row(&s, "SHIP UPGRADES: seismograph").is_some());
+        // A ship upgrade has no line in the FIT list.
+        assert!(row(&s, "fit seismograph").is_none());
+        s.click_row("[click] analyse bio");
+        s.click_row("[click] research springs");
+        assert_fits(&s);
+        s.click_row("[click] fit springs");
+        assert_fits(&s);
+        s.click_row("  fit springs 2 ");
+        assert_eq!(s.campaign.roster()[1].upgrades, [Upgrade::Springs]);
+        assert_fits(&s);
+        // The panel has the hex of the apex in the line with the goal.
+        s.key(Key::Launch);
+        assert_fits(&s);
+        let pos = s.game().apex_sign().unwrap().pos.unwrap();
+        let text = screen_rows(&s).1.iter().map(|r| r.text.trim().to_string()).collect::<Vec<_>>().join(" ");
+        assert!(text.contains(&format!(", seismograph: at {pos})")), "{text}");
+        let clicked = assert_every_ship_action_has_a_click(
+            "analyse minerals\nresearch seismograph\nanalyse bio\nresearch springs\nfit springs 1\nlaunch\nextract\nextract\nextract",
+        );
+        for action in ["research seismograph", "research springs", "fit springs 1", "fit springs 3"] {
+            assert!(clicked.contains(action), "{action}: {clicked:?}");
+        }
+    }
+
+    /// The key of the card waits for a hex, `Esc` cancels, and a click on a highlighted hex leaps.
+    #[test]
+    fn the_card_key_and_a_click_leap() {
+        let start = |seed: u64| {
+            let mut s = Session::new(seed);
+            s.apply_all(&lines("analyse bio\nresearch springs\nfit springs 1\nfit springs 2\nfit springs 3\nlaunch")).unwrap();
+            s
+        };
+        let target = |s: &Session| {
+            legal_actions(s.game()).into_iter().find_map(|a| if let Action::Leap { to } = a { Some(to) } else { None })
+        };
+        let mut s = (1..=20).map(start).find(|s| target(s).is_some()).expect("a leap in the first hand");
+        let to = target(&s).unwrap();
+        let before = View::from_game(s.game()).active().unwrap().clone();
+        let slot = slot_of(before.hand(), Card::Leap).unwrap();
+        s.key(Key::Slot(slot));
+        assert_eq!((s.pending, s.message.as_str()), (Some(Card::Leap), "Leap: click a highlighted hex (Esc cancels)."));
+        assert_fits(&s);
+        s.key(Key::Cancel);
+        assert_eq!(s.pending, None);
+        // The option `--card leap` selects the same card.
+        s.select_card(Card::Leap).unwrap();
+        s.click(before.pos);
+        assert!(s.message.starts_with("Leap cannot target ") && s.message.contains("highlighted hex"), "{}", s.message);
+        assert_eq!(s.pending, Some(Card::Leap));
+        s.click(to);
+        assert!(s.message.contains(&format!(" leaps to {to}")), "{}", s.message);
+        let view = View::from_game(s.game());
+        assert_eq!((s.pending, view.unit(before.id).unwrap().pos), (None, to));
+        assert!(Session::new(1).select_card(Card::Leap).is_err());
+        assert!(Session::flying(1).select_card(Card::Leap).unwrap_err().contains("does not have the card leap"));
     }
 
     /// Random campaigns with escapes and extractions: the result screen, the ship screen (with each selection)

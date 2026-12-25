@@ -52,7 +52,8 @@ fn a_campaign_starts_on_the_ship() {
     for part in [
         "STOCK: minerals 4, bio material 2, apex parts 0\n",
         "ANALYSIS: minerals not done | bio not done | apex not done\n",
-        "RESEARCH: plating not done | lens not done | piston not done | piercer not done | escape not done\n",
+        "RESEARCH: plating not done | lens not done | piston not done | piercer not done | escape not done | springs not done | \
+         seismograph not done\nSHIP UPGRADES: none\n",
         "LAST EXPEDITION: none\n",
         "  [1] Ada ",
         "SHIP RULES: 'launch' starts",
@@ -204,7 +205,7 @@ fn the_costs_and_unlocks_are_the_table() {
     let m = Materials::new;
     let analyses = [
         (Analysis::Minerals, m(1, 0, 0), vec![Upgrade::Plating, Upgrade::Escape]),
-        (Analysis::Bio, m(0, 1, 0), vec![Upgrade::Lens, Upgrade::Piston]),
+        (Analysis::Bio, m(0, 1, 0), vec![Upgrade::Lens, Upgrade::Piston, Upgrade::Springs]),
         (Analysis::Apex, m(0, 0, 1), vec![Upgrade::Piercer]),
     ];
     for (a, cost, unlocks) in analyses {
@@ -217,7 +218,7 @@ fn the_costs_and_unlocks_are_the_table() {
             assert_eq!(c.ship_action_problem(ShipAction::Research(u)).is_none(), unlocks.contains(&u), "{a}: {u}");
         }
     }
-    let costs = [m(2, 0, 0), m(0, 1, 0), m(2, 2, 0), m(2, 0, 1), m(1, 0, 0)];
+    let costs = [m(2, 0, 0), m(0, 1, 0), m(2, 2, 0), m(2, 0, 1), m(1, 0, 0), m(0, 1, 0)];
     assert_eq!(Upgrade::ALL.map(research_cost), costs);
     assert_eq!(FIT_COST, m(1, 0, 0));
 }
@@ -462,6 +463,79 @@ fn an_expedition_with_an_escape_is_the_same_for_the_same_seed() {
     assert_eq!(a.events(), b.events());
     assert_eq!(a.snapshot(), b.snapshot());
     assert_eq!(a.ship_text(true), b.ship_text(true));
+}
+
+// ----- Springs and the seismograph -----
+
+#[test]
+fn springs_puts_2_leaps_into_the_deck_of_the_roster_and_of_the_expedition() {
+    let mut c = Campaign::new(1);
+    act(&mut c, "analyse bio");
+    act(&mut c, "research springs");
+    assert_eq!(c.stock(), Materials::new(4, 0, 0));
+    act(&mut c, "fit springs 1");
+    assert_eq!((c.stock(), c.roster()[0].upgrades.as_slice()), (Materials::new(3, 0, 0), &[Upgrade::Springs][..]));
+    let text = c.ship_text(false);
+    assert!(text.contains("deck: aim x3, brace x1, jab x2, leap x2\n"), "{text}");
+    assert_eq!(c.snapshot()["roster"][0]["deck"].as_array().unwrap().len(), 8);
+    act(&mut c, "launch");
+    let leaps = |g: &Game, id| g.test_deck(id).all_cards().iter().filter(|x| x.key() == "leap").count();
+    let g = game(&mut c);
+    assert_eq!([1, 2, 3].map(|id| leaps(g, id)), [2, 0, 0]);
+}
+
+#[test]
+fn research_seismograph_costs_2_minerals_and_works_once() {
+    let mut c = Campaign::new(1);
+    assert!(reject(&mut c, "research seismograph").contains("it needs 'analyse minerals' first"));
+    assert!(act(&mut c, "analyse minerals").contains("Unlocked research: plating, escape, seismograph."));
+    assert_eq!(c.snapshot()["ship_upgrades"], json!([]));
+    assert!(c.ship_text(false).contains("\nSHIP UPGRADES: none\n"));
+    let msg = act(&mut c, "research seismograph");
+    assert!(msg.contains("It needs no 'fit'.") && !msg.contains("<unit id>"), "{msg}");
+    assert_eq!((c.stock(), c.ship_upgrades()), (Materials::new(1, 2, 0), &[ShipUpgrade::Seismograph][..]));
+    let text = c.ship_text(true);
+    assert!(text.contains(" | seismograph done\nSHIP UPGRADES: seismograph\n"), "{text}");
+    let snap = c.snapshot();
+    assert_eq!(snap["ship_upgrades"], json!(["seismograph"]));
+    let entry = snap["research"].as_array().unwrap().iter().find(|r| r["key"] == "seismograph").unwrap();
+    assert_eq!((&entry["done"], &entry["cost"]["minerals"]), (&json!(true), &json!(2)));
+    assert!(reject(&mut c, "research seismograph").contains("the research seismograph is done"));
+    // It uses no slot, and `fit` has its own reason.
+    assert!(c.roster().iter().all(|m| m.upgrades.is_empty()));
+    for text in ["fit seismograph 1", "fit seismograph"] {
+        assert_eq!(reject(&mut c, text), "seismograph is a ship upgrade; it works without 'fit'");
+    }
+    // Too few minerals.
+    let mut c = Campaign::new(1);
+    act(&mut c, "analyse minerals");
+    act(&mut c, "research plating");
+    assert!(reject(&mut c, "research seismograph").contains("it costs 2 minerals, and the stock is minerals 1"));
+}
+
+#[test]
+fn the_seismograph_stays_after_a_defeat() {
+    let mut c = Campaign::new(1);
+    act(&mut c, "analyse minerals");
+    act(&mut c, "research seismograph");
+    for _ in 0..2 {
+        act(&mut c, "launch");
+        let sign = c.expedition().unwrap().apex_sign().unwrap();
+        let g = game(&mut c);
+        assert_eq!(sign.pos, Some(g.pos(g.test_entity(crate::apex::APEX_ID))));
+        for id in [1, 2, 3] {
+            game(&mut c).test_damage(id, 99);
+        }
+        c.finish_expedition();
+        assert_eq!(c.reports().last().unwrap().outcome, Outcome::Defeat);
+        assert_eq!(c.ship_upgrades(), [ShipUpgrade::Seismograph]);
+    }
+}
+
+#[test]
+fn springs_and_the_seismograph_give_the_same_two_expeditions() {
+    let first = ["analyse minerals", "research seismograph", "analyse bio", "research springs", "fit springs 1", "fit springs 3"];
+    assert_two_equal_expeditions(&first, &["fit springs 2"]);
 }
 
 // ----- Black market -----

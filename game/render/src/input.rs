@@ -69,7 +69,7 @@ fn unit_at(units: &UnitHexes, hex: Hex) -> Option<u32> {
 }
 
 /// The action of a left click on `hex`, if it is legal (`legal` is the list of legal actions):
-/// - with a trap waiting for a target (`pending`): place it on `hex`;
+/// - with a trap or a leap waiting for a target (`pending`): place the trap on `hex`, or leap to `hex`;
 /// - with another card waiting for a target: play it on the unit on `hex`;
 /// - else a move to `hex`;
 /// - else an attack on the unit on `hex`;
@@ -81,6 +81,10 @@ pub fn click_action(legal: &[Action], units: &UnitHexes, hex: Hex, pending: Opti
     if pending == Some(Card::Trap) {
         let place = Action::PlaceTrap { at: hex };
         return legal.contains(&place).then_some(place);
+    }
+    if pending == Some(Card::Leap) {
+        let leap = Action::Leap { to: hex };
+        return legal.contains(&leap).then_some(leap);
     }
     if let Some(card) = pending {
         let play = Action::Play { card, target: Some(target?) };
@@ -163,12 +167,13 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
             let Some(card) = n.checked_sub(1).and_then(|i| hand.get(i)).copied() else {
                 return KeyCommand::Nothing(format!("No card in hand slot {n}."));
             };
-            // The target of a trap is a hex, not a unit.
-            if card != Card::Trap && !card.needs_target() {
+            // The target of a trap or a leap is a hex, not a unit.
+            if !card.needs_hex() && !card.needs_target() {
                 return KeyCommand::Act(Action::Play { card, target: None });
             }
             let any_target = legal.iter().any(|a| match a {
                 Action::PlaceTrap { .. } => card == Card::Trap,
+                Action::Leap { .. } => card == Card::Leap,
                 Action::Play { card: c, target: Some(_) } => *c == card,
                 _ => false,
             });
@@ -181,9 +186,9 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     }
 }
 
-/// What the player clicks for a card that waits for a target: a `hex` for the trap, a `unit` for the others.
+/// What the player clicks for a card that waits for a target: a `hex` for trap and leap, a `unit` for the others.
 fn target_word(card: Card) -> &'static str {
-    if card == Card::Trap { "hex" } else { "unit" }
+    if card.needs_hex() { "hex" } else { "unit" }
 }
 
 /// The text while `card` waits for a target, for example `Trap: click a highlighted hex (Esc cancels).`
@@ -228,6 +233,10 @@ pub fn input_hint(action: &Action, legal: &[Action], units: &UnitHexes, hand: &[
         Action::PlaceTrap { at } => {
             let n = slot_of(hand, Card::Trap)?;
             clicked(*at, Some(Card::Trap)).then(|| format!("key {n}, click {at}"))
+        }
+        Action::Leap { to } => {
+            let n = slot_of(hand, Card::Leap)?;
+            clicked(*to, Some(Card::Leap)).then(|| format!("key {n}, click {to}"))
         }
         Action::Salvage => Some("key S".to_string()),
         Action::Search => Some("key C".to_string()),
@@ -369,6 +378,32 @@ mod tests {
         );
         assert_eq!(target_prompt(Card::Trap), "Trap: click a highlighted hex (Esc cancels).");
         assert_eq!(target_prompt(Card::Jab), "Jab: click a highlighted unit (Esc cancels).");
+    }
+
+    #[test]
+    fn a_leap_has_a_key_and_a_click_on_a_hex() {
+        let hand = [Card::Aim, Card::Leap];
+        let leap = Action::Leap { to: h(0, -2) };
+        let legal = vec![Action::Move { to: h(0, -1) }, leap.clone(), Action::EndTurn];
+        assert_eq!(key_command(Key::Slot(2), &hand, &legal), KeyCommand::AwaitTarget(Card::Leap));
+        assert_eq!(click_action(&legal, &UNITS, h(0, -2), Some(Card::Leap)), Some(leap.clone()));
+        // A hex that is not a target, also the hex of a legal move or of a unit. Without the card: no leap.
+        for hex in [h(0, -1), h(1, 0), h(5, 5)] {
+            assert_eq!(click_action(&legal, &UNITS, hex, Some(Card::Leap)), None);
+        }
+        assert_eq!(click_action(&legal, &UNITS, h(0, -2), None), None);
+        assert_eq!(input_hint(&leap, &legal, &UNITS, &hand).as_deref(), Some("key 2, click (0, -2)"));
+        assert_eq!(
+            key_command(Key::Slot(2), &hand, &[Action::EndTurn]),
+            KeyCommand::Nothing("Leap has no legal target now.".into())
+        );
+        assert_eq!(target_prompt(Card::Leap), "Leap: click a highlighted hex (Esc cancels).");
+        // On a real game with springs, every action of the list has its own input.
+        let mut squad = Game::basic_squad();
+        squad.iter_mut().for_each(|m| m.upgrades = vec![Upgrade::Springs]);
+        let leaps = |g: &Game| legal_actions(g).iter().any(|a| matches!(a, Action::Leap { .. }));
+        let game = (1..=20).map(|seed| Game::with_squad(seed, &squad)).find(leaps).expect("a leap in the first hand");
+        assert_all_reachable(&game);
     }
 
     #[test]

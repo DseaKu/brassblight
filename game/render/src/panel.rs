@@ -102,7 +102,7 @@ pub fn traps_line(view: &View) -> Option<String> {
 }
 
 /// The goal, with the apex sign while the apex is alive and out of sight, for example `goal:
-/// destroy the Brassback, NE of Cog 10-12`.
+/// destroy the Brassback, NE of Cog 10-12`, and with the seismograph also `, seismograph: at (5, -4)`.
 fn goal_text(view: &View) -> String {
     let apex = &view.apex.name;
     if view.apex.state == "dead" {
@@ -110,7 +110,8 @@ fn goal_text(view: &View) -> String {
     }
     let sign = view.apex.sign.as_ref().map(|s| {
         let who = view.unit(s.unit).map(|u| u.name.clone()).unwrap_or_default();
-        format!(", {} of {who} {}", s.direction, s.band)
+        let exact = s.pos.map(|at| format!(", seismograph: at {at}")).unwrap_or_default();
+        format!(", {} of {who} {}{exact}", s.direction, s.band)
     });
     format!("goal: destroy the {apex}{}", sign.unwrap_or_default())
 }
@@ -149,8 +150,8 @@ fn hits_apex(action: &Action) -> bool {
 }
 
 /// The notes of the text mode for the active unit, then the list of the legal actions with their warnings.
-/// With `compact`, the actions on a hex (move, climb, mine, flank) without a warning share one line, and the
-/// target hexes of a trap share another one.
+/// With `compact`, the actions on a hex (move, climb, mine, flank) without a warning share one line. The target
+/// hexes of a trap share another one, and the target hexes of a leap share one line for each warning.
 fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
     let legal = legal_actions(game);
     if legal.is_empty() {
@@ -164,7 +165,8 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
     let hand = view.active().map(|u| u.playable()).unwrap_or_default();
     out.push(line("LEGAL ACTIONS (click a hex or press a key)", Style::Heading).kept());
     let mut short: Vec<String> = Vec::new();
-    let (mut traps, mut trap_key): (Vec<String>, String) = Default::default();
+    // The key of the card, the warning and the actions.
+    let mut card_groups: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
     // The offer above has the mutate actions.
     for (action, info) in legal.iter().zip(&infos).filter(|(a, _)| !matches!(a, Action::Mutate { .. })) {
         let hint = input_hint(action, &legal, &units, &hand).unwrap_or_else(|| "no click".to_string());
@@ -175,11 +177,14 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
             continue;
         }
         if compact
-            && matches!(action, Action::PlaceTrap { .. })
+            && matches!(action, Action::PlaceTrap { .. } | Action::Leap { .. })
             && let Some((key, _)) = hint.split_once(", click ")
         {
-            trap_key = key.to_string();
-            traps.push(format!("{} ({} AP)", info.action, info.ap_cost));
+            let text = format!("{} ({} AP)", info.action, info.ap_cost);
+            match card_groups.iter_mut().find(|(k, warning, _)| k == key && *warning == info.warning) {
+                Some((_, _, actions)) => actions.push(text),
+                None => card_groups.push((key.to_string(), info.warning.clone(), vec![text])),
+            }
             continue;
         }
         let chance = info.hit_chance.map(|c| format!("  {c}%")).unwrap_or_default();
@@ -194,8 +199,12 @@ fn action_lines(game: &Game, view: &View, compact: bool) -> Vec<Line> {
     if !short.is_empty() {
         out.push(line(format!("click the hex: {}", short.join(", ")), Style::Normal));
     }
-    if !traps.is_empty() {
-        out.push(line(format!("{trap_key}, click the hex: {}", traps.join(", ")), Style::Normal));
+    for (key, warning, actions) in card_groups {
+        let text = format!("{key}, click the hex: {}", actions.join(", "));
+        out.push(Line { keep: warning.is_some(), ..line(text, Style::Normal) });
+        if let Some(warning) = warning {
+            out.push(line(format!("    ! {warning}"), Style::Bad).kept());
+        }
     }
     if view.active().is_some_and(|u| u.ap >= Action::MOVE_AP) {
         out.push(line(format!("{:<22} go q r ({} AP for each step)", "click a far hex", Action::MOVE_AP), Style::Dim));
@@ -866,6 +875,46 @@ mod tests {
                 s.apply_all(&[pick.to_string()]).unwrap();
             }
         }
+    }
+
+    /// Random walks and hunts of a squad with springs and the seismograph: the panel cuts nothing, it shows each
+    /// target hex and each warning of a leap, and only a unit with a leap in its hand has the key.
+    #[test]
+    fn the_panel_shows_all_leaps_and_fits() {
+        let area = TextArea::panel();
+        let (mut leaps, mut wakes) = (0, 0);
+        for seed in 1..=8 {
+            let mut s = Session::new(seed);
+            let script = "analyse bio; research springs; fit springs 1; fit springs 2; fit springs 3; launch";
+            s.apply_all(&script.split("; ").map(str::to_string).collect::<Vec<_>>()).unwrap();
+            let mut rng = brassblight_core::Rng::new(seed);
+            for _ in 0..120 {
+                let Some(game) = s.campaign.expedition() else { break };
+                let rows = panel_rows(&s, &area);
+                assert!(rows.len() <= area.max_rows());
+                assert!(!rows.iter().any(|r| r.text.contains("more rows do not fit")), "{rows:#?}");
+                let text = rows.iter().map(|r| r.text.trim()).collect::<Vec<_>>().join(" ");
+                let infos = game.legal_actions();
+                let mut targets = 0;
+                for info in infos.iter().filter(|i| i.action.starts_with("play leap ")) {
+                    assert!(text.contains(&format!("{} (1 AP)", info.action)), "{}: {rows:#?}", info.action);
+                    if let Some(warning) = &info.warning {
+                        assert!(text.contains(&format!("! {warning}")), "{warning}: {rows:#?}");
+                        wakes += 1;
+                    }
+                    targets += 1;
+                }
+                let in_hand = View::from_game(game).active().unwrap().hand().contains(&Card::Leap);
+                assert!(targets == 0 || in_hand);
+                assert_eq!(text.contains("play leap "), targets > 0, "{rows:#?}");
+                leaps += targets;
+                let legal: Vec<Action> = legal_actions(game).into_iter().filter(|a| *a != Action::Extract).collect();
+                let random = legal[(rng.next_u64() % legal.len() as u64) as usize].clone();
+                let action = if seed % 2 == 0 { hunter(game, 1) } else { random };
+                s.apply_all(&[action.to_string()]).unwrap();
+            }
+        }
+        assert!(leaps > 100 && wakes > 5, "{leaps} {wakes}");
     }
 
     /// The hexes from `at` to the apex: the distance when it is in sight, else a step in the direction of

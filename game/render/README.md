@@ -25,6 +25,7 @@ Options:
 | `--seed N` | Campaign seed (default 1, as in the headless mode). Expedition 1 uses the same seed. |
 | `--actions FILE` | Apply these actions first: one action text per line, as in the text mode. The file can have ship actions and more than one expedition. Empty lines and lines starting with `#` are skipped. The program stops with an error at the first illegal action. |
 | `--market` | Open the market view of the ship, after the actions. The program stops with an error when the squad is on an expedition. |
+| `--card KEY` | Select this card or one-use item of the active unit, after the actions, for example `--card leap`. The map then marks the targets. The program stops with an error when the unit does not have the card or when the card has no target. |
 | `--screenshot PATH` | Do not open a window: render the state to a PNG at `PATH` and exit (see below). |
 | `--sprites` | Only with `--screenshot PATH` (otherwise exit code 2): render the sprite sheet and not the state (see "Sprites"). |
 
@@ -40,7 +41,7 @@ A normal start opens the ship screen. From top to bottom it shows:
 - the result of the last expedition: outcome, planet, pay, the pilots that came back, the lost pilots
   and the new recruits, then one line for each squad unit, for example
   `Cog [3]: escaped in round 9 | damage taken 12 | mutation 5 (level 1) | kills 1`;
-- the stock of the three materials;
+- the stock of the three materials and the ship upgrades;
 - the roster: the mech model, the trait of the pilot, the start values, the free slots and the upgrades
   of each mech;
 - the three planets, one row each: the level, the state (`SELECTED`, `open` or `LOCKED`), the apex monster
@@ -49,8 +50,9 @@ A normal start opens the ship screen. From top to bottom it shows:
   that opens the market view;
 - the result of the last input (the last line, after `>`).
 
-A legal action has `[click]`, `[key L]` or `[key M]` and a lighter bar. An action that is not legal is grey, and
-the line below it gives the reason. A click on a grey line only shows the reason again.
+A legal action has `[click]`, `[key L]` or `[key M]` and a lighter bar. An action that is not legal is grey and
+has its reason (`Not legal: ...`) at the end of its row, or on the row below it when the row has no space. A click
+on a grey line only shows the reason again.
 
 A click on the row of an open planet selects it for the next launch. `P` selects the next open planet. The
 selection costs nothing and stays after an expedition. A click on a locked planet shows the reason in the
@@ -63,6 +65,14 @@ The upgrade `escape` is the escape device (see `V` in the controls). `analyse mi
 and the research costs 1 mineral. The device works one time: after an escape the mech does not have it, and the
 other upgrade stays. `fit` puts a new device on the mech.
 
+The upgrade `springs` puts 2 cards `leap` into the deck of the mech (see `1` - `9` in the controls). `analyse bio`
+unlocks its research, and the research costs 1 bio material.
+
+`seismograph` is a ship upgrade. `analyse minerals` unlocks its research, and the research costs 2 minerals. It works
+at once and in each later expedition. It has no line in the `fit` list, uses no slot, and stays after a DEFEAT. The
+panel of an expedition then also shows the exact hex of the apex. The stock line shows the ship upgrades that you
+have (`SHIP UPGRADES: seismograph`).
+
 The end of an expedition opens a result screen with the outcome, the line of each squad unit and the last events. One key or one
 click then opens the ship screen. This input does nothing else.
 
@@ -70,7 +80,7 @@ click then opens the ship screen. This input does nothing else.
 
 `M`, or a click on the line `[key M] market`, opens the black market. `M`, or a click on the line
 `[key M] ship`, closes it. The view shows the stock, the roster, the 5 mech models and the 3 pilots, each
-with its cost and its values. A line that is not legal is grey and has its reason below it.
+with its cost and its values. A line that is not legal is grey and has its reason, as on the ship screen.
 
 `buy` and `hire` need two clicks, as `fit` does: first the model or the pilot, then the mech. A new mech
 keeps the pilot and the upgrades of the old mech. A new pilot keeps the mech and its upgrades. `Esc`
@@ -101,8 +111,8 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   or 3, as in the text mode). It is drawn only when the squad sees it, like other enemies.
 - **Rings:** brass = the active unit; teal = a legal move; ochre = a legal climb; grey = a legal
   mine; green = a legal flank; red = an enemy you can attack (or an enemy target of the card you
-  picked; a squad unit that Patch can heal has a green ring); white = the landing zone. While a trap waits
-  for a target, teal = a hex where you can place it.
+  picked; a squad unit that Patch can heal has a green ring); white = the landing zone. While a trap
+  or a leap waits for a target, teal = a hex where you can place the trap or to which the unit can leap.
 - **Wrecks:** the sprite `wreck` on the hex of each crashed mech that is not salvaged, from the
   start and also on hexes never seen. A unit on the hex hides the wreck.
 - **Supply caches:** the sprite `cache` on the hex of each supply cache that is not searched, from the
@@ -118,7 +128,8 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   shows `no attack [trap at (2, -1) stops it]` for it.
 - **Panel (right):** campaign seed, expedition number, round, the enemy count (remaining, the goal, out of sight) and the number of
   extracted units, and after an escape also of escaped units (the goal names the apex of the planet; while it is alive and out of sight, the goal shows its sign: direction,
-  nearest squad unit and distance band, for example `NE of Cog 10-12`), turn order (the active unit
+  nearest squad unit and distance band, for example `NE of Cog 10-12`, and with the ship upgrade `seismograph` also its
+  exact hex, for example `NE of Cog 10-12, seismograph: at (5, -4)`), turn order (the active unit
   between `>` and `<`, enemies out of sight as `?`), the active unit with its mech, its trait, AP, hand, pile sizes
   and one-use items (each kind with its number key and the uses left, for example `Items: [3] trap x2`),
   the open mutation offer of the active unit (each bonus with its key and its full effect),
@@ -146,7 +157,8 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
   same words: a kill that makes the unit unstable or turns it, `[wakes ...]`, an Aim without a later
   attack, the hand that `salvage` discards, what an `escape` loses, and the AP and cards that `end_turn` loses. When the panel is too
   small, the moves, climbs, mines and flanks without a warning share one line (`click the hex: ...`), and the
-  target hexes of a trap share another line (`key 3, click the hex: ...`). The notes
+  target hexes of a trap share another line (`key 3, click the hex: ...`). The target hexes of a leap share one line
+  for each different warning. The notes
   and the warnings stay.
 - **End:** the outcome is VICTORY (the apex is dead and at least 1 squad unit extracted), DEFEAT (all squad
   units are destroyed or turned) or RETREAT (all other cases with at least 1 unit that extracted or escaped;
@@ -169,8 +181,8 @@ cancels the selection; without a selection, `Esc` closes the market view. `L` do
 | `M` | On the ship: open or close the market view. |
 | `P` | On the ship: select the next open planet for the next launch. |
 | `Q`, `W`, `T` | Take bonus 1, 2 or 3 of the open mutation offer of the active unit (0 AP). A click on the line of the bonus does the same. Without an offer the key does nothing and the panel says why. |
-| Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex; otherwise, on a hex that is 2 or more hexes away, `go q r`: walk toward it, up to the AP of the unit. The last line shows the result or the reason why `go` does not work. While a card waits for a target, a far click does not walk. |
-| `1` - `9` | Play the card in that hand slot, or a one-use item: the items have the numbers after the hand, as the `Hand:` line shows. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. Surge and Trap are one-use items from a supply cache, not cards: each play costs 1 AP and removes 1 use, and only the unit that searched the cache can play them. Surge gives the unit 2 AP in this turn. Trap waits for a click on a highlighted hex: an adjacent passable hex without a unit and without a trap. The trap snaps when an enemy moves onto its hex or next to it: the enemy takes 6 damage (the carapace does not count) and its turn ends. Squad units do not trigger it. |
+| Left click on a hex | Move there if that is a legal move; otherwise attack the enemy there if that is legal; otherwise climb, mine or flank there if that is the only legal action for that hex; otherwise, on a hex that is 2 or more hexes away, `go q r`: walk toward it, up to the AP of the unit. This also works on the unseen hex of a wreck, of a supply cache or of the apex as the seismograph shows it. The last line shows the result or the reason why `go` does not work. While a card waits for a target, a far click does not walk. |
+| `1` - `9` | Play the card in that hand slot, or a one-use item: the items have the numbers after the hand, as the `Hand:` line shows. A card that needs a target waits for a click on a highlighted unit: Jab on an adjacent enemy, Harpoon on an enemy in sight within 3 hexes (4 damage, ignores the carapace of the apex; you get Harpoon and Patch only from a wreck, but you can play them on any hex), Patch on the active unit itself or an adjacent squad unit that has lost HP (+4 HP). Aim works only with 2 or more AP and an enemy in sight; otherwise the panel says why not and the card stays in the hand. Leap (only from the mech upgrade `springs`) waits for a click on a highlighted hex: a free hex exactly 2 hexes away that the squad has seen, not a rock and not a ridge. The hex between can be a rock, a ridge or a unit. The panel shows its key only when the active unit has the card in the hand. Surge and Trap are one-use items from a supply cache, not cards: each play costs 1 AP and removes 1 use, and only the unit that searched the cache can play them. Surge gives the unit 2 AP in this turn. Trap waits for a click on a highlighted hex: an adjacent passable hex without a unit and without a trap. The trap snaps when an enemy moves onto its hex or next to it: the enemy takes 6 damage (the carapace does not count) and its turn ends. Squad units do not trigger it. |
 | `S` | Salvage the wreck under the active unit (1 AP): the unit discards its hand and takes 2 cards of the wreck. Each wreck works once. Elsewhere the key does nothing and the panel says why. |
 | `C` | Search the supply cache under the active unit (1 AP). Each search gives this unit +4 HP, up to its max HP. An item cache gives this unit 3 uses of a one-use item (`surge` or `trap`); the hand does not change. A perk cache gives this unit a perk for this expedition: `boiler` (+1 max AP from the next turn of the unit on; -2 speed at once: speed sets only the turn order, which changes from the next round) or `barrel` (+1 attack range). Each cache works once. Elsewhere the key does nothing and the panel says why. |
 | `F` | Field repair (2 AP): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP. It works only below max HP and with no awake enemy in sight within 6 hexes of the unit (a dormant enemy and a roaming apex are not awake). Otherwise the key does nothing and the panel says why. |

@@ -11,6 +11,8 @@
 //! - **Surge** (one-use item from a supply cache): `SURGE_AP` AP for the unit in this turn.
 //! - **Trap** (one-use item from a supply cache): a steam trap on an adjacent hex. The first enemy that
 //!   completes a move to the hex or next to it takes `TRAP_DAMAGE` and its turn ends (`Action::PlaceTrap`).
+//! - **Leap** (only from the mech upgrade springs): the unit jumps to a free hex exactly `LEAP_DISTANCE` hexes
+//!   away, also over a rock, a ridge or a unit (`Action::Leap`).
 //!
 //! At the start of its turn a squad unit draws until its hand holds `HAND_SIZE` cards. When the
 //! draw pile is empty, the discard pile is shuffled into a new draw pile. A played card goes to
@@ -47,6 +49,8 @@ pub const AIM_MIN_AP: u32 = 2;
 pub const SURGE_AP: u32 = 2;
 /// Damage of a steam trap, also on the apex: a trap ignores the carapace.
 pub const TRAP_DAMAGE: u32 = 6;
+/// The hex distance of a Leap.
+pub const LEAP_DISTANCE: i32 = 2;
 /// A unit draws up to this many cards at the start of its turn.
 pub const HAND_SIZE: usize = 2;
 /// An awake enemy in sight of the squad makes a unit discard its hand at the end of its turn only when
@@ -78,6 +82,7 @@ pub enum Card {
     Patch,
     Surge,
     Trap,
+    Leap,
 }
 
 /// Starting deck of Ada [1]: aim x3, jab x2, brace x1.
@@ -89,8 +94,8 @@ pub const COG_DECK: [Card; 6] = [Card::Aim, Card::Aim, Card::Jab, Card::Jab, Car
 
 impl Card {
     /// All card kinds, in enum order.
-    pub const ALL: [Card; 7] =
-        [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch, Card::Surge, Card::Trap];
+    pub const ALL: [Card; 8] =
+        [Card::Aim, Card::Brace, Card::Jab, Card::Harpoon, Card::Patch, Card::Surge, Card::Trap, Card::Leap];
 
     /// The text key, as in `play aim`.
     pub fn key(self) -> &'static str {
@@ -102,6 +107,7 @@ impl Card {
             Card::Patch => "patch",
             Card::Surge => "surge",
             Card::Trap => "trap",
+            Card::Leap => "leap",
         }
     }
 
@@ -115,6 +121,7 @@ impl Card {
             Card::Patch => "Patch",
             Card::Surge => "Surge",
             Card::Trap => "Trap",
+            Card::Leap => "Leap",
         }
     }
 
@@ -127,10 +134,15 @@ impl Card {
         matches!(self, Card::Surge | Card::Trap)
     }
 
-    /// Jab, Harpoon and Patch need a target unit id. Trap needs a target hex (`Action::PlaceTrap`). The other
-    /// cards take no target.
+    /// Jab, Harpoon and Patch need a target unit id. Trap and Leap need a target hex (`needs_hex`). The
+    /// other cards take no target.
     pub fn needs_target(self) -> bool {
         matches!(self, Card::Jab | Card::Harpoon | Card::Patch)
+    }
+
+    /// Trap and Leap need a target hex. They have their own actions (`Action::PlaceTrap`, `Action::Leap`).
+    pub fn needs_hex(self) -> bool {
+        matches!(self, Card::Trap | Card::Leap)
     }
 
     /// True for a card whose effect needs a later attack of the unit in the same turn (Aim). The other cards
@@ -169,6 +181,11 @@ impl Card {
                  trap; the first enemy that completes a move to this hex or to a hex next to it takes {TRAP_DAMAGE} \
                  damage (a trap ignores the carapace), loses all its AP and ends its turn. {ITEM_TEXT}"
             ),
+            Card::Leap => format!(
+                "leap <q> <r> ({cost} AP): jump to a hex exactly {LEAP_DISTANCE} hexes away that the squad has seen; it must \
+                 be passable, free and not a ridge; the hex between can be a rock, a ridge or a unit; you get this card \
+                 only from the mech upgrade springs."
+            ),
         }
     }
 
@@ -176,7 +193,7 @@ impl Card {
         Card::ALL.into_iter().find(|c| c.key() == key)
     }
 
-    /// `aim, brace, jab, harpoon, patch, surge, trap`
+    /// `aim, brace, jab, harpoon, patch, surge, trap, leap`
     pub fn all_keys() -> String {
         Card::ALL.map(Card::key).join(", ")
     }
@@ -345,7 +362,7 @@ mod tests {
             assert!(!c.rules_text().contains('\n'));
         }
         assert_eq!(Card::from_key("fly"), None);
-        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch, surge, trap");
+        assert_eq!(Card::all_keys(), "aim, brace, jab, harpoon, patch, surge, trap, leap");
         assert!(Card::Trap.rules_text().contains(&format!("takes {TRAP_DAMAGE} damage (a trap ignores the carapace)")));
         assert!(Card::Harpoon.rules_text().contains("within 3 hexes for 4 damage"));
         assert!(Card::Patch.rules_text().contains("+4 HP, up to max HP"));

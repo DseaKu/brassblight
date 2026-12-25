@@ -167,7 +167,7 @@ fn search_gives_items_one_time_and_does_not_change_the_piles() {
     let msg = g.test_act("search");
     assert_eq!(
         msg,
-        "Ada searches the supply cache at (0, 0): Ada gets the one-use item surge x3. Items of Ada: surge x3. +0 HP. Ada HP \
+        "Ada searches the supply cache at (0, 0): Ada gets the one-use item surge x3. Items of Ada: surge x3. Ada HP \
          10/10. AP left: 2."
     );
     assert!(g.test_event_texts().contains(&msg.as_str()));
@@ -193,7 +193,7 @@ fn search_gives_items_one_time_and_does_not_change_the_piles() {
 #[test]
 fn search_gives_hp_up_to_the_max_hp() {
     for content in [CacheContent::Item(Card::Trap),CacheContent::Perk(Perk::Barrel)] {
-        for (before, gain) in [(10 - SEARCH_HP - 1, SEARCH_HP), (10 - 1, 1), (10, 0)] {
+        for (before, gain) in [(10 - SEARCH_HP - 1, SEARCH_HP), (10 - 1, 1)] {
             let mut g = cache_game(HERE, content);
             g.test_set_hp(1, before);
             let info = info_for(&g, "search").description;
@@ -202,6 +202,12 @@ fn search_gives_hp_up_to_the_max_hp() {
             assert!(msg.contains(&format!(" +{gain} HP. Ada HP {}/10. ", before + gain)), "{msg}");
             assert_eq!(hp(&g, 1), before + gain);
         }
+        // At full HP the texts say nothing about a gain.
+        let mut g = cache_game(HERE, content);
+        let info = info_for(&g, "search").description;
+        assert!(!info.contains("HP") && info.contains(" gets the "), "{info}");
+        let msg = g.test_act("search");
+        assert!(!msg.contains("+0") && msg.contains(". Ada HP 10/10. AP left: 2."), "{msg}");
     }
 }
 

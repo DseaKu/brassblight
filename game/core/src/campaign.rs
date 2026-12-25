@@ -7,7 +7,7 @@
 //! number, so the same seed and the same actions give the same campaign.
 
 use crate::game::{Action, BatchWatch, Event, Game, Outcome};
-use crate::gear::{self, Materials, SLOTS, SquadMember, Upgrade, upgrade_keys};
+use crate::gear::{self, Materials, SLOTS, ShipUpgrade, SquadMember, Upgrade, ship_upgrade_keys, upgrade_keys};
 use crate::market::{Model, Pilot, deck_text, trait_key};
 use crate::mission::{Level, Planet};
 use crate::report::{Fate, UnitReport};
@@ -63,9 +63,15 @@ impl Analysis {
         }
     }
 
-    /// The research that this analysis unlocks.
+    /// The research of mech upgrades that this analysis unlocks.
     pub fn unlocks(self) -> Vec<Upgrade> {
         Upgrade::ALL.into_iter().filter(|u| analysis_for(*u) == self).collect()
+    }
+
+    /// The keys of all research that this analysis unlocks: mech upgrades, then ship upgrades.
+    pub fn unlocked_keys(self) -> Vec<&'static str> {
+        let ship = ShipUpgrade::ALL.into_iter().filter(|u| ship_analysis_for(*u) == self).map(ShipUpgrade::key);
+        self.unlocks().into_iter().map(Upgrade::key).chain(ship).collect()
     }
 }
 
@@ -79,7 +85,7 @@ impl fmt::Display for Analysis {
 pub fn analysis_for(upgrade: Upgrade) -> Analysis {
     match upgrade {
         Upgrade::Plating | Upgrade::Escape => Analysis::Minerals,
-        Upgrade::Lens | Upgrade::Piston => Analysis::Bio,
+        Upgrade::Lens | Upgrade::Piston | Upgrade::Springs => Analysis::Bio,
         Upgrade::Piercer => Analysis::Apex,
     }
 }
@@ -92,6 +98,21 @@ pub fn research_cost(upgrade: Upgrade) -> Materials {
         Upgrade::Piston => Materials::new(2, 2, 0),
         Upgrade::Piercer => Materials::new(2, 0, 1),
         Upgrade::Escape => Materials::new(1, 0, 0),
+        Upgrade::Springs => Materials::new(0, 1, 0),
+    }
+}
+
+/// The analysis that the research of the ship upgrade needs.
+pub fn ship_analysis_for(upgrade: ShipUpgrade) -> Analysis {
+    match upgrade {
+        ShipUpgrade::Seismograph => Analysis::Minerals,
+    }
+}
+
+/// The cost of the research of the ship upgrade.
+pub fn ship_research_cost(upgrade: ShipUpgrade) -> Materials {
+    match upgrade {
+        ShipUpgrade::Seismograph => Materials::new(2, 0, 0),
     }
 }
 
@@ -100,6 +121,8 @@ pub fn research_cost(upgrade: Upgrade) -> Materials {
 pub enum ShipAction {
     Analyse(Analysis),
     Research(Upgrade),
+    /// `research <key>` of a ship upgrade.
+    ResearchShip(ShipUpgrade),
     /// Fit an upgrade on the mech of this unit (id 1 to 3).
     Fit(Upgrade, u32),
     /// Change the mech of this place (id 1 to 3) to a new one of this model.
@@ -112,8 +135,9 @@ pub enum ShipAction {
 }
 
 impl ShipAction {
-    const HELP: &'static str = "Ship actions: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer|escape>', \
-                                'fit <plating|lens|piston|piercer|escape> <unit id>', \
+    const HELP: &'static str = "Ship actions: 'analyse <minerals|bio|apex>', \
+                                'research <plating|lens|piston|piercer|escape|springs|seismograph>', \
+                                'fit <plating|lens|piston|piercer|escape|springs> <unit id>', \
                                 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>', \
                                 'hire <agna|corvin|sabeth> <unit id>', 'select <rustmoor|fumefen|ironreach>', 'launch'";
 
@@ -140,7 +164,18 @@ impl ShipAction {
             ["analyse" | "analyze", key] => Analysis::from_key(key)
                 .map(ShipAction::Analyse)
                 .ok_or_else(|| format!("unknown material '{key}'. Valid keys: minerals, bio, apex. {help}.")),
-            ["research", key] => Ok(ShipAction::Research(upgrade(key)?)),
+            ["research", key] => match (Upgrade::from_key(key), ShipUpgrade::from_key(key)) {
+                (Some(u), _) => Ok(ShipAction::Research(u)),
+                (None, Some(u)) => Ok(ShipAction::ResearchShip(u)),
+                (None, None) => Err(format!(
+                    "unknown upgrade '{key}'. Valid keys: {}, {}. {help}.",
+                    upgrade_keys(&Upgrade::ALL),
+                    ship_upgrade_keys(&ShipUpgrade::ALL)
+                )),
+            },
+            ["fit", key, ..] if ShipUpgrade::from_key(key).is_some() => {
+                Err(format!("{key} is a ship upgrade; it works without 'fit'"))
+            }
             ["fit", key, id] => {
                 let id = unit_id(id)?;
                 Ok(ShipAction::Fit(upgrade(key)?, id))
@@ -170,6 +205,7 @@ impl ShipAction {
         match self {
             ShipAction::Analyse(a) => a.cost(),
             ShipAction::Research(u) => research_cost(u),
+            ShipAction::ResearchShip(u) => ship_research_cost(u),
             ShipAction::Fit(..) => FIT_COST,
             ShipAction::Buy(m, _) => m.cost(),
             ShipAction::Hire(p, _) => p.cost(),
@@ -183,6 +219,7 @@ impl fmt::Display for ShipAction {
         match self {
             ShipAction::Analyse(a) => write!(f, "analyse {a}"),
             ShipAction::Research(u) => write!(f, "research {u}"),
+            ShipAction::ResearchShip(u) => write!(f, "research {u}"),
             ShipAction::Fit(u, id) => write!(f, "fit {u} {id}"),
             ShipAction::Buy(m, id) => write!(f, "buy {m} {id}"),
             ShipAction::Hire(p, id) => write!(f, "hire {p} {id}"),
@@ -256,6 +293,8 @@ pub struct Campaign {
     stock: Materials,
     analysed: Vec<Analysis>,
     researched: Vec<Upgrade>,
+    /// The upgrades of the ship, from their research on. Nothing removes them.
+    ship_upgrades: Vec<ShipUpgrade>,
     /// The three places of the squad: unit i + 1 is at index i.
     roster: [SquadMember; 3],
     /// The market pilots that the player hired in this campaign, also the dead ones.
@@ -283,6 +322,7 @@ impl Campaign {
             stock: START_STOCK,
             analysed: Vec::new(),
             researched: Vec::new(),
+            ship_upgrades: Vec::new(),
             roster: Game::basic_squad(),
             hired: Vec::new(),
             planet: Planet::default(),
@@ -316,6 +356,11 @@ impl Campaign {
 
     pub fn roster(&self) -> &[SquadMember; 3] {
         &self.roster
+    }
+
+    /// The upgrades of the ship, in the order of their research.
+    pub fn ship_upgrades(&self) -> &[ShipUpgrade] {
+        &self.ship_upgrades
     }
 
     /// True when the player hired this pilot in this campaign.
@@ -430,11 +475,15 @@ impl Campaign {
         let msg = match action {
             ShipAction::Analyse(a) => {
                 self.analysed.push(a);
-                format!("The ship analyses {}. Unlocked research: {}.", analysis_name(a), upgrade_keys(&a.unlocks()))
+                format!("The ship analyses {}. Unlocked research: {}.", analysis_name(a), a.unlocked_keys().join(", "))
             }
             ShipAction::Research(u) => {
                 self.researched.push(u);
                 format!("The ship completes the research {u} ({}). 'fit {u} <unit id>' works now.", u.effect())
+            }
+            ShipAction::ResearchShip(u) => {
+                self.ship_upgrades.push(u);
+                format!("The ship completes the research {u} and has this ship upgrade now: {}. It needs no 'fit'.", u.effect())
             }
             ShipAction::Fit(u, id) => {
                 let member = &mut self.roster[id as usize - 1];
@@ -498,7 +547,8 @@ impl Campaign {
             self.planet.apex().name
         );
         self.log(msg.clone());
-        self.expedition = Some(Game::on_planet(self.expedition_seed(self.launched), self.planet, &self.roster));
+        let game = Game::on_planet(self.expedition_seed(self.launched), self.planet, &self.roster);
+        self.expedition = Some(game.with_ship_upgrades(&self.ship_upgrades));
         self.copied = 0;
         self.copy_events();
         self.finish_expedition();
@@ -639,6 +689,15 @@ impl Campaign {
                     why.push(format!("it needs 'analyse {needs}' first"));
                 }
             }
+            ShipAction::ResearchShip(u) => {
+                if self.ship_upgrades.contains(&u) {
+                    return vec![format!("the research {u} is done")];
+                }
+                let needs = ship_analysis_for(u);
+                if !self.analysed.contains(&needs) {
+                    why.push(format!("it needs 'analyse {needs}' first"));
+                }
+            }
             ShipAction::Fit(u, id) => {
                 let member = match self.place(id) {
                     Ok(member) => member,
@@ -712,11 +771,14 @@ impl Campaign {
         };
         let mut out: Vec<ShipActionInfo> = Vec::new();
         for a in Analysis::ALL {
-            let text = format!("Analyse {}. Unlocks the research: {}.", analysis_name(a), upgrade_keys(&a.unlocks()));
+            let text = format!("Analyse {}. Unlocks the research: {}.", analysis_name(a), a.unlocked_keys().join(", "));
             out.push(info(ShipAction::Analyse(a), text));
         }
         for u in Upgrade::ALL {
             out.push(info(ShipAction::Research(u), format!("Unlocks 'fit {u} <unit id>': {} for one mech.", u.effect())));
+        }
+        for u in ShipUpgrade::ALL {
+            out.push(info(ShipAction::ResearchShip(u), format!("Ship upgrade: {}. It needs no 'fit'.", u.effect())));
         }
         for u in Upgrade::ALL {
             if !self.researched.contains(&u) {
@@ -863,9 +925,10 @@ impl Campaign {
         let analyses: Vec<String> =
             Analysis::ALL.iter().map(|a| format!("{a} {}", mark(self.analysed.contains(a)))).collect();
         out += &format!("ANALYSIS: {}\n", analyses.join(" | "));
-        let research: Vec<String> =
-            Upgrade::ALL.iter().map(|u| format!("{u} {}", mark(self.researched.contains(u)))).collect();
-        out += &format!("RESEARCH: {}\n", research.join(" | "));
+        let mech = Upgrade::ALL.iter().map(|u| format!("{u} {}", mark(self.researched.contains(u))));
+        let ship = ShipUpgrade::ALL.iter().map(|u| format!("{u} {}", mark(self.ship_upgrades.contains(u))));
+        out += &format!("RESEARCH: {}\n", mech.chain(ship).collect::<Vec<_>>().join(" | "));
+        out += &format!("SHIP UPGRADES: {}\n", ship_upgrade_keys(&self.ship_upgrades));
         out += "ROSTER (the values at the start of the next expedition)\n";
         for (i, m) in self.roster.iter().enumerate() {
             let s = Game::squad_stats(m);
@@ -891,6 +954,7 @@ impl Campaign {
             let parts: Vec<String> =
                 Planet::ALL.iter().map(|p| format!("{} {:+}", p.apex().name, p.apex().parts)).collect();
             let effects: Vec<String> = Upgrade::ALL.iter().map(|u| format!("{u} = {}", u.effect())).collect();
+            let ship_effects: Vec<String> = ShipUpgrade::ALL.iter().map(|u| format!("{u} = {}", u.effect())).collect();
             out += &format!(
                 "SHIP RULES: 'launch' starts an expedition with the squad in the roster on the selected planet. Its end \
                  (VICTORY, RETREAT or DEFEAT) \
@@ -899,7 +963,9 @@ impl Campaign {
                  stays. A VICTORY also adds the pay of the planet; RETREAT and DEFEAT give \
                  no pay. 'select <planet key>' costs nothing, and the selection stays after an expedition. Each planet has \
                  its own terrain and its own apex monster (see PLANETS). A hard planet opens after 1 VICTORY on {}. Each analysis and each research works once per campaign. An \
-                 analysis unlocks research, and a research unlocks 'fit' of its upgrade. 'fit <key> <unit id>' costs {} and \
+                 analysis unlocks research, and a research unlocks 'fit' of its upgrade. The research of a ship upgrade ({}) is \
+                 different: the upgrade works at once and in each later expedition, needs no 'fit' and no slot, and stays \
+                 after a DEFEAT. 'fit <key> <unit id>' costs {} and \
                  puts the upgrade on one mech. Each mech has {SLOTS} slots, and each upgrade fits one time on a mech. \
                  'buy <key> <unit id>' changes the mech of one unit: the mech model sets max HP, damage, range, speed and \
                  deck, the upgrades move to the new mech, and the old mech is gone. 'hire <key> <unit id>' puts a pilot \
@@ -913,14 +979,17 @@ impl Campaign {
                  MATERIAL SOURCES: minerals = mine a rock ({:+}) or salvage a wreck ({:+}); bio material = destroy a \
                  Blightling ({:+}); apex parts = from each destroyed apex ({}); the pay of a VICTORY gives minerals, and \
                  on some planets bio material.\n\
-                 UPGRADES: {}.\n",
+                 UPGRADES: {}.\n\
+                 EFFECTS OF SHIP UPGRADES: {}.\n",
                 Planet::easy_names(),
+                ship_upgrade_keys(&ShipUpgrade::ALL),
                 FIT_COST.cost_text(),
                 gear::MINE_MINERALS,
                 gear::SALVAGE_MINERALS,
                 gear::BLIGHTLING_BIO,
                 parts.join(", "),
-                effects.join("; ")
+                effects.join("; "),
+                ship_effects.join("; ")
             );
         }
         out
@@ -938,8 +1007,14 @@ impl Campaign {
         }
         let analysis: Vec<_> = Analysis::ALL
             .iter()
-            .map(|a| json!({ "key": a, "cost": a.cost(), "unlocks": a.unlocks(), "done": self.analysed.contains(a) }))
+            .map(|a| json!({ "key": a, "cost": a.cost(), "unlocks": a.unlocked_keys(), "done": self.analysed.contains(a) }))
             .collect();
+        let ship_research = ShipUpgrade::ALL.iter().map(|u| {
+            json!({
+                "key": u, "cost": ship_research_cost(*u), "effect": u.effect(), "needs_analysis": ship_analysis_for(*u),
+                "done": self.ship_upgrades.contains(u)
+            })
+        });
         let research: Vec<_> = Upgrade::ALL
             .iter()
             .map(|u| {
@@ -948,6 +1023,7 @@ impl Campaign {
                     "done": self.researched.contains(u)
                 })
             })
+            .chain(ship_research)
             .collect();
         let roster: Vec<_> = self
             .roster
@@ -989,6 +1065,7 @@ impl Campaign {
             "stock": self.stock,
             "analysis": analysis,
             "research": research,
+            "ship_upgrades": self.ship_upgrades,
             "roster": roster,
             "planet": self.planet,
             "planets": planets,

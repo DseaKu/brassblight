@@ -152,7 +152,7 @@ fn the_start_of_the_hunt_out_of_sight_is_logged_without_a_position() {
     g.test_act("move -2 0");
     assert!(!g.is_roaming(e) && !g.in_sight(e));
     let texts = &g.test_event_texts()[events..];
-    assert!(texts.contains(&"The Brassback starts hunting."), "{texts:?}");
+    assert!(texts.contains(&"The Brassback notices the squad and starts hunting (out of sight)."), "{texts:?}");
     assert!(!texts.iter().any(|t| t.contains("Brassback [10]") || t.contains("(-6, 0)")), "{texts:?}");
     assert_eq!(g.batch_stop_reason(&watch).unwrap(), "the Brassback starts hunting");
     // It stops a batch only one time.

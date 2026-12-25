@@ -266,7 +266,7 @@ fn a_trap_starts_the_hunt_of_a_roaming_apex() {
         texts[..2],
         [
             format!("The trap at (-10, 0) snaps: Brassback [10] takes {TRAP_DAMAGE} damage. HP {after}/{max}."),
-            "The Brassback starts hunting.".to_string(),
+            "The Brassback is hit by the trap and starts hunting (out of sight).".to_string(),
         ]
     );
     assert!(!g.is_roaming(e));
@@ -541,7 +541,7 @@ fn the_same_seed_and_actions_give_the_same_result_with_traps() {
 #[test]
 fn the_level_event_names_the_carapace_points() {
     for (planet, blight, notes) in [
-        (Planet::Rustmoor, 6, [" (its hits now ignore 1 carapace point)", " (carapace 1: ignored since level 1)"]),
+        (Planet::Rustmoor, 6, [" (its hits now ignore 1 carapace point)", ""]),
         (Planet::Ironreach, 6, [" (its hits now ignore 1 carapace point)", " (its hits now ignore 2 carapace points)"]),
         (Planet::Fumefen, 6, ["", ""]),
     ] {

@@ -227,6 +227,9 @@ pub struct SignView {
     /// 0 when the JSON has no `count` (older states); read it as 1.
     #[serde(default)]
     pub count: u32,
+    /// Only in the sign of the apex, and only with the ship upgrade seismograph: the exact hex.
+    #[serde(default)]
+    pub pos: Option<Hex>,
 }
 
 /// The squad-wide blight (mutation clock).

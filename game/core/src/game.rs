@@ -7,17 +7,19 @@
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
 //! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
-//! one-use items and perks (see `cache`), steam traps that stop enemies (see `trap`), the field repair of a unit (`REPAIR_HP`), the escape
-//! device (`Game::escape`), the results of each squad unit (see `report`), and the outcome (victory, retreat or defeat). Enemy turns run automatically (see `ai`).
+//! one-use items and perks (see `cache`), steam traps that stop enemies (see `trap`), leaps over one hex
+//! (`Action::Leap`), the field repair of a unit (`REPAIR_HP`), the escape device (`Game::escape`), the
+//! results of each squad unit (see `report`), and the outcome (victory, retreat or defeat). Enemy turns run
+//! automatically (see `ai`).
 
 use crate::ai;
 use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
 use crate::cache::{self, CACHE_GLYPH, Cache, CacheContent, Perk, Perks, perk_keys};
 use crate::cards::{
     self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
-    HARPOON_RANGE, ItemUses, JAB_DAMAGE, PATCH_HP, SURGE_AP, TRAP_DAMAGE, card_keys, item_text,
+    HARPOON_RANGE, ItemUses, JAB_DAMAGE, LEAP_DISTANCE, PATCH_HP, SURGE_AP, TRAP_DAMAGE, card_keys, item_text,
 };
-use crate::gear::{self, LENS_HIT, Materials, SquadMember, Upgrade, Upgrades, upgrade_keys};
+use crate::gear::{self, LENS_HIT, Materials, ShipUpgrade, SquadMember, Upgrade, Upgrades, upgrade_keys};
 use crate::hex::Hex;
 use crate::map::{HexMap, Terrain};
 use crate::market::{GUNNER_HIT, MECHANIC_REPAIR_HP, Model, Trait, VETERAN_HP, trait_key};
@@ -261,6 +263,9 @@ pub enum Action {
     Play { card: Card, target: Option<u32> },
     /// Play the one-use item trap: place a steam trap on an adjacent free hex without a trap.
     PlaceTrap { at: Hex },
+    /// Play the card leap: jump to a free seen hex at distance `LEAP_DISTANCE` that is passable and not a ridge.
+    /// The hex between does not matter.
+    Leap { to: Hex },
     /// Squad only, on a wreck that is not salvaged: discard the hand and take the cards of the wreck.
     Salvage,
     /// Squad only, on a supply cache that is not searched: take its one-use items or its perk.
@@ -302,6 +307,7 @@ impl Action {
             Action::Attack { .. } => Self::ATTACK_AP,
             Action::Play { card, .. } => card.ap_cost(),
             Action::PlaceTrap { .. } => Card::Trap.ap_cost(),
+            Action::Leap { .. } => Card::Leap.ap_cost(),
             Action::Salvage => Self::SALVAGE_AP,
             Action::Search => Self::SEARCH_AP,
             Action::Repair => REPAIR_AP,
@@ -316,15 +322,18 @@ impl Action {
 
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
-    /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `salvage`, `search`, `repair`, `mutate <key>`,
+    /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `play leap <q> <r>`, `salvage`, `search`, `repair`, `mutate <key>`,
     /// `extract`, `escape` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
-        let play_help = "Use 'play aim', 'play brace', 'play surge', 'play trap <q> <r>', 'play jab <unit id>', \
+        let play_help = "Use 'play aim', 'play brace', 'play surge', 'play trap <q> <r>', \
+                         'play leap <q> <r>', 'play jab <unit id>', \
                          'play harpoon <unit id>' or 'play patch <unit id>', e.g. 'play jab 4'.";
         let trap_help = "Use 'play trap <q> <r>' with the absolute coordinates of an adjacent hex, e.g. 'play trap 1 -1'.";
+        let leap_help = "Use 'play leap <q> <r>' with the absolute coordinates of a free hex 2 steps away, e.g. \
+                         'play leap 2 -1'.";
         let climb_help = "Use 'climb <q> <r>' with the absolute coordinates of an adjacent ridge, e.g. 'climb 1 -1'.";
         let mine_help = "Use 'mine <q> <r>' with the absolute coordinates of an adjacent rock, e.g. 'mine 1 -1'.";
         let flank_help = "Use 'flank <q> <r>' with the absolute coordinates of a free hex 2 steps away next to an \
@@ -378,6 +387,8 @@ impl Action {
                 Ok(Action::PlaceTrap { at: coords(q, r).map_err(|e| format!("{e}. {trap_help}"))? })
             }
             ["play", "trap", ..] => Err(format!("'{s}' needs two coordinates. {trap_help}")),
+            ["play", "leap", q, r] => Ok(Action::Leap { to: coords(q, r).map_err(|e| format!("{e}. {leap_help}"))? }),
+            ["play", "leap", ..] => Err(format!("'{s}' needs two coordinates. {leap_help}")),
             ["play", key, rest @ ..] => {
                 let card = Card::from_key(key).ok_or_else(|| {
                     format!("unknown card '{key}'. Valid cards: {}. {play_help}", Card::all_keys())
@@ -414,6 +425,7 @@ impl fmt::Display for Action {
             Action::Play { card, target: Some(t) } => write!(f, "play {card} {t}"),
             Action::Play { card, target: None } => write!(f, "play {card}"),
             Action::PlaceTrap { at } => write!(f, "play {} {} {}", Card::Trap, at.q, at.r),
+            Action::Leap { to } => write!(f, "play {} {} {}", Card::Leap, to.q, to.r),
             Action::Salvage => write!(f, "salvage"),
             Action::Search => write!(f, "search"),
             Action::Repair => write!(f, "repair"),
@@ -436,7 +448,7 @@ pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 A
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
 pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
 const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex or of a \
-                       wreck or a supply cache, e.g. 'go 3 -2'.";
+                       wreck, a supply cache or the seismograph hex of the apex, e.g. 'go 3 -2'.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -830,6 +842,8 @@ pub struct Game {
     seed: u64,
     /// The planet of this expedition: its terrain and its apex.
     planet: Planet,
+    /// The upgrades of the ship.
+    ship_upgrades: Vec<ShipUpgrade>,
     /// Seeded randomness: map, enemy spawns, deck shuffles (Ada, Brask, Cog), then attack rolls
     /// and reshuffles of discard piles, in the order they happen.
     rng: Rng,
@@ -963,16 +977,20 @@ impl Game {
             match upgrade {
                 Upgrade::Plating => stats.max_hp += gear::PLATING_HP,
                 Upgrade::Piston => stats.damage += gear::PISTON_DAMAGE,
-                // Checked where they apply: `hit_chance_from`, `damage_on`, `has_escape`.
-                Upgrade::Lens | Upgrade::Piercer | Upgrade::Escape => {}
+                // Checked where they apply: `hit_chance_from`, `damage_on`, `has_escape`, `squad_deck`.
+                Upgrade::Lens | Upgrade::Piercer | Upgrade::Escape | Upgrade::Springs => {}
             }
         }
         stats
     }
 
-    /// The starting deck of this member. The model sets it.
-    pub fn squad_deck(member: &SquadMember) -> [Card; 6] {
-        member.model.deck()
+    /// The starting deck of this member: the deck of the model, and the leaps of the upgrade springs.
+    pub fn squad_deck(member: &SquadMember) -> Vec<Card> {
+        let mut deck = member.model.deck().to_vec();
+        if member.upgrades.contains(&Upgrade::Springs) {
+            deck.extend([Card::Leap; gear::SPRINGS_LEAPS]);
+        }
+        deck
     }
 
     /// An expedition of the first squad without upgrades on Rustmoor.
@@ -1052,6 +1070,7 @@ impl Game {
             round: 0,
             seed,
             planet,
+            ship_upgrades: Vec::new(),
             rng,
             offer_rng: Rng::new(seed ^ Self::OFFER_SEED),
             apex_rng,
@@ -1087,6 +1106,12 @@ impl Game {
         game.start_round();
         game.run_enemy_turns();
         game
+    }
+
+    /// The same game with these upgrades of the ship. They change only what the squad knows.
+    pub fn with_ship_upgrades(mut self, upgrades: &[ShipUpgrade]) -> Self {
+        self.ship_upgrades = upgrades.to_vec();
+        self
     }
 
     /// Enemies destroyed so far (Blightlings and the apex).
@@ -1186,8 +1211,8 @@ impl Game {
     }
 
     /// The sign of the living apex out of sight: from the nearest squad unit (tie: lowest id), the
-    /// direction and the distance band. `None` when the apex is in sight or dead, or when the game is
-    /// over.
+    /// direction and the distance band, and with the seismograph its hex. `None` when the apex is in sight or
+    /// dead, or when the game is over.
     pub fn apex_sign(&self) -> Option<ApexSign> {
         if self.outcome.is_some() {
             return None;
@@ -1204,18 +1229,25 @@ impl Game {
             unit: self.unit(unit).id,
             direction: vision::direction(from, at)?,
             band: apex::band(from.distance(at))?,
+            pos: self.ship_upgrades.contains(&ShipUpgrade::Seismograph).then_some(at),
         })
     }
 
+    /// The hex that the seismograph shows now (`ApexSign::pos`).
+    fn seismograph_hex(&self) -> Option<Hex> {
+        self.apex_sign()?.pos
+    }
+
     /// `APEX SIGN: the Brassback is to the NE of Cog [3], 10-12 hexes away` with a newline, or an
-    /// empty string when there is no apex sign.
+    /// empty string when there is no apex sign. With the seismograph also `; seismograph: at (5, -4)`.
     fn apex_sign_text(&self) -> String {
         let Some(s) = self.apex_sign() else {
             return String::new();
         };
         let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
         let apex_name = self.apex_name();
-        format!("APEX SIGN: the {apex_name} is to the {} of {who}, {} hexes away\n", s.direction, s.band)
+        let exact = s.pos.map(|at| format!("; {}: at {at}", ShipUpgrade::Seismograph)).unwrap_or_default();
+        format!("APEX SIGN: the {apex_name} is to the {} of {who}, {} hexes away{exact}\n", s.direction, s.band)
     }
 
     /// True when the squad knows where unit `e` is: squad units always, enemies only on a visible hex.
@@ -1250,8 +1282,8 @@ impl Game {
 
     /// Wakes an enemy. Logged when it is in sight, and when `seen_before` (the squad saw the enemy
     /// before this action). An enemy out of sight now gets `; it is now out of sight` at the end of the
-    /// event. The start of the apex hunt is always logged: without a position when the squad does not
-    /// see it.
+    /// event. The start of the apex hunt is always logged: with the reason, but without a position when the
+    /// squad does not see it.
     fn wake_seen(&mut self, e: Entity, why: &str, seen_before: bool) {
         if self.world.entity_mut(e).take::<Dormant>().is_none() {
             return;
@@ -1262,7 +1294,7 @@ impl Game {
             let text = format!("{} at {} {why} and starts hunting{gone}.", self.label(e), self.pos(e));
             self.log(text);
         } else if self.is_apex(e) {
-            self.log(format!("The {} starts hunting.", self.apex_name()));
+            self.log(format!("The {} {why} and starts hunting (out of sight).", self.apex_name()));
         }
     }
 
@@ -1490,14 +1522,13 @@ impl Game {
     }
 
     /// ` (its hits now ignore 1 carapace point)`: what the new mutation `level` of a unit does against an apex
-    /// with this `carapace`. With no point left: ` (carapace 1: ignored since level 1)`. Empty without a
-    /// carapace.
+    /// with this `carapace`. Empty when the level ignores no more points: without a carapace, and at each level
+    /// above the carapace.
     fn carapace_level_note(level: u32, carapace: u32) -> String {
-        match (level, carapace) {
-            (_, 0) => String::new(),
+        match level {
             // Each level ignores 1 point, so level `carapace` ignored the last one.
-            _ if level > carapace => format!(" (carapace {carapace}: ignored since level {carapace})"),
-            (1, _) => " (its hits now ignore 1 carapace point)".to_string(),
+            _ if level > carapace => String::new(),
+            1 => " (its hits now ignore 1 carapace point)".to_string(),
             _ => format!(" (its hits now ignore {level} carapace points)"),
         }
     }
@@ -1643,7 +1674,8 @@ impl Game {
     }
 
     /// `BLIGHT 8/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into
-    /// an enemy at mutation 15)`, or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
+    /// an enemy at mutation 15)`. Before the first rise: `BLIGHT 0/15 (starts to rise in round 6, then rises each
+    /// round; ...)`. Or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
     /// of its turn)` at the limit.
     fn blight_text(&self) -> String {
         if self.blight >= TURN_LIMIT {
@@ -1652,8 +1684,13 @@ impl Game {
                 self.blight
             )
         } else {
+            let start = if self.blight == 0 {
+                format!("starts to rise in round {}, then ", MUTATION_PER_ROUND_AFTER + 1)
+            } else {
+                String::new()
+            };
             format!(
-                "BLIGHT {}/{TURN_LIMIT} (rises each round; mutation of a squad unit = blight + {KILL_MUTATION} per own \
+                "BLIGHT {}/{TURN_LIMIT} ({start}rises each round; mutation of a squad unit = blight + {KILL_MUTATION} per own \
                  kill; a unit turns into an enemy at mutation {TURN_LIMIT})",
                 self.blight
             )
@@ -2473,7 +2510,7 @@ impl Game {
                         }
                     }
                     (Card::Brace, None) if deck.braced => reasons.push(format!("{name} is already braced")),
-                    (Card::Trap, None) => reasons.push(format!("{card} needs a target hex: 'play {card} <q> <r>'")),
+                    (Card::Trap | Card::Leap, None) => reasons.push(format!("{card} needs a target hex: 'play {card} <q> <r>'")),
                     (Card::Brace | Card::Surge, None) => {}
                 }
             }
@@ -2501,6 +2538,39 @@ impl Game {
                 }
                 if self.trap_at(at).is_some() {
                     reasons.push(format!("a trap is already at {at}"));
+                }
+            }
+            Action::Leap { to } => {
+                let Some(deck) = self.deck(e) else {
+                    return format!("{name} has no cards");
+                };
+                let Some(terrain) = self.map.get(to) else {
+                    return format!("{to} is off the map");
+                };
+                reasons.extend(Self::play_problems(&name, deck, ap, Card::Leap));
+                let d = here.distance(to);
+                if d != LEAP_DISTANCE {
+                    reasons.push(format!("{to} is not exactly {LEAP_DISTANCE} hexes from {name} at {here} (distance {d})"));
+                }
+                if self.fog.sight(to) == Sight::Unseen {
+                    // Nothing about the terrain of an unseen hex or a unit on it.
+                    reasons.extend(self.hidden_hex_reason(to));
+                } else {
+                    // The squad knows the terrain of a remembered hex.
+                    if !terrain.passable() {
+                        reasons.push(format!("{to} is rock"));
+                    }
+                    if terrain.is_high() {
+                        reasons.push(format!("{to} is a ridge: a leap cannot end on a ridge"));
+                    }
+                    match self.unit_at(to) {
+                        Some(other) if self.in_sight(other) => {
+                            reasons.push(format!("{to} is occupied by {}", self.unit(other).name));
+                        }
+                        // The text does not name a unit out of sight, and only a possible leap finds it.
+                        Some(_) if reasons.is_empty() => reasons.push(format!("{to} is not in sight now, and it is not free")),
+                        _ => {}
+                    }
                 }
             }
             Action::Salvage => {
@@ -2765,6 +2835,20 @@ impl Game {
         self.pos(e).neighbors().into_iter().filter(open).collect()
     }
 
+    /// The hexes to which unit `e` can leap, sorted: exactly `LEAP_DISTANCE` hexes away, seen, free, passable and
+    /// not a ridge.
+    fn leap_hexes(&self, e: Entity) -> BTreeSet<Hex> {
+        let here = self.pos(e);
+        let open = |h: &Hex| {
+            h.distance(here) == LEAP_DISTANCE
+                && self.fog.sight(*h) != Sight::Unseen
+                && self.map.is_passable(*h)
+                && !self.map.is_high(*h)
+                && self.unit_at(*h).is_none()
+        };
+        here.neighbors().into_iter().flat_map(|n| n.neighbors()).filter(open).collect()
+    }
+
     /// The active squad unit places a trap at `at`. No randomness.
     fn place_trap(&mut self, at: Hex) -> String {
         let e = self.active_unit();
@@ -2854,9 +2938,10 @@ impl Game {
         self.cache_at(h).is_some_and(|c| !c.searched)
     }
 
-    /// True for a hex that `go` accepts also when it is unseen: an open wreck or an open supply cache.
+    /// True for a hex that `go` accepts also when it is unseen: an open wreck, an open supply cache, or the hex
+    /// of the apex that the seismograph shows.
     fn is_open_site(&self, h: Hex) -> bool {
-        self.is_open_wreck(h) || self.is_open_cache(h)
+        self.is_open_wreck(h) || self.is_open_cache(h) || self.seismograph_hex() == Some(h)
     }
 
     /// The active squad unit searches the supply cache under it. It gets the uses of a one-use item (the piles
@@ -2881,10 +2966,11 @@ impl Game {
             }
         };
         let healed = self.search_gain(e);
+        let hp_text = if healed > 0 { format!(" {healed:+} HP.") } else { String::new() };
         self.world.get_mut::<Vitals>(e).expect("vitals").hp += healed;
         let (hp, max_hp) = (self.vitals(e).hp, self.stats(e).max_hp);
         let msg = format!(
-            "{name} searches the supply cache at {here}: {gain}. {healed:+} HP. {name} HP {hp}/{max_hp}. AP left: {ap}."
+            "{name} searches the supply cache at {here}: {gain}.{hp_text} {name} HP {hp}/{max_hp}. AP left: {ap}."
         );
         self.log(msg.clone());
         msg
@@ -2948,9 +3034,9 @@ impl Game {
     /// The hexes a `go` of the active squad unit to `to` steps on, in order (`to` last), or why
     /// there is no such walk. The path is the shortest one found by a breadth-first search in
     /// `Hex::neighbors` order (ties are deterministic) over known hexes (visible or remembered)
-    /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is an open wreck
-    /// or an open supply cache, it may be unseen, and the search treats every unseen hex as open (it never reads
-    /// the terrain of an unseen hex). Only known things are named in the reason.
+    /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is an open wreck,
+    /// an open supply cache or the seismograph hex, it may be unseen, and the search treats every unseen hex as
+    /// open (it never reads the terrain of an unseen hex). Only known things are named in the reason.
     fn go_path(&self, to: Hex) -> Result<Vec<Hex>, String> {
         let e = self.active_unit();
         let name = &self.unit(e).name;
@@ -3400,6 +3486,10 @@ impl Game {
                         out.extend(self.trap_hexes(e).into_iter().map(|at| Action::PlaceTrap { at }));
                         continue;
                     }
+                    Card::Leap => {
+                        out.extend(self.leap_hexes(e).into_iter().map(|to| Action::Leap { to }));
+                        continue;
+                    }
                     Card::Jab => self.foes_in_range(e, Self::JAB_RANGE),
                     Card::Harpoon => self.foes_in_range(e, HARPOON_RANGE),
                     Card::Patch => self.patch_targets(e),
@@ -3555,25 +3645,27 @@ impl Game {
                             gear::SALVAGE_MINERALS
                         )
                     }
-                    Action::Search => match self.cache_at(self.pos(me)).expect("a legal search has a cache").content {
-                        content @ CacheContent::Item(item) => format!(
-                            "Search the supply cache: {0} gets the {content} ('play {item}') and {1:+} HP (HP {2}/{3} now). \
-                             Items are not in the hand: they do not count for the hand limit, and no rule discards them. \
-                             Only {0} can use them, in this run.",
-                            self.unit(me).name,
-                            self.search_gain(me),
-                            self.vitals(me).hp,
-                            self.stats(me).max_hp
-                        ),
-                        CacheContent::Perk(perk) => format!(
-                            "Search the supply cache: {} gets the perk {perk} ({}) for this run, and {:+} HP (HP {}/{} now).",
-                            self.unit(me).name,
-                            perk.effect(),
-                            self.search_gain(me),
-                            self.vitals(me).hp,
-                            self.stats(me).max_hp
-                        ),
-                    },
+                    Action::Search => {
+                        let name = &self.unit(me).name;
+                        // At full HP the text says nothing about HP.
+                        let heal = |start: &str| match self.search_gain(me) {
+                            0 => String::new(),
+                            n => format!("{start} and {n:+} HP (HP {}/{} now)", self.vitals(me).hp, self.stats(me).max_hp),
+                        };
+                        match self.cache_at(self.pos(me)).expect("a legal search has a cache").content {
+                            content @ CacheContent::Item(item) => format!(
+                                "Search the supply cache: {name} gets the {content} ('play {item}'){}. Items are not in the \
+                                 hand: they do not count for the hand limit, and no rule discards them. Only {name} can use \
+                                 them, in this run.",
+                                heal("")
+                            ),
+                            CacheContent::Perk(perk) => format!(
+                                "Search the supply cache: {name} gets the perk {perk} ({}) for this run{}.",
+                                perk.effect(),
+                                heal(",")
+                            ),
+                        }
+                    }
                     Action::Repair => format!(
                         "Repair {}: {:+} HP (HP {}/{} now).",
                         self.label(me),
@@ -3590,6 +3682,13 @@ impl Game {
                          takes {TRAP_DAMAGE} damage (also under a carapace) and its turn ends. Arguments are absolute \
                          target coordinates."
                     ),
+                    Action::Leap { to } => {
+                        let t = self.map.get(*to).expect("tile");
+                        format!(
+                            "Leap to the hex {to} ({t:?}), {LEAP_DISTANCE} hexes away. The hex between does not matter. \
+                             Arguments are absolute target coordinates."
+                        )
+                    }
                     Action::Mutate { bonus } => {
                         format!("Choose the bonus {}: {}.", bonus.name(), self.bonus_effect_now(me, *bonus))
                     }
@@ -3639,7 +3738,7 @@ impl Game {
                 };
                 // Moves into the alert range of a dormant enemy in sight say so (go never: its
                 // result already names the enemy that woke).
-                if let Action::Move { to } | Action::Climb { to } | Action::Flank { to } = &a {
+                if let Action::Move { to } | Action::Climb { to } | Action::Flank { to } | Action::Leap { to } = &a {
                     mark = self.wake_mark(*to);
                 }
                 if let Some(mark) = &mark {
@@ -3684,6 +3783,9 @@ impl Game {
                     }
                     Card::Patch if self.patch_targets(me).is_empty() => {
                         Some("patch needs this unit or an adjacent squad unit with less than max HP".to_string())
+                    }
+                    Card::Leap if self.leap_hexes(me).is_empty() => {
+                        Some(format!("leap needs a free seen hex exactly {LEAP_DISTANCE} hexes away"))
                     }
                     Card::Aim if deck.aimed => Some("aim is already active".to_string()),
                     Card::Aim if ap < AIM_MIN_AP => Some(format!("aim needs {AIM_MIN_AP} AP")),
@@ -4071,7 +4173,7 @@ impl Game {
                         self.log(msg.clone());
                         msg
                     }
-                    Card::Trap => unreachable!("a trap has its own action"),
+                    Card::Trap | Card::Leap => unreachable!("{card} has its own action"),
                     Card::Brace => {
                         self.deck_mut(e).braced = true;
                         let ap = self.spend_ap(e, card.ap_cost());
@@ -4084,6 +4186,16 @@ impl Game {
                 }
             }
             Action::PlaceTrap { at } => self.place_trap(at),
+            Action::Leap { to } => {
+                // No roll, and nothing on the way counts. `apply` updates the fog and wakes enemies, as for a move.
+                let used = self.deck_mut(e).use_up(Card::Leap);
+                debug_assert!(used, "{name} leaped without the card");
+                self.world.get_mut::<Pos>(e).expect("pos").0 = to;
+                let ap = self.spend_ap(e, action.ap_cost());
+                let msg = format!("{name} leaps to {to}. AP left: {ap}.");
+                self.log(msg.clone());
+                msg
+            }
             Action::Salvage => self.salvage(),
             Action::Search => self.search(),
             Action::Repair => self.repair(),
@@ -4419,14 +4531,17 @@ impl Game {
              (0, 0) and does not attack; it does not count as an awake enemy for the card discard. It starts to hunt when \
              a squad unit comes within {} hexes of it or when it is damaged, and then it hunts the squad for the rest of \
              the game. {range}{carapace} While it is alive and out of sight, the APEX SIGN line gives its direction (sectors \
-             as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit.\n",
+             as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. With the \
+             ship upgrade {} this line also gives the exact hex, for example 'seismograph: at (5, -4)', and 'go q r' \
+             accepts this hex, also when it is unseen.\n",
             kind.hp,
             kind.damage,
             kind.speed,
             apex::APEX_AP,
             kind.range,
             apex::ROAM_MIN_DISTANCE,
-            Self::ALERT_RANGE
+            Self::ALERT_RANGE,
+            ShipUpgrade::Seismograph
         )
     }
 
@@ -4772,8 +4887,8 @@ impl Game {
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
              path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
-             into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE, and a \
-             supply cache, see SUPPLY CACHES); \
+             into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE, a \
+             supply cache, see SUPPLY CACHES, and the seismograph hex, see APEX; it never plays a leap); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -5330,6 +5445,7 @@ impl Game {
             round: self.round,
             seed: self.seed,
             planet: self.planet,
+            ship_upgrades: self.ship_upgrades.clone(),
             rng: self.rng.clone(),
             offer_rng: self.offer_rng.clone(),
             apex_rng: self.apex_rng.clone(),
@@ -5396,6 +5512,9 @@ mod tests {
 
     /// Slice 21: the escape device and the report of the squad units.
     mod escape_tests;
+
+    /// Slice 22: the card leap of the upgrade springs, the seismograph and the text fixes.
+    mod leap_tests;
 
     const ORIGIN: Hex = Hex::new(0, 0);
 
@@ -7232,7 +7351,7 @@ mod tests {
             lines[0],
             format!(
                 "ROUND 1 | active unit: Ada [1] | AP 3/3 | piles: draw {}, discard 0 | KILLS 0 | APEX roaming | BLIGHT \
-                 0/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy \
+                 0/15 (starts to rise in round 6, then rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns into an enemy \
                  at mutation 15)",
                 d.draw.len()
             )
@@ -7475,7 +7594,7 @@ mod tests {
             Action::Mine { .. } => 2,
             Action::Flank { .. } => 3,
             Action::Attack { .. } => 4,
-            Action::Play { .. } | Action::PlaceTrap { .. } => 5,
+            Action::Play { .. } | Action::PlaceTrap { .. } | Action::Leap { .. } => 5,
             Action::Salvage | Action::Search => 6,
             Action::Repair => 7,
             Action::Escape | Action::Extract => 8,
@@ -9738,8 +9857,9 @@ mod tests {
             if level > 0 {
                 assert_eq!(left, 15 - level);
             }
+            let start = if g.round() <= 5 { "starts to rise in round 6, then " } else { "" };
             let header = format!(
-                "BLIGHT {level}/15 (rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns \
+                "BLIGHT {level}/15 ({start}rises each round; mutation of a squad unit = blight + 2 per own kill; a unit turns \
                  into an enemy at mutation 15)"
             );
             assert!(first.ends_with(&header), "{first}");

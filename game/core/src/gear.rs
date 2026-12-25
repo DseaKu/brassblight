@@ -4,6 +4,7 @@
 //! the fitting of upgrades with them. An `Upgrade` belongs to one mech and works in each expedition of
 //! this mech. A `SquadMember` is one place of the squad as `Game::with_squad` takes it.
 
+use crate::cards::{CARD_AP, LEAP_DISTANCE};
 use crate::market::{Model, Trait};
 use bevy_ecs::prelude::Component;
 use serde::Serialize;
@@ -27,6 +28,9 @@ pub const PIERCER_POINTS: u32 = 1;
 
 /// AP cost of the action `escape`, which `Upgrade::Escape` gives.
 pub const ESCAPE_AP: u32 = 1;
+
+/// `Upgrade::Springs`: the number of `leap` cards in the deck.
+pub const SPRINGS_LEAPS: usize = 2;
 
 /// Equipment slots of each mech. Each upgrade uses one slot.
 pub const SLOTS: usize = 2;
@@ -98,11 +102,13 @@ pub enum Upgrade {
     Piercer,
     /// The escape device. It works one time: after an `escape` the mech comes back without it.
     Escape,
+    /// Adds `SPRINGS_LEAPS` cards `leap` to the deck of the unit.
+    Springs,
 }
 
 impl Upgrade {
-    pub const ALL: [Upgrade; 5] =
-        [Upgrade::Plating, Upgrade::Lens, Upgrade::Piston, Upgrade::Piercer, Upgrade::Escape];
+    pub const ALL: [Upgrade; 6] =
+        [Upgrade::Plating, Upgrade::Lens, Upgrade::Piston, Upgrade::Piercer, Upgrade::Escape, Upgrade::Springs];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -111,6 +117,7 @@ impl Upgrade {
             Upgrade::Piston => "piston",
             Upgrade::Piercer => "piercer",
             Upgrade::Escape => "escape",
+            Upgrade::Springs => "springs",
         }
     }
 
@@ -129,6 +136,9 @@ impl Upgrade {
             }
             // Short, so that the line of each mech on the ship screen of the render mode fits in one row.
             Upgrade::Escape => format!("the action 'escape' ({ESCAPE_AP} AP, one use: leave from any hex, no materials)"),
+            Upgrade::Springs => format!(
+                "{SPRINGS_LEAPS} cards 'leap' in the deck ('play leap <q> <r>', {CARD_AP} AP: jump exactly {LEAP_DISTANCE} hexes)"
+            ),
         }
     }
 }
@@ -141,6 +151,47 @@ impl fmt::Display for Upgrade {
 
 /// `plating, lens`, or `none` for an empty list.
 pub fn upgrade_keys(list: &[Upgrade]) -> String {
+    if list.is_empty() { "none".to_string() } else { list.iter().map(|u| u.key()).collect::<Vec<_>>().join(", ") }
+}
+
+/// An upgrade of the ship. The research with the same key gives it. It works at once and in each later
+/// expedition: it needs no `fit` and no slot, and the squad cannot lose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipUpgrade {
+    /// The apex sign also gives the exact hex of the apex (`Game::apex_sign`).
+    Seismograph,
+}
+
+impl ShipUpgrade {
+    pub const ALL: [ShipUpgrade; 1] = [ShipUpgrade::Seismograph];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ShipUpgrade::Seismograph => "seismograph",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ShipUpgrade> {
+        Self::ALL.into_iter().find(|u| u.key() == key)
+    }
+
+    /// The effect, without a full stop.
+    pub fn effect(self) -> &'static str {
+        match self {
+            ShipUpgrade::Seismograph => "the APEX SIGN line also gives the exact hex of the apex, and 'go' accepts this hex",
+        }
+    }
+}
+
+impl fmt::Display for ShipUpgrade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+/// `seismograph`, or `none` for an empty list.
+pub fn ship_upgrade_keys(list: &[ShipUpgrade]) -> String {
     if list.is_empty() { "none".to_string() } else { list.iter().map(|u| u.key()).collect::<Vec<_>>().join(", ") }
 }
 
@@ -182,6 +233,11 @@ mod tests {
         for u in Upgrade::ALL {
             assert_eq!(Upgrade::from_key(u.key()), Some(u));
         }
+        for u in ShipUpgrade::ALL {
+            assert_eq!((ShipUpgrade::from_key(u.key()), Upgrade::from_key(u.key())), (Some(u), None));
+        }
+        assert_eq!(ship_upgrade_keys(&[]), "none");
+        assert_eq!(ship_upgrade_keys(&ShipUpgrade::ALL), "seismograph");
         assert_eq!(upgrade_keys(&[]), "none");
         assert_eq!(upgrade_keys(&[Upgrade::Plating, Upgrade::Lens]), "plating, lens");
     }

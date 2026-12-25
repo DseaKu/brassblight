@@ -4,7 +4,7 @@ use crate::panel::{Click, Line, Style};
 use crate::rows::{TextArea, cut_rows, wrap_lines};
 use crate::session::{Choice, Session};
 use brassblight_core::campaign::{ExpeditionReport, FIT_COST};
-use brassblight_core::gear::{SLOTS, upgrade_keys};
+use brassblight_core::gear::{SLOTS, ship_upgrade_keys, upgrade_keys};
 use brassblight_core::market::trait_key;
 use brassblight_core::{Campaign, Game, Outcome, Planet, ShipAction, ShipActionInfo, Upgrade};
 
@@ -39,10 +39,14 @@ fn report_lines(r: &ExpeditionReport) -> Vec<Line> {
 }
 
 /// One action: `[click] analyse minerals   1 mineral   Analyse minerals. ...`. An action that is not legal
-/// is grey, and the next line gives the reason.
+/// is grey, and its reason is at the end of the same row, or on the next row when the row has no space for it.
 pub(crate) fn action_lines(hint: &str, action: &str, cost: &str, text: &str, click: Click) -> Vec<Line> {
     let line = |hint: &str| format!("{hint:<8}{action:<24}{cost:<28}{text}");
     if let Click::Locked { why, .. } = &click {
+        let one = format!("{}   Not legal: {why}.", line("  -"));
+        if one.chars().count() <= TextArea::full().cols() {
+            return vec![Line { click: Some(click), ..Line::new(one, Style::Dim) }];
+        }
         let why = format!("{:<8}Not legal: {why}.", "");
         return vec![
             Line { click: Some(click.clone()), ..Line::new(line("  -"), Style::Dim) },
@@ -168,7 +172,8 @@ fn ship_lines(session: &Session) -> Vec<Line> {
         Some(report) => out.extend(report_lines(report)),
         None => out.push(Line::new("None.", Style::Dim)),
     }
-    out.push(Line::new(format!("STOCK: {}", campaign.stock()), Style::Accent));
+    let upgrades = ship_upgrade_keys(campaign.ship_upgrades());
+    out.push(Line::new(format!("STOCK: {}   SHIP UPGRADES: {upgrades}", campaign.stock()), Style::Accent));
     out.extend(roster_lines(session));
     out.push(Line::new("PLANETS (the planet of the next launch; P selects the next open planet)", Style::Heading));
     out.extend(planet_lines(campaign));

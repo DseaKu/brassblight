@@ -108,6 +108,11 @@ fn main() -> AppExit {
     {
         return fail(&format!("--market: {e}"));
     }
+    if let Some(card) = opts.card
+        && let Err(e) = session.select_card(card)
+    {
+        return fail(&format!("--card: {e}"));
+    }
     let layout = map_layout(Game::MAP_RADIUS);
 
     let mut app = App::new();
@@ -444,6 +449,7 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, layout: &La
                 None => continue,
             },
             Action::PlaceTrap { at } if session.pending == Some(Card::Trap) => (at, 'T'),
+            Action::Leap { to } if session.pending == Some(Card::Leap) => (to, 'T'),
             Action::Play { card, target: Some(t) } if session.pending == Some(card) => match view.unit(t) {
                 // Red for an enemy, green for a squad unit (patch).
                 Some(u) => (u.pos, if u.is_squad() { 'G' } else { 'r' }),
