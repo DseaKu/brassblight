@@ -19,6 +19,9 @@
 5. The art style stays as it is. The style comes later.
 6. The window is larger.
 
+## Priority
+Do the parts in the order A, B, E, C, D, F. The gate must pass at the end. If the step is too large, complete the parts in this order and report clearly which parts are open. Do not leave a part half done.
+
 ## Tasks
 
 ### A. A record of visible effects (`game/core`, new module `cue.rs`)
