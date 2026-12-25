@@ -1,20 +1,19 @@
 # Brassblight harness status
 
-_Updated 2026-12-25 16:58 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-25 22:01 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-25 16:58: cycle 0040 stopped: the logic lead gave no next steps:
+🔴 **STOPPED** at 2026-12-25 22:01: the harness is not running
 
 **Next step:** UI 1: a larger window, a radial menu, a short HUD and a log that opens and closes
 
-**This run:** started 2026-12-25 10:51, 0 cycles finished, usage $0.00 of $40, time 6 h 06 min of 8 h.  
 **Today:** usage $29.71.  
-**Subscription:** session 32% (resets 2026-12-25 13:50, threshold 85%), week 69% (resets 2026-12-29 04:00, threshold 90%). Measured 10:51.
+**Subscription:** session 1% (resets 2026-12-26 03:00, threshold 85%), week 72% (resets 2026-12-29 04:00, threshold 90%). Measured 22:01.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0040 | 2026-12-25 10:51 | running | … | $0.00 (1x) ⚠ | $0.00 | $0.00 | **$0.00** |  |
+| 0040 | 2026-12-25 10:51 | - | … | $0.00 (1x) ⚠ | $0.00 | $0.00 | **$0.00** |  |
 | 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
 | 0038 | 2026-12-25 04:17 | 26 min | ok | $8.45 (1x) | $1.09 | $0.55 | **$10.09** | Slice 23: add blight pods as a chosen source of mutation, and fix four small problems |
 | 0037 | 2026-12-25 03:52 | 25 min | ok | $8.59 (1x) | $1.31 | $0.57 | **$10.47** | Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts |

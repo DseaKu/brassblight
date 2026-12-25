@@ -399,3 +399,4 @@
 {"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":0.0,"cycle":40,"effort":"low","end":1798208596,"input_tokens":0,"label":"player-4","limit_wait_s":0,"model":"haiku","ok":false,"output_tokens":0,"role":"player","seconds":175,"session_pct":32.0,"start":1798203974,"ts":1798208596,"turns":1,"type":"agent","week_pct":69.0}
 {"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":0.0,"cycle":40,"effort":"high","end":1798214282,"input_tokens":0,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":false,"output_tokens":0,"role":"logic-lead","seconds":76,"session_pct":32.0,"start":1798208596,"ts":1798214282,"turns":1,"type":"agent","week_pct":69.0}
 {"cycle":40,"reason":"cycle 0040 stopped: the logic lead gave no next steps:","ts":1798214282,"type":"run_stop"}
+{"cycle":0,"session_reset":1798250400,"session_util":0.01,"ts":1798232463,"type":"usage","week_reset":1798513200,"week_util":0.72}
