@@ -2,7 +2,7 @@
 
 _Updated 2026-12-26 03:23 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0044, commit (since 03:23, 0 min)
+🔴 **STOPPED** at 2026-12-26 03:23: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 25: `go` walks into the fog and around new obstacles, plus three clear warnings
 
