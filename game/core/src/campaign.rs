@@ -983,7 +983,7 @@ impl Campaign {
                  bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards, perks and HP loss do not go to the \
                  next expedition.\n\
                  MATERIAL SOURCES: minerals = mine a rock ({:+}) or salvage a wreck ({:+}); bio material = destroy a \
-                 Blightling ({:+}); apex parts = from each destroyed apex ({}); the pay of a VICTORY gives minerals, and \
+                 Blightling or Spitter ({:+}); apex parts = from each destroyed apex ({}); the pay of a VICTORY gives minerals, and \
                  on some planets bio material.\n\
                  UPGRADES: {}.\n\
                  EFFECTS OF SHIP UPGRADES: {}.\n",

@@ -2,7 +2,7 @@
 //! VICTORY. The player selects a planet on the ship (`campaign`); `Game` reads the values of its planet.
 //!
 //! All apex monsters use the same rules (`apex`) and the same enemy AI. Only the values differ. The six
-//! Blightlings are the same on each planet.
+//! Blightlings and the two Spitters are the same on each planet.
 
 use crate::gear::Materials;
 use crate::map::TerrainMix;

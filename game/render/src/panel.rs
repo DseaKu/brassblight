@@ -414,18 +414,18 @@ mod tests {
         assert!(t.iter().any(|l| l.starts_with("Hand: aim, jab")), "{t:?}");
         assert!(t.contains(&UNITS_HEADING) && t.contains(&"LEGAL ACTIONS (click a hex to open its menu)"));
         assert!(t.iter().any(|l| l.starts_with("THREATS")), "{t:?}");
-        // Fog: no enemy in sight at the start; the count and the turn order still show all seven.
+        // Fog: no enemy in sight at the start; the count and the turn order still show all nine.
         assert!(t.contains(&"No enemy in sight."), "{t:?}");
         let view = View::from_game(s.game());
         let sign = view.apex.sign.as_ref().expect("a sign of the Brassback");
         let who = &view.unit(sign.unit).unwrap().name;
         let line = format!(
-            "Enemies: 7 remain (goal: destroy the Brassback, {} of {who} {}), 7 out of sight   Extracted: 0",
+            "Enemies: 9 remain (goal: destroy the Brassback, {} of {who} {}), 9 out of sight   Extracted: 0",
             sign.direction, sign.band
         );
         assert!(t.contains(&line.as_str()), "{line}: {t:?}");
         let order = t.iter().find(|l| l.starts_with("Turn order: ")).unwrap();
-        assert_eq!(order.matches('?').count(), 7, "{order}");
+        assert_eq!(order.matches('?').count(), 9, "{order}");
         // After the death of the Brassback the line says what to do.
         let mut dead = view.clone();
         (dead.apex.state, dead.apex.sign) = ("dead".to_string(), None);
@@ -448,7 +448,7 @@ mod tests {
         s.apply_all(&["select fumefen".to_string(), "launch".to_string()]).unwrap();
         let lines = panel_lines(&s);
         let t = texts(&lines);
-        assert!(t.iter().any(|l| l.starts_with("Enemies: 7 remain (goal: destroy the Sporemaw, ")), "{t:?}");
+        assert!(t.iter().any(|l| l.starts_with("Enemies: 9 remain (goal: destroy the Sporemaw, ")), "{t:?}");
         assert!(!t.iter().any(|l| l.contains("Brassback")), "{t:?}");
         // The state above the units has the same number of rows as on Rustmoor.
         let units = |lines: &[Line]| texts(lines).iter().position(|l| *l == UNITS_HEADING);
@@ -472,19 +472,19 @@ mod tests {
 
     #[test]
     fn panel_shows_signs() {
-        // No sign at the start (enemies start beyond the sense range): no Signs line.
-        let start = Session::flying(1);
-        assert!(View::from_game(start.game()).signs.is_empty());
+        // A seed without a sign at the start (no Spitter 6 hexes from a squad unit): no Signs line.
+        let quiet = |s: &Session| View::from_game(s.game()).signs.is_empty();
+        let (seed, start) = (1..=20).map(|seed| (seed, Session::flying(seed))).find(|(_, s)| quiet(s)).unwrap();
         assert!(!texts(&panel_lines(&start)).iter().any(|l| l.starts_with("Signs: ")));
         // Ada scouts 3 hexes in one of the six directions until a sign appears.
         let with = brassblight_core::hex::DIRECTIONS
             .iter()
             .find_map(|d| {
-                let mut s = Session::flying(1);
+                let mut s = Session::flying(seed);
                 let go = Action::Go { to: Hex::new(3 * d.q, 3 * d.r) };
                 (s.campaign.expedition_act(&go).is_ok() && !View::from_game(s.game()).signs.is_empty()).then_some(s)
             })
-            .expect("seed 1: a sign after Ada scouts 3 hexes");
+            .expect("a sign after Ada scouts 3 hexes");
         let lines = panel_lines(&with);
         let signs = texts(&lines).into_iter().find(|l| l.starts_with("Signs: ")).expect("a Signs line").to_string();
         let first = &View::from_game(with.game()).signs[0];
@@ -556,7 +556,11 @@ mod tests {
     fn panel_shows_absorb_and_its_warning() {
         let area = details_area();
         let (mut plain, mut warned) = (0, 0);
-        for seed in 1..=8 {
+        // At least 8 seeds, and more until one unit lives long enough on its pod for the warning.
+        for seed in 1..=60 {
+            if seed > 8 && warned > 0 {
+                break;
+            }
             let mut game = Game::new(seed);
             let at = game.pods()[0].pos;
             while game.outcome().is_none() {
@@ -1112,7 +1116,8 @@ mod tests {
 
     #[test]
     fn the_panel_shows_the_far_sign() {
-        let s = Session::flying(1);
+        // A far sign shows only without a sign: a seed where both Spitters start more than 6 hexes away.
+        let s = (1..=20).map(Session::flying).find(|s| s.game().far_sign_line().is_some()).unwrap();
         let expected = s.game().far_sign_line().expect("a far sign at the start");
         assert!(expected.starts_with("FAR SIGN: "));
         assert!(texts(&panel_lines(&s)).contains(&expected.as_str()));

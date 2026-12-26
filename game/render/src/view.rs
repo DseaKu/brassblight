@@ -5,7 +5,7 @@ use brassblight_core::cards::ItemUses;
 use brassblight_core::game::turned_glyph;
 use brassblight_core::track::age_text;
 use brassblight_core::vision::DIRECTION_NAMES;
-use brassblight_core::{Action, ActionInfo, Bonus, Card, Game, HitChance, Hex, apex};
+use brassblight_core::{Action, ActionInfo, Bonus, Card, Game, HitChance, Hex, apex, spitter};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -76,7 +76,7 @@ impl UnitView {
     }
 
     /// The map label, as in the text mode: the id for squad units, the letter for enemies
-    /// (`Blightling a` -> `a`), `A` for the apex and `X`, `Y`, `Z` for turned pilots.
+    /// (`Blightling a` -> `a`, `Spitter s` -> `s`), `A` for the apex and `X`, `Y`, `Z` for turned pilots.
     pub fn glyph(&self) -> String {
         if self.is_squad() {
             self.id.to_string()
@@ -109,7 +109,8 @@ impl UnitView {
         format!("{} [{}]", self.name, self.id)
     }
 
-    /// The sprite id of this unit. Each apex has its own sprite, and all turned pilots share one. A
+    /// The sprite id of this unit. Each apex has its own sprite; all Blightlings share one, both Spitters
+    /// share one, and all turned pilots share one. A
     /// squad unit with a `rampart` or `ripper` mech has the sprite of the mech. For the other mechs the
     /// id decides, because a recruit has a new name but the same place in the squad.
     pub fn sprite_id(&self) -> &'static str {
@@ -121,6 +122,7 @@ impl UnitView {
                 "Brassback" => "brassback",
                 "Sporemaw" => "sporemaw",
                 "Gearhorn" => "gearhorn",
+                _ if spitter::glyph(self.id).is_some() => "spitter",
                 _ => "blightling",
             };
         }
@@ -521,8 +523,8 @@ mod tests {
         assert_eq!(view.tiles.len(), HexMap::hex_count(Game::MAP_RADIUS));
         // At the start every enemy is far away and out of sight: only the squad is listed.
         assert_eq!(view.units.len(), 3);
-        // Six Blightlings and the Brassback.
-        assert_eq!((view.enemies_remaining, view.hidden_enemies, view.kills), (7, 7, 0));
+        // Six Blightlings, two Spitters and the Brassback.
+        assert_eq!((view.enemies_remaining, view.hidden_enemies, view.kills), (9, 9, 0));
         assert_eq!(view.apex.state, "roaming");
         let sign = view.apex.sign.as_ref().expect("a sign of the hidden Brassback");
         assert!(view.unit(sign.unit).is_some_and(UnitView::is_squad), "{sign:?}");
@@ -536,9 +538,9 @@ mod tests {
         assert!(view.unit(4).is_none());
         // The active unit and the turn order match the game; hidden enemies are `None`.
         assert_eq!(view.active().map(|u| u.label()), game.active_label());
-        assert_eq!(view.turn_order.len(), 10);
+        assert_eq!(view.turn_order.len(), 12);
         assert!(view.turn_order.contains(&Some(1)));
-        assert_eq!(view.turn_order.iter().filter(|x| x.is_none()).count(), 7);
+        assert_eq!(view.turn_order.iter().filter(|x| x.is_none()).count(), 9);
         // Every unit stands on a visible map hex.
         for u in &view.units {
             assert_eq!(view.unit_at(u.pos).map(|x| x.id), Some(u.id));
@@ -578,9 +580,14 @@ mod tests {
         }
         let e = found.expect("an enemy comes into sight");
         let view = View::from_game(&game);
-        assert_eq!(e.sprite_id(), "blightling");
+        // A Blightling or a Spitter: the glyph and the sprite belong together.
+        let glyphs = match e.sprite_id() {
+            "blightling" => ["a", "b", "c", "d", "e", "f"].as_slice(),
+            "spitter" => ["s", "t"].as_slice(),
+            other => panic!("{other}"),
+        };
+        assert!(glyphs.contains(&e.glyph().as_str()), "{}", e.label());
         assert!(e.hand().is_empty());
-        assert!(e.glyph().len() == 1 && ('a'..='f').contains(&e.glyph().chars().next().unwrap()));
         assert_eq!(view.fog(e.pos), Fog::Visible);
         assert!(view.turn_order.contains(&Some(e.id)));
         // One threat per enemy in sight; the hit text is the core text.
@@ -606,6 +613,12 @@ mod tests {
         }
         (unit.id, unit.name) = (4, "Blightling a".into());
         assert_eq!((unit.glyph().as_str(), unit.sprite_id()), ("a", "blightling"));
+        // Both Spitters have one sprite, and the glyphs of the text mode.
+        for (id, name, glyph, _) in brassblight_core::spitter::SPITTERS {
+            (unit.id, unit.name) = (id, name.into());
+            assert_eq!((unit.glyph(), unit.sprite_id()), (glyph.to_string(), "spitter"));
+        }
+        assert!(brassblight_sprites::sprite("spitter").is_some());
     }
 
     #[test]

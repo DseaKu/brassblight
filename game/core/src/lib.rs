@@ -16,6 +16,7 @@ pub mod mutation;
 pub mod pod;
 pub mod report;
 pub mod rng;
+pub mod spitter;
 pub mod track;
 pub mod trap;
 pub mod vision;

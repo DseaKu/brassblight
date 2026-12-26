@@ -7,7 +7,7 @@ use crate::mission::BRASSBACK;
 
 /// `open_game` with the roaming apex on `at`.
 fn open_game_with_apex(at: Hex) -> Game {
-    let mut g = Game::new(1);
+    let mut g = Game::test_without_spitters(1);
     g.test_clear_map();
     let east = [(11, 0), (11, -3), (11, -6), (11, -9), (8, 3), (5, 6)];
     // The apex moves out of the way first.
@@ -654,16 +654,31 @@ fn measure_apex(
     apex_hp: u32,
     apex_damage: u32,
 ) -> Measured {
+    measure_spitters(seeds, script, planet, crew, (apex_hp, apex_damage), Some((SPITTER_HP, SPITTER_DAMAGE)))
+}
+
+/// `measure_apex` with these values `(HP, damage)` of the apex and of both Spitters. `None`: no Spitters.
+fn measure_spitters(
+    seeds: std::ops::RangeInclusive<u64>,
+    script: Script,
+    planet: Planet,
+    crew: Crew,
+    (apex_hp, apex_damage): (u32, u32),
+    spitter: Option<(u32, u32)>,
+) -> Measured {
     let (mut victories, mut retreats, mut defeats, mut deaths, mut turned, mut repairs) = (0, 0, 0, 0, 0, 0);
     let (mut placed, mut snapped) = (0, 0);
     let mut rounds: Vec<i32> = Vec::new();
     let label = format!("{}-{}", seeds.start(), seeds.end());
     for seed in seeds {
-        let mut g = Game::on_planet(seed, planet, &crew.squad());
-        let e = g.test_entity(APEX_ID);
-        let mut stats = g.world.get_mut::<Stats>(e).unwrap();
-        (stats.max_hp, stats.damage) = (apex_hp, apex_damage);
-        g.test_set_hp(APEX_ID, apex_hp);
+        let mut g = Game::build(seed, planet, &crew.squad(), spitter.is_some());
+        let spitters = spitter.into_iter().flat_map(|(hp, damage)| SPITTERS.map(|s| (s.0, hp, damage)));
+        for (id, hp, damage) in [(APEX_ID, apex_hp, apex_damage)].into_iter().chain(spitters) {
+            let e = g.test_entity(id);
+            let mut stats = g.world.get_mut::<Stats>(e).unwrap();
+            (stats.max_hp, stats.damage) = (hp, damage);
+            g.test_set_hp(id, hp);
+        }
         for _ in 0..1000 {
             if g.outcome().is_some() {
                 break;
@@ -888,6 +903,40 @@ fn slice15_measurements() {
     assert!(iron_start.victories < rustmoor.victories, "{}; {}", iron_start.text, rustmoor.text);
     assert!(iron_upgraded.victories >= 4, "{}", iron_upgraded.text);
     assert!(iron_upgraded.victories > iron_start.victories, "{}; {}", iron_upgraded.text, iron_start.text);
+}
+
+/// The allowed values of the Spitters (HP 6-8, damage 2-3): the numbers that the two balance tests check.
+///
+/// No allowed value meets the ranges of `slice11_measurements_rush_and_grow` and `slice15_measurements`, so the
+/// Spitters keep HP 8 and damage 3. Without Spitters the numbers are the same as before slice 30.
+/// Victories: `rush` and `grow` of 100 on Rustmoor, then `grow` of 20 for each of `MISSIONS`:
+///
+/// | HP, damage | rush | grow | missions |
+/// |---|---|---|---|
+/// | no Spitters | 12 | 30 | 10, 10, 12, 3, 6 |
+/// | 8, 3 | 8 | 12 | 3, 7, 10, 0, 2 |
+/// | 7, 3 | 7 | 13 | 3, 8, 10, 2, 2 |
+/// | 6, 3 | 11 | 15 | 4, 9, 10, 1, 2 |
+/// | 8, 2 | 8 | 13 | 3, 7, 11, 0, 3 |
+/// | 7, 2 | 7 | 17 | 3, 6, 11, 2, 4 |
+/// | 6, 2 | 11 | 16 | 5, 9, 11, 1, 2 |
+#[test]
+#[ignore = "a table for the balance work, no check"]
+fn slice30_tuning_table() {
+    std::thread::scope(|s| {
+        let values = (2..=3).flat_map(|damage| (6..=8).map(move |hp| Some((hp, damage))));
+        for spitter in std::iter::once(None).chain(values) {
+            s.spawn(move || {
+                let run = |seeds, script, planet: Planet, crew| {
+                    let apex = (planet.apex().hp, planet.apex().damage);
+                    measure_spitters(seeds, script, planet, crew, apex, spitter).victories
+                };
+                let [rush, grow] = SCRIPTS.map(|script| run(1..=100, script, Planet::Rustmoor, Crew::Start));
+                let missions = MISSIONS.map(|(planet, crew)| run(1..=20, Script::Grow, planet, crew));
+                println!("Spitter (HP, damage) {spitter:?}: rush {rush}, grow {grow} of 100; missions {missions:?} of 20");
+            });
+        }
+    });
 }
 
 /// The allowed values of the two new apex monsters on seeds 1-20.

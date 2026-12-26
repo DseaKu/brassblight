@@ -12,7 +12,7 @@ fn game_with_device(ids: &[u32]) -> Game {
     for id in ids {
         squad[*id as usize - 1].upgrades = vec![Upgrade::Escape];
     }
-    let mut g = Game::on_planet(1, Planet::Rustmoor, &squad);
+    let mut g = Game::build(1, Planet::Rustmoor, &squad, false);
     g.test_clear_map();
     let east = [(11, 0), (11, -3), (11, -6), (11, -9), (8, 3), (5, 6)];
     g.test_place(APEX_ID, Hex::new(-12, 12));

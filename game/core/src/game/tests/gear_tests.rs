@@ -12,7 +12,7 @@ fn game_with(upgrades: &[Upgrade]) -> Game {
 fn game_on(planet: Planet, upgrades: &[Upgrade]) -> Game {
     let mut squad = Game::basic_squad();
     squad[0].upgrades = upgrades.to_vec();
-    let mut g = Game::on_planet(1, planet, &squad);
+    let mut g = Game::build(1, planet, &squad, false);
     g.test_clear_map();
     let east = [(11, 0), (11, -3), (11, -6), (11, -9), (8, 3), (5, 6)];
     g.test_place(APEX_ID, Hex::new(-12, 12));

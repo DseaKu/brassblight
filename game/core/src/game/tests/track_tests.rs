@@ -9,7 +9,7 @@ const FINDS: &str = "The squad finds tracks of the ";
 /// A plain map without tracks and without objects. The Blightlings are far away in the east, and the apex stands on
 /// `at`.
 fn plain_game(at: Hex) -> Game {
-    let mut g = Game::new(1);
+    let mut g = Game::test_without_spitters(1);
     g.test_clear_map();
     g.test_place(APEX_ID, Hex::new(-12, 12));
     for (id, (q, r)) in (4..=9).zip([(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)]) {

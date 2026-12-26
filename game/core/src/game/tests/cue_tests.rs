@@ -6,7 +6,7 @@ const NO_EXTRACT: &str = "[ends the turn: no extract in this turn]";
 
 /// A plain map with Ada active on (0, 0). All enemies are far away and dormant.
 fn plain_game() -> Game {
-    let mut g = Game::new(1);
+    let mut g = Game::test_without_spitters(1);
     g.test_clear_map();
     g.test_place(APEX_ID, Hex::new(-12, 12));
     for (id, (q, r)) in (4..=9).zip([(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)]) {

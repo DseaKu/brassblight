@@ -216,10 +216,10 @@ same menu as on the ship.
 - **Fog of war:** only what the squad sees is drawn at full brightness. Hexes seen before but not in
   sight now are dimmed and show only their terrain. Hexes never seen are not drawn. Enemies out of sight are not drawn.
 - **Landing zone:** a white ring on each landing-zone hex (always shown, even under the fog). Squad units extract there.
-- **Units:** Ada, Brask and Cog (squad), Blightlings a to f and the apex monster of the planet
+- **Units:** Ada, Brask and Cog (squad), Blightlings a to f, Spitters s and t, and the apex monster of the planet
   (enemies, only when in sight): the Brassback on Rustmoor, the Sporemaw on Fume Fen, the Gearhorn on
-  Iron Reach. Each apex has its own sprite. The small label in the top-left corner is the text-mode glyph
-  (`1`-`3`, `a`-`f`, `A` for the apex). The bar above a unit is its HP (green for the squad, red for
+  Iron Reach. A Spitter attacks from up to 3 hexes away. The Blightlings, the Spitters and each apex have their own
+  sprite. The small label in the top-left corner is the text-mode glyph (`1`-`3`, `a`-`f`, `s`, `t`, `A` for the apex). The bar above a unit is its HP (green for the squad, red for
   enemies). A squad unit with a `rampart` or `ripper` mech has the sprite of this mech. The other mechs
   have the sprite of the place in the squad (1, 2 or 3), also with a recruit or a new pilot.
 - **Open mutation offer:** a white plus on a dark square in the top-right corner of a squad unit that
@@ -270,9 +270,9 @@ show `March toward (3, -2) stopped:` with the reasons. A right click never march
 
 Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
 example `3 AP lost` or `wakes an enemy`. `no extract after` means that the action uses the last AP and ends the turn on
-the landing zone, so the unit cannot extract in this turn. `no target in range` on `Aim` means that no enemy is in range
-now, and Aim ends with this turn. `new cards lost` on `Salvage` means that no AP are left for the new cards and that the
-end of this turn discards them. The mouse on an entry shows the full description and the full warning. A hex
+the landing zone, so the unit cannot extract in this turn. `new cards lost` on `Salvage` means that no AP are left for the new cards and that the
+end of this turn discards them. `Aim` is in the menu only when the unit can hit an enemy from its hex after it: move into
+range first. The mouse on an entry shows the full description and the full warning. A hex
 without an action shows the reason, for example `Out of range`. The menu of a hex with a known track shows the line
 of the track, for example `Tracks: the Brassback went NE, 2 rounds ago`.
 
@@ -310,7 +310,7 @@ landing zone. An escape alone or a DEFEAT loses them, but the stock of the ship 
 the planet.
 
 Enemy turns run automatically after your turn ends, exactly as in the text mode. Goal: destroy the
-apex monster of the planet, then extract the squad at the landing zone. Blightling kills are optional: they
+apex monster of the planet, then extract the squad at the landing zone. Kills of other enemies are optional: they
 give mutation, and mutation levels cut through the carapace of the apex.
 
 ## Screenshot mode

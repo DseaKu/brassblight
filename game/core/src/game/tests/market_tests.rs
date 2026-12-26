@@ -7,7 +7,7 @@ use super::*;
 fn game_with(model: Model, skill: Option<Trait>, upgrades: &[Upgrade]) -> Game {
     let mut squad = Game::basic_squad();
     squad[0] = SquadMember { model, skill, upgrades: upgrades.to_vec(), ..squad[0].clone() };
-    let mut g = Game::with_squad(1, &squad);
+    let mut g = Game::build(1, Planet::Rustmoor, &squad, false);
     g.test_clear_map();
     let east = [(11, 0), (11, -3), (11, -6), (11, -9), (8, 3), (5, 6)];
     g.test_place(APEX_ID, Hex::new(-12, 12));

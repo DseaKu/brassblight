@@ -9,7 +9,7 @@
 //!    (1 step) that is on the map, passable, not occupied by a living unit and not a climb (a
 //!    ridge while the enemy is not on a ridge; moves along or down a ridge are allowed). For every
 //!    candidate hex and every squad unit within the enemy's range of that hex (hex distance <=
-//!    range; every Blightling has range 1, so this means adjacent), the key is: highest hit chance
+//!    range; 1 = adjacent for a Blightling, 3 for a Spitter), the key is: highest hit chance
 //!    from that hex (cover, flank, height, distance, brace all count), then lowest HP, then fewer
 //!    steps, then lowest id, then lowest hex. The smallest key wins. The hit chance compared is the
 //!    final, clamped one that the roll uses, so two units at 95% are a tie. So the enemy steps only
@@ -25,7 +25,8 @@
 //!
 //! Enemies take a 1-hex step along or down a ridge when it gives a better attack, but they never
 //! climb for one; otherwise they climb only when a ridge lies on their path. Pathing always aims
-//! for a hex next to a squad unit, whatever the enemy's range.
+//! for a hex next to a squad unit, whatever the enemy's range. So a ranged enemy (a Spitter) keeps no
+//! distance: after its attack it walks nearer with the AP left.
 //!
 //! The THREATS view (`Game::threats`) uses the same `plan_attack` with the enemy's full AP, so it
 //! names the step (if any) and the unit that each enemy will attack. `trap_stop` runs the same rules
@@ -214,7 +215,7 @@ mod tests {
 
     #[test]
     fn enemy_ai_moves_toward_squad() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         // An open map, so a path surely exists.
         g.test_clear_map();
         let b = g.test_entity(5);
@@ -359,7 +360,7 @@ mod tests {
     /// Brask (1, 0), not next to Cog (0, 1). Ada is active; b acts right after Ada. Blightling a
     /// is moved far away, so it does not flank Brask for b.
     fn b_next_to_ada_and_brask() -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         g.test_clear_map();
         g.test_place(4, Hex::new(0, -5));
         g.test_place(5, Hex::new(1, -1));
@@ -485,7 +486,7 @@ mod tests {
     /// Brask (1, 0), Cog (0, 1), Ada active, the next roll forced to 0. Turn order: Ada,
     /// Blightling b, Cog, Blightling c (far away, dormant), Brask.
     fn step_setup(b_at: Hex) -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         g.test_clear_map();
         g.test_place(4, Hex::new(0, -5));
         g.test_place(5, b_at);
@@ -719,7 +720,7 @@ mod tests {
     /// dead, d, e and f stay far away and dormant. Turn order: Ada, Blightling b, Cog, Brask (then
     /// d, e and f, which pass).
     fn only_blightling_b_at(at: Hex) -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         g.test_damage(4, 99);
         g.test_damage(6, 99);
         g.test_clear_map();

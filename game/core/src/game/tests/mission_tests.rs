@@ -7,7 +7,7 @@ use crate::mission::{BRASSBACK, GEARHORN, SPOREMAW};
 /// An expedition of the first squad on `planet`, on a plain map: Ada is active, the Blightlings are far
 /// away, and the roaming apex is on `at`.
 fn plain_game(planet: Planet, at: Hex) -> Game {
-    let mut g = Game::on_planet(1, planet, &Game::basic_squad());
+    let mut g = Game::build(1, planet, &Game::basic_squad(), false);
     g.test_clear_map();
     let east = [(11, 0), (11, -3), (11, -6), (11, -9), (8, 3), (5, 6)];
     // The apex moves out of the way first.

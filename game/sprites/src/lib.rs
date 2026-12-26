@@ -344,7 +344,7 @@ mod tests {
         let needed = [
             "plain", "scrub", "rock", "ridge", "rubble", "ada", "brask", "cog", "rampart", "ripper", "turned_pilot",
             "blightling", "brassback", "sporemaw", "gearhorn", "wreck", "cache", "trap", "blight_pod", "tracks", "cursor",
-            "highlight",
+            "highlight", "spitter",
         ];
         for id in needed {
             assert!(sprite(id).is_some(), "{id}");

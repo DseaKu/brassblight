@@ -1,4 +1,4 @@
-//! Tests of slice 25: `go` into unseen ground with a new path on the way, the warnings of aim and salvage, and the
+//! Tests of slice 25: `go` into unseen ground with a new path on the way, the warning of salvage, and the
 //! FAR SIGN line that does not look like an apex sign.
 
 use super::*;
@@ -152,7 +152,7 @@ fn go_into_unseen_ground_stops_for_an_enemy_and_for_the_hunt() {
     assert!(g.is_dormant(g.test_entity(4)));
 
     // The apex behind a wall starts to hunt, out of sight.
-    let mut g = Game::new(1);
+    let mut g = Game::test_without_spitters(1);
     g.test_clear_map();
     g.test_place(APEX_ID, Hex::new(-12, 12));
     for (id, (q, r)) in (4..=9).zip([(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)]) {
@@ -221,7 +221,7 @@ fn go_never_needs_a_step_that_is_not_possible() {
     }
 }
 
-// ----- The warnings -----
+// ----- The warning of salvage and the far sign -----
 
 #[test]
 fn salvage_warns_only_without_ap_and_with_a_discard() {
@@ -264,27 +264,11 @@ fn salvage_warns_only_without_ap_and_with_a_discard() {
     }
 }
 
-/// `p2` in cycle 44: Ada (range 4) plays Aim, and the only enemy is 5 hexes away.
-#[test]
-fn aim_warns_without_an_enemy_in_range_and_stays_legal() {
-    let mut g = open_game();
-    g.test_set_hand(1, &[Card::Aim]);
-    g.test_place(4, Hex::new(-5, 0));
-    let warning = info_for(&g, "play aim").warning.expect("a warning");
-    // Aim, a step and an attack cost 4 AP: the text does not name the move.
-    assert!(warning.contains("aim ends with this turn") && !warning.contains("first"), "{warning}");
-    g.test_act("play aim");
-    let mut g = open_game();
-    g.test_set_hand(1, &[Card::Aim]);
-    g.test_place(4, Hex::new(-4, 0));
-    assert_eq!(info_for(&g, "play aim").warning, None);
-}
-
 #[test]
 fn the_far_sign_names_the_apex_that_it_is_not_while_it_lives() {
     for planet in Planet::ALL {
         let mut g = Game::on_planet(1, planet, &Game::basic_squad());
-        for id in 5..=9 {
+        for id in [5, 6, 7, 8, 9, 11, 12] {
             g.test_remove(id);
         }
         g.test_place(4, Hex::new(-9, 0));

@@ -9,6 +9,12 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "spitter"
+description = "Spitter: a ranged common enemy, a tall, upright green alien with one red eye and a brass nozzle that spits acid (text-mode glyphs s, t). It attacks from up to 3 hexes away. It must read as different from the low, purple Blightling at a glance. One sprite for both Spitters."
+size = "16x16"
+status = "draft"
+
+[[asset]]
 id = "brassback"
 description = "Brassback: the apex monster of the expedition, a large alien beast with a heavy carapace of brass plates on its back (text-mode glyph A). It must read as much stronger than a Blightling at a glance."
 size = "16x16"

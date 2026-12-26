@@ -198,12 +198,12 @@ fn each_legal_action_is_available_with_the_mouse_part_4() {
 
 #[test]
 fn each_legal_action_is_available_with_the_mouse_part_5() {
-    check_each_legal_action(&[5], [30, 1, 0, 1]);
+    check_each_legal_action(&[22], [30, 1, 0, 1]);
 }
 
 #[test]
 fn each_legal_action_is_available_with_the_mouse_part_6() {
-    check_each_legal_action(&[6], [30, 1, 1, 1]);
+    check_each_legal_action(&[11], [30, 1, 1, 1]);
 }
 
 /// Clicks the squad card of the unit that gets the bonus of this `mutate` action.

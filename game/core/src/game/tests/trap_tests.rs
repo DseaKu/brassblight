@@ -10,7 +10,7 @@ const WEST: Hex = Hex::new(-1, 0);
 /// A plain map on `planet` with Ada active on (0, 0) and 3 uses of trap. The Blightlings are far in the east
 /// and dormant, the apex is on `apex_at`.
 fn trap_game(planet: Planet, apex_at: Hex) -> Game {
-    let mut g = Game::on_planet(1, planet, &Game::basic_squad());
+    let mut g = Game::build(1, planet, &Game::basic_squad(), false);
     g.test_clear_map();
     // The apex moves out of the way first.
     g.test_place(APEX_ID, Hex::new(-12, 12));

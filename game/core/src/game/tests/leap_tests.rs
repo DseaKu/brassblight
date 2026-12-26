@@ -11,7 +11,7 @@ const WEST: Hex = Hex::new(-2, 0);
 fn leap_game() -> Game {
     let mut squad = Game::basic_squad();
     squad[0].upgrades = vec![Upgrade::Springs];
-    let mut g = Game::with_squad(1, &squad);
+    let mut g = Game::build(1, Planet::Rustmoor, &squad, false);
     g.test_clear_map();
     g.test_place(APEX_ID, Hex::new(-12, 12));
     for (id, (q, r)) in (4..=9).zip([(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)]) {

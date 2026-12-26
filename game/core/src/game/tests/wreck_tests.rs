@@ -16,7 +16,7 @@ fn wreck_game(at: Hex) -> Game {
 
 /// `open_game` with the apex, asleep, at `at`.
 fn apex_game(at: Hex) -> Game {
-    let mut g = Game::new(1);
+    let mut g = Game::test_without_spitters(1);
     g.test_clear_map();
     g.test_place(APEX_ID, Hex::new(-12, 12));
     for (id, (q, r)) in (4..=9).zip([(12, -12), (12, -9), (12, -6), (12, -3), (12, 0), (9, 3)]) {
@@ -304,10 +304,12 @@ fn aim_needs_an_enemy_in_sight_and_ap_for_a_hit_after_it() {
     g.test_set_hand(1, &[Aim]);
     let err = g.test_rejection("play aim");
     assert!(err.contains("aim needs an enemy in sight") && !err.contains(" AP: "), "{err}");
-    // A dormant enemy in sight is enough.
+    // Blightling a is in attack range, but not in range of a jab or harpoon.
     g.test_place(4, Hex::new(-4, 0));
     let no_card = |ap: u32| Some(format!("Ada has {ap} AP: aim and an attack need 3, and Ada holds no jab or harpoon"));
-    let with = |ap: u32, card: &str| Some(format!("Ada has {ap} AP: aim and a {card} need 2"));
+    let too_far = |ap: u32| {
+        Some(format!("Ada has {ap} AP: aim and an attack need 3, and no enemy is in range of the jab or harpoon in the hand"))
+    };
     for (hand, ap, why) in [
         (&[Aim][..], 3, None),
         (&[Aim, Brace], 3, None),
@@ -316,10 +318,11 @@ fn aim_needs_an_enemy_in_sight_and_ap_for_a_hit_after_it() {
         (&[Aim, Aim], 2, no_card(2)),
         (&[Aim, Patch], 2, no_card(2)),
         (&[Aim], 1, no_card(1)),
-        (&[Aim, Jab], 2, None),
-        (&[Aim, Harpoon], 2, None),
-        (&[Aim, Jab], 1, with(1, "jab")),
-        (&[Aim, Harpoon], 1, with(1, "harpoon")),
+        (&[Aim, Jab], 3, None),
+        (&[Aim, Harpoon], 3, None),
+        (&[Aim, Jab], 2, too_far(2)),
+        (&[Aim, Harpoon], 2, too_far(2)),
+        (&[Aim, Jab], 1, too_far(1)),
         (&[Aim], 0, Some("Ada has 0 AP, a card needs 1".to_string())),
     ] {
         let mut g = g.test_clone();
@@ -338,5 +341,7 @@ fn aim_needs_an_enemy_in_sight_and_ap_for_a_hit_after_it() {
         assert!(!g.test_deck(1).aimed);
     }
     let text = Card::Aim.rules_text();
-    assert!(text.ends_with("only with an enemy in sight and 3 AP or more (2 AP or more with a jab or harpoon in the hand)."), "{text}");
+    let rule = "only with a target now, from this hex: an enemy in attack range and 3 AP or more, or an enemy in range of a \
+                jab or harpoon in the hand and 2 AP or more. To move first, move and then play aim: the AP cost is the same.";
+    assert!(text.ends_with(rule), "{text}");
 }

@@ -24,7 +24,7 @@ fn stops(msg: &str) -> &str {
 
 /// `Game::new(1)` on a plain map with the enemies far in the east and the roaming apex at (-12, 12).
 fn with_apex() -> Game {
-    let mut g = Game::new(1);
+    let mut g = Game::test_without_spitters(1);
     g.tracks = Tracks::default();
     g.test_clear_map();
     g.test_place(APEX_ID, Hex::new(-12, 12));

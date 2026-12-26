@@ -441,11 +441,11 @@ fn the_warnings_name_the_loss() {
     let text = "3 AP unused, lost; unplayed cards discarded: brace, jab";
     assert_eq!(warning(&g, "end_turn").as_deref(), Some(text));
     assert_eq!(warning(&g, "play brace"), None);
-    // Aim with a target in range has no warning; with 2 AP (only legal with a jab or harpoon) it has one.
-    g.test_set_hand(1, &[Card::Aim, Card::Jab]);
+    // Aim is legal only with a target, so it has no warning.
+    g.test_set_hand(1, &[Card::Aim, Card::Harpoon]);
     assert_eq!(warning(&g, "play aim"), None);
     g.test_set_ap(1, 2);
-    assert_eq!(warning(&g, "play aim").as_deref(), Some("[AP after this card: 1; attack costs 2]"));
+    assert_eq!(warning(&g, "play aim"), None);
     g.test_set_hand(1, &[Card::Aim]);
     // Salvage discards the hand.
     g.wrecks = vec![Wreck { pos: HERE, content: Card::Harpoon, salvaged: false }];

@@ -14,7 +14,7 @@ use std::fmt;
 pub const MINE_MINERALS: u32 = 1;
 /// Minerals from one salvaged wreck.
 pub const SALVAGE_MINERALS: u32 = 2;
-/// Bio material from one destroyed Blightling.
+/// Bio material from one destroyed Blightling or Spitter.
 pub const BLIGHTLING_BIO: u32 = 1;
 
 /// `Upgrade::Plating`: more max HP.

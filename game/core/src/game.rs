@@ -1,5 +1,5 @@
 //! Game state and rules: one large hex map with fog of war (see `vision`), the squad against six
-//! enemies that start dormant, speed order, AP, move, climb onto ridges (high ground), mine an
+//! Blightlings and two Spitters (see `spitter`) that start dormant, speed order, AP, move, climb onto ridges (high ground), mine an
 //! adjacent rock into scrub (squad only, +1 squad mineral), flank (squad only: dash exactly 2 hexes
 //! onto a free hex next to an enemy that another squad unit already stands next to), attack within
 //! the attacker's range with a hit chance (cover, flanking, height, distance, aim, brace), cards
@@ -31,6 +31,7 @@ use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bon
 use crate::pod::{self, POD_BIO, POD_GLYPH, POD_MUTATION, Pod};
 use crate::report::{Fate, UnitReport};
 use crate::rng::Rng;
+use crate::spitter::{self, SPITTER_AP, SPITTER_DAMAGE, SPITTER_HP, SPITTER_RANGE, SPITTERS};
 use crate::track::{self, TRACK_COLD_ROUNDS, TRACK_GLYPH, TRACKS_SHOWN, Track, Tracks};
 use crate::trap::{TRAP_GLYPH, Trap};
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
@@ -210,7 +211,7 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Marks an enemy that has not noticed the squad yet. A dormant Blightling does nothing on its turn;
+/// Marks an enemy that has not noticed the squad yet. A dormant Blightling or Spitter does nothing on its turn;
 /// the apex roams while it has this marker (`Game::is_roaming`).
 /// It wakes (the marker is removed, and it hunts for the rest of the game) when a squad unit is
 /// within `Game::ALERT_RANGE` of it, or when it is damaged.
@@ -598,6 +599,17 @@ enum HandFate {
     Discard,
 }
 
+/// Why a unit cannot use an Aim now (`Game::aim_problem`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AimProblem {
+    /// The Aim and the hit after it need `needs` AP. `hit`: the jab or harpoon for this hit, `None` for an attack.
+    FewAp { hit: Option<Card>, needs: u32 },
+    /// An enemy is in sight, but no hit of the unit reaches one from its hex.
+    NoTarget,
+    /// No enemy is in sight.
+    NoEnemy,
+}
+
 impl HandFate {
     /// Why the hand is kept, for the end-of-turn event. Empty for `Discard`.
     fn reason(self) -> String {
@@ -846,7 +858,7 @@ struct Snapshot {
     turn_order: Vec<Option<u32>>,
     /// Minerals of this expedition (mining and salvage).
     minerals: u32,
-    /// Bio material of this expedition (destroyed Blightlings and absorbed pods).
+    /// Bio material of this expedition (destroyed Blightlings and Spitters, and absorbed pods).
     bio: u32,
     /// Apex parts of this expedition (the destroyed apex).
     apex_parts: u32,
@@ -854,7 +866,7 @@ struct Snapshot {
     blight: BlightView,
     /// The basic action `repair`.
     repair: RepairView,
-    /// Enemies destroyed so far (Blightlings and the apex).
+    /// Enemies destroyed so far (the apex too).
     kills: u32,
     /// The apex: its death and an extraction are the goal.
     apex: ApexView,
@@ -895,8 +907,8 @@ struct Snapshot {
 
 pub struct Game {
     world: World,
-    /// Units on the map in spawn order: squad (ids 1-3), Blightlings (ids 4-9), the apex (id 10).
-    /// Dead and extracted units are removed.
+    /// Units on the map in spawn order: squad (ids 1-3), Blightlings (ids 4-9), the apex (id 10), Spitters
+    /// (ids 11 and 12). Dead and extracted units are removed.
     units: Vec<Entity>,
     /// Turn order of the current round. Only units on the map.
     order: Vec<Entity>,
@@ -1085,6 +1097,11 @@ impl Game {
     /// deck of its mech model, and with its trait and upgrades. The squad changes nothing on the map of the
     /// seed. The planet sets the terrain and the apex.
     pub fn on_planet(seed: u64, planet: Planet, squad: &[SquadMember; 3]) -> Self {
+        Self::build(seed, planet, squad, true)
+    }
+
+    /// `on_planet`. Only tests set `spitters` to false: then no Spitter spawns, and all else is the same.
+    fn build(seed: u64, planet: Planet, squad: &[SquadMember; 3], spitters: bool) -> Self {
         let mut rng = Rng::new(seed);
         let map = Self::generate_map(planet, &mut rng);
         let mut world = World::new();
@@ -1130,9 +1147,23 @@ impl Game {
         // The supply caches have their own rng too. A cache is never on a wreck.
         taken.extend(wrecks.iter().map(|w| w.pos));
         let caches = cache::place(&map, &taken, &mut cache::cache_rng(seed));
-        // The blight pods come last, also with their own rng. A pod is never on a wreck or a cache.
+        // The blight pods have their own rng too. A pod is never on a wreck or a cache.
         taken.extend(caches.iter().map(|c| c.pos));
         let pods = pod::place(&map, &taken, &mut pod::pod_rng(seed));
+        // The Spitters come last, also with their own rng, so they move nothing else.
+        if spitters {
+            taken.extend(pods.iter().map(|p| p.pos));
+            let enemies: Vec<Hex> =
+                units[squad.len()..].iter().map(|e| world.get::<Pos>(*e).expect("pos").0).collect();
+            let spots = spitter::place(&map, &taken, &enemies, &mut spitter::spitter_rng(seed));
+            for ((id, name, _, speed), pos) in SPITTERS.into_iter().zip(spots) {
+                let stats =
+                    Stats { speed, max_ap: SPITTER_AP, max_hp: SPITTER_HP, damage: SPITTER_DAMAGE, range: SPITTER_RANGE };
+                let e = spawn(&mut world, id, name, Faction::Enemy, pos, stats);
+                world.entity_mut(e).insert(Dormant);
+                units.push(e);
+            }
+        }
 
         // Decks are shuffled after the enemy spawns, so a seed still gives the same spawns.
         // Only squad units get a deck.
@@ -1184,10 +1215,11 @@ impl Game {
         };
         game.refresh();
         game.log(format!(
-            "The squad lands on the planet at the landing zone (L). {} Blightlings lurk somewhere on the map, \
-             dormant until disturbed. The apex monster {apex_name} roams far from the landing zone. Destroy the \
+            "The squad lands on the planet at the landing zone (L). {} Blightlings and {} Spitters lurk somewhere on \
+             the map, dormant until disturbed. The apex monster {apex_name} roams far from the landing zone. Destroy the \
              {apex_name} and extract at the landing zone.",
-            Self::ENEMIES.len()
+            Self::ENEMIES.len(),
+            SPITTERS.len()
         ));
         game.lay_old_trail(at);
         game.learn_tracks();
@@ -1205,7 +1237,7 @@ impl Game {
         self
     }
 
-    /// Enemies destroyed so far (Blightlings and the apex).
+    /// Enemies destroyed so far (the apex too).
     pub fn kills(&self) -> u32 {
         self.kills
     }
@@ -1251,7 +1283,7 @@ impl Game {
         self.deck(self.active_unit()).map(|d| (d.draw.len(), d.discard.len()))
     }
 
-    /// True for an enemy that does not hunt yet: a dormant Blightling or the roaming apex.
+    /// True for an enemy that does not hunt yet: a dormant Blightling or Spitter, or the roaming apex.
     fn is_unaware(&self, e: Entity) -> bool {
         self.world.get::<Dormant>(e).is_some()
     }
@@ -1260,7 +1292,7 @@ impl Game {
         self.world.get::<Apex>(e).is_some()
     }
 
-    /// True for a dormant Blightling.
+    /// True for a dormant Blightling or Spitter.
     pub(crate) fn is_dormant(&self, e: Entity) -> bool {
         self.is_unaware(e) && !self.is_apex(e)
     }
@@ -2428,7 +2460,7 @@ impl Game {
 
     /// Removes a dead unit from `units`, `order` and the map, counts an enemy as a kill (for the
     /// squad, and for the mutation of the squad unit `killer` that did the last hit), collects its
-    /// material (a Blightling: bio material, the apex: apex parts, a turned pilot: nothing), updates the
+    /// material (a Blightling or a Spitter: bio material, the apex: apex parts, a turned pilot: nothing), updates the
     /// fog (a dead squad unit sees nothing) and checks the outcome. A dead unit that has not
     /// acted yet this round loses its turn. An enemy can die in its own turn (`snap_trap`): then `active`
     /// points to the unit after it, and the caller must start the next turn (`continue_turns`). A squad unit
@@ -2837,14 +2869,23 @@ impl Game {
                         if deck.aimed {
                             reasons.push(format!("{name} is already aimed"));
                         }
-                        let min_ap = deck.aim_min_ap();
-                        if (card.ap_cost()..min_ap).contains(&ap) {
-                            reasons.push(match deck.aim_card() {
-                                Some(hit) => format!("{name} has {ap} AP: aim and a {hit} need {min_ap}"),
-                                None => format!(
-                                    "{name} has {ap} AP: aim and an attack need {min_ap}, and {name} holds no jab or harpoon"
-                                ),
-                            });
+                        match self.aim_problem(e, ap) {
+                            Some(AimProblem::FewAp { hit, needs }) if ap >= card.ap_cost() => {
+                                reasons.push(match hit {
+                                    Some(hit) => format!("{name} has {ap} AP: aim and a {hit} need {needs}"),
+                                    None if deck.aim_card().is_some() => format!(
+                                        "{name} has {ap} AP: aim and an attack need {needs}, and no enemy is in range of the \
+                                         jab or harpoon in the hand"
+                                    ),
+                                    None => format!(
+                                        "{name} has {ap} AP: aim and an attack need {needs}, and {name} holds no jab or harpoon"
+                                    ),
+                                });
+                            }
+                            Some(AimProblem::NoTarget) => reasons.push(
+                                "aim needs a target now: move into range first, then play aim (it costs the same AP)".to_string(),
+                            ),
+                            _ => {}
                         }
                         if !self.enemy_in_sight() {
                             reasons.push("aim needs an enemy in sight".to_string());
@@ -3971,7 +4012,7 @@ impl Game {
     }
 
     /// The far sign: when no normal sign exists for the whole squad
-    /// (`signs`), the squad unit and the hidden Blightling that are nearest to each other (tie: lowest
+    /// (`signs`), the squad unit and the hidden enemy (not the apex) that are nearest to each other (tie: lowest
     /// unit id, then lowest enemy id). `None` otherwise, and when the game is over. Recomputed from
     /// the current state; no randomness.
     pub(crate) fn far_sign(&self) -> Option<FarSign> {
@@ -4092,8 +4133,8 @@ impl Game {
     /// open offer of the active unit, then the open offers of the other squad units by id), moves, climbs, mines
     /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab,
     /// harpoon and patch, each by target id), `salvage` (squad only, on a wreck that is not salvaged),
-    /// `extract` (squad only, on the landing zone), `end_turn`. Aim needs `Deck::aim_min_ap` AP and an enemy
-    /// in sight. Moves, climbs and mines follow `Hex::neighbors` order. Squad attacks, jabs and
+    /// `extract` (squad only, on the landing zone), `end_turn`. Aim needs a target now and the AP for this hit
+    /// (`aim_problem`). Moves, climbs and mines follow `Hex::neighbors` order. Squad attacks, jabs and
     /// harpoons need an enemy in sight. Flanks go through the flanked enemies by id and, for each, through its `Hex::neighbors` in order; each
     /// destination is listed once. Empty when the game is over.
     ///
@@ -4164,7 +4205,7 @@ impl Game {
                 }
                 let targets = match card {
                     Card::Aim => {
-                        if !deck.aimed && ap >= deck.aim_min_ap() &&self.enemy_in_sight() {
+                        if !deck.aimed && self.aim_problem(e, ap).is_none() {
                             out.push(Action::Play { card, target: None });
                         }
                         continue;
@@ -4244,34 +4285,27 @@ impl Game {
         (text, hit, damage, self.kill_warning(me, t, dmg))
     }
 
-    /// The warning of a card for a later attack (aim) of `me`: no enemy in sight is in attack range from here, else
-    /// the AP after it cannot pay for an attack. No warning with a harpoon in the hand that has a target. Without an
-    /// enemy in range it names the move into range only when the AP can pay for the card, the move and a hit.
-    fn later_attack_warning(&self, me: Entity, card: Card) -> Option<String> {
-        if !card.needs_later_attack() {
-            return None;
-        }
-        let holds = |c: Card| self.deck(me).is_some_and(|d| d.hand.contains(&c));
-        if holds(Card::Harpoon) && !self.foes_in_range(me, HARPOON_RANGE).is_empty() {
-            return None;
-        }
-        let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
-        let range = self.stats(me).range;
-        if self.foes_in_range(me, range).is_empty() {
-            let near = self.enemies_in_sight().into_iter().map(|t| self.pos(me).distance(self.pos(t)) as u32).min();
-            // The least AP for the moves to `reach` hexes from the nearest enemy, and for the hit.
-            let pays = |reach: u32, cost: u32| {
-                near.is_some_and(|d| after >= d.saturating_sub(reach) * Action::MOVE_AP + cost)
-            };
-            let can_move = pays(range, Action::ATTACK_AP)
-                || (holds(Card::Jab) && pays(Self::JAB_RANGE, Card::Jab.ap_cost()))
-                || (holds(Card::Harpoon) && pays(HARPOON_RANGE, Card::Harpoon.ap_cost()));
-            let hint = if can_move { ", so move into range first" } else { "; too few AP to move into range and attack" };
-            Some(format!("[no target in range now: {card} ends with this turn{hint}]"))
-        } else if after < Action::ATTACK_AP {
-            Some(format!("[AP after this card: {after}; attack costs {}]", Action::ATTACK_AP))
-        } else {
-            None
+    /// Why squad unit `me` with `ap` AP cannot use an Aim from its hex now. `None` when an attack, or a jab or harpoon in
+    /// its hand, has a legal target and `ap` pays for the Aim and for this hit. The one rule for the legal actions, the
+    /// reasons and the notes. It does not check that the unit holds an Aim or is aimed already.
+    fn aim_problem(&self, me: Entity, ap: u32) -> Option<AimProblem> {
+        let deck = self.deck(me)?;
+        let cards = [(Card::Jab, Self::JAB_RANGE), (Card::Harpoon, HARPOON_RANGE)];
+        // The hits of this unit with a target, the cheapest one first: the card (`None` = attack) and the AP with the Aim.
+        let hit = cards
+            .into_iter()
+            .filter(|(card, _)| deck.hand.contains(card))
+            .map(|(card, range)| (Some(card), cards::AIM_CARD_AP, range))
+            .chain([(None, cards::AIM_ATTACK_AP, self.stats(me).range)])
+            .find(|(_, _, range)| !self.foes_in_range(me, *range).is_empty());
+        match hit {
+            Some((_, needs, _)) if ap >= needs => None,
+            Some((hit, needs, _)) => Some(AimProblem::FewAp { hit, needs }),
+            None if ap < deck.aim_min_ap() => {
+                Some(AimProblem::FewAp { hit: deck.aim_card(), needs: deck.aim_min_ap() })
+            }
+            None if self.enemy_in_sight() => Some(AimProblem::NoTarget),
+            None => Some(AimProblem::NoEnemy),
         }
     }
 
@@ -4442,10 +4476,7 @@ impl Game {
                         self.vitals(me).hp + self.repair_gain(me),
                         self.stats(me).max_hp
                     ),
-                    Action::Play { card, .. } => {
-                        mark = self.later_attack_warning(me, *card);
-                        card.rules_text()
-                    }
+                    Action::Play { card, .. } => card.rules_text(),
                     Action::PlaceTrap { at } => format!(
                         "Place a steam trap at {at}: the first enemy that completes a move to this hex or next to it \
                          takes {TRAP_DAMAGE} damage (also under a carapace) and its turn ends."
@@ -4564,9 +4595,10 @@ impl Game {
                         Some(format!("leap needs a free seen hex exactly {LEAP_DISTANCE} hexes away"))
                     }
                     Card::Aim if deck.aimed => Some("aim is already active".to_string()),
-                    Card::Aim if ap < deck.aim_min_ap() => Some(match deck.aim_card() {
-                        Some(hit) => format!("aim and a {hit} need {} AP", deck.aim_min_ap()),
-                        None => format!("aim and an attack need {} AP", deck.aim_min_ap()),
+                    Card::Aim => self.aim_problem(me, ap).map(|problem| match problem {
+                        AimProblem::FewAp { hit: Some(hit), needs } => format!("aim and a {hit} need {needs} AP"),
+                        AimProblem::FewAp { hit: None, needs } => format!("aim and an attack need {needs} AP"),
+                        AimProblem::NoTarget | AimProblem::NoEnemy => "aim needs a target in range now".to_string(),
                     }),
                     Card::Brace if deck.braced => Some("brace is already active".to_string()),
                     _ if ap < card.ap_cost() => Some(format!("{card} costs {} AP", card.ap_cost())),
@@ -5266,7 +5298,8 @@ impl Game {
     }
 
     /// Map glyph of a unit: the id for squad units, `X`, `Y`, `Z` for turned pilots (ids 1, 2, 3), `a`,
-    /// `b`, `c`, ... for Blightlings (ids 4, 5, 6, ...), `APEX_GLYPH` for the apex.
+    /// `b`, `c`, ... for Blightlings (ids 4, 5, 6, ...), `s` and `t` for Spitters (ids 11, 12), `APEX_GLYPH` for
+    /// the apex.
     fn glyph(&self, e: Entity) -> char {
         if self.is_apex(e) {
             return APEX_GLYPH;
@@ -5275,8 +5308,9 @@ impl Game {
         let glyph = match u.faction {
             Faction::Enemy if self.is_turned(e) => turned_glyph(u.id),
             Faction::Squad => char::from_digit(u.id, 10),
-            Faction::Enemy => char::from_u32('a' as u32 + u.id.saturating_sub(Self::FIRST_ENEMY_ID))
-                .filter(char::is_ascii_lowercase),
+            Faction::Enemy => spitter::glyph(u.id).or_else(|| {
+                char::from_u32('a' as u32 + u.id.saturating_sub(Self::FIRST_ENEMY_ID)).filter(char::is_ascii_lowercase)
+            }),
         };
         glyph.unwrap_or('?')
     }
@@ -5315,9 +5349,12 @@ impl Game {
              block). Enemies out of sight are hidden: not on the map, not in UNITS or THREATS, 'unknown enemy' in \
              the turn order, and their moves are not logged. Remembered hexes show only their terrain. A squad \
              unit can attack or jab only an enemy in sight.\n\
-             DORMANT: every Blightling starts dormant: on its turn it does nothing. It wakes when a squad unit \
+             DORMANT: every Spitter and every Blightling starts dormant: on its turn it does nothing. It wakes when a squad unit \
              comes within {} hexes of it (sight does not matter) or when it is damaged, and then hunts the squad \
              for the rest of the game.\n\
+             SPITTER: {} of the enemies are Spitters (map 's' and 't'): each has {SPITTER_HP} HP and attacks a squad unit up \
+             to {SPITTER_RANGE} hexes away for {SPITTER_DAMAGE} damage. Cover ({COVER_SCRUB:+}) and distance \
+             ({DISTANCE_PENALTY} per hex beyond the first) lower its hit chance.\n\
              SENSING: each hidden enemy within {SENSE_RANGE} hexes of the squad leaves a sign for the nearest squad \
              unit: the SIGNS line gives the direction as on the text map (E, NE, NW, W, SW, SE) and the distance \
              band (1-3 or 4-6 hexes), never the exact hex; direction = one of 6 sectors of 60 degrees around the \
@@ -5327,7 +5364,8 @@ impl Game {
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
              means no hidden enemy within {SENSE_RANGE} hexes. If no sign shows, a far sign \
              shows the nearest hidden enemy. These signs never show the {apex_name} (the FAR SIGN line says so): it has its own APEX SIGN line.\n",
-            Self::ALERT_RANGE
+            Self::ALERT_RANGE,
+            SPITTERS.len()
         )
     }
 
@@ -5434,7 +5472,7 @@ impl Game {
              pilot keeps its perks and loses its items.\n\
              STEAM TRAP: 'play trap <q> <r>' ({} AP and 1 use) places a trap on an adjacent passable hex without a unit and \
              without a trap (map '{TRAP_GLYPH}', TRAPS line). It stays until an enemy completes a move to its hex or to an \
-             adjacent hex: a Blightling, the {} (hunting or roaming) or a turned pilot. Then the trap snaps: the enemy \
+             adjacent hex: a Blightling, a Spitter, the {} (hunting or roaming) or a turned pilot. Then the trap snaps: the enemy \
              takes {TRAP_DAMAGE} damage (a trap ignores the carapace), loses all its AP and its turn ends; a roaming {} starts to hunt. \
              One move triggers only one trap. An enemy that does not move triggers no trap. Squad units trigger no trap. \
              Enemies do not avoid traps. When a trap kills, the unit that placed it gets the kill and the mutation (a \
@@ -5509,7 +5547,7 @@ impl Game {
     fn material_rules(&self) -> String {
         let apex_name = self.apex_name();
         format!(
-            "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling = {:+} bio material (a turned \
+            "MATERIALS: mine = {:+} mineral; salvage = {:+} minerals; a destroyed Blightling or Spitter = {:+} bio material (a turned \
              pilot gives none); an absorbed blight pod = {POD_BIO:+} bio material; the destroyed {apex_name} = {:+} apex parts. They go to the ship only when at least 1 \
              unit extracts at the landing zone: an escape alone does not carry them, and a DEFEAT loses them. On the ship they pay analysis, research, mech upgrades, new mechs and new pilots. \
              A mech without a line 'upgrades' in UNITS has no upgrades.\n",
@@ -5855,7 +5893,7 @@ impl Game {
             "Goal: destroy the {apex_name}, then extract every living squad unit at the landing zone (L) with \
              'extract'. The run ends when no squad unit is left on the map: VICTORY when the {apex_name} is dead and at \
              least 1 squad unit extracted, DEFEAT when all squad units are destroyed or turned, RETREAT (not a win) in \
-             all other cases (at least 1 unit extracted or escaped). An escape does not count for VICTORY. Blightling kills are optional: they give mutation.\n"
+             all other cases (at least 1 unit extracted or escaped). An escape does not count for VICTORY. Kills of other enemies are optional: they give mutation.\n"
         );
         out
     }
@@ -6011,7 +6049,7 @@ impl Game {
     fn brief_legend_text(&self) -> String {
         format!(
             "\nMAP (axial q, r; 2 characters per hex)\n\
-             Legend: {} plain   {} scrub   {} ridge   {} rock   1-3 squad units   a-f enemies   X Y Z turned pilots   \
+             Legend: {} plain   {} scrub   {} ridge   {} rock   1-3 squad units   a-f Blightlings   s t Spitters   X Y Z turned pilots   \
              {APEX_GLYPH} {}   L landing zone   {WRECK_GLYPH} wreck   {CACHE_GLYPH} supply cache   {POD_GLYPH} blight pod   \
              {TRAP_GLYPH} steam trap   {TRACK_GLYPH} apex track   seen before: {} plain   {} scrub   {} ridge   {} rock\n",
             Terrain::Plain.glyph(),
@@ -6036,7 +6074,7 @@ impl Game {
         out += &format!(
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
-             b = id 5, ... f = id 9)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
+             b = id 5, ... f = id 9)   s t Spitters in sight (id 11, 12)   X Y Z turned pilots in sight (enemies, id 1, 2, 3)   {APEX_GLYPH} the \
              {apex_name} (id {APEX_ID})   L landing zone (plain; extract here)   {WRECK_GLYPH} wreck, \
              not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH})   {CACHE_GLYPH} supply cache, not searched \
              (passable, not a ridge; a unit on it hides the {CACHE_GLYPH})   {POD_GLYPH} full blight \
@@ -6229,15 +6267,20 @@ impl Game {
         self.world.entity_mut(e).insert(Dormant);
     }
 
-    /// `Game::new` with the apex taken off the map (it still counts as alive), for tests of rules
+    /// `test_without_spitters` with the apex taken off the map (it still counts as alive), for tests of rules
     /// that have nothing to do with it.
     pub(crate) fn test_without_apex(seed: u64) -> Game {
-        let mut g = Game::new(seed);
+        let mut g = Game::test_without_spitters(seed);
         g.test_remove(APEX_ID);
         g
     }
 
-    /// The Blightlings that are dormant, by id.
+    /// `Game::new` without the Spitters, for tests of rules that have nothing to do with them.
+    pub(crate) fn test_without_spitters(seed: u64) -> Game {
+        Game::build(seed, Planet::Rustmoor, &Game::basic_squad(), false)
+    }
+
+    /// The Blightlings and Spitters that are dormant, by id.
     pub(crate) fn test_dormant_ids(&self) -> Vec<u32> {
         self.by_id(self.units.clone()).into_iter().filter(|e| self.is_dormant(*e)).map(|e| self.unit(e).id).collect()
     }
@@ -6485,6 +6528,9 @@ mod tests {
     /// UI 3: the cues, the warning about the last AP on the landing zone, the route text.
     mod cue_tests;
 
+    /// Slice 30: the Spitters, and `play aim` only with a target now.
+    mod spitter_tests;
+
     const ORIGIN: Hex = Hex::new(0, 0);
 
     #[test]
@@ -6594,17 +6640,17 @@ mod tests {
             let a = Game::new(seed);
             let b = Game::new(seed);
             // Positions at spawn: every enemy is dormant, so nobody has moved yet.
-            // The apex is not a Blightling: it has its own spawn rule and rng.
+            // The apex and the Spitters are no Blightlings: they have their own spawn rules and rngs.
             let positions = |g: &Game| -> Vec<(u32, Hex)> {
                 g.units
                     .iter()
-                    .filter(|e| g.unit(**e).faction == Faction::Enemy && !g.is_apex(**e))
+                    .filter(|e| g.unit(**e).name.starts_with("Blightling "))
                     .map(|e| (g.unit(*e).id, g.pos(*e)))
                     .collect()
             };
             assert_eq!(positions(&a), positions(&b));
             assert_eq!(positions(&a).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [4, 5, 6, 7, 8, 9]);
-            assert_eq!(a.test_dormant_ids(), [4, 5, 6, 7, 8, 9], "seed {seed}");
+            assert_eq!(a.test_dormant_ids(), [4, 5, 6, 7, 8, 9, 11, 12], "seed {seed}");
 
             // Spawn hexes, checked directly with the spawn rule: drawn after the map.
             let mut rng = Rng::new(seed);
@@ -6678,28 +6724,31 @@ mod tests {
                 "Cog",
                 "Blightling c",
                 "Brassback",
+                "Spitter s",
                 "Brask",
                 "Blightling d",
                 "Blightling e",
+                "Spitter t",
                 "Blightling f"
             ]
         );
         let speeds: Vec<u32> = g.order.iter().map(|e| g.stats(*e).speed).collect();
-        assert_eq!(speeds, [6, 5, 5, 4, 4, 4, 3, 3, 3, 2]);
+        assert_eq!(speeds, [6, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2]);
         // The text shows hidden enemies as `unknown enemy`; the order keeps its size.
         // It starts at the active unit (`*`); the units that already acted come last, as `done`.
         let text = g.render_text();
         assert_eq!(
             turn_order_line(&text),
             "Turn order (next to act first): * Ada [1] > unknown enemy > Cog [3] > unknown enemy > unknown enemy > \
-             Brask [2] > unknown enemy > unknown enemy > unknown enemy (acted: unknown enemy; still to act: unknown \
-             enemy > Cog [3] > unknown enemy > unknown enemy > Brask [2] > unknown enemy > unknown enemy > unknown \
-             enemy) | unknown enemy = a hidden enemy; it acts at this place"
+             unknown enemy > Brask [2] > unknown enemy > unknown enemy > unknown enemy > unknown enemy (acted: unknown \
+             enemy; still to act: unknown enemy > Cog [3] > unknown enemy > unknown enemy > unknown enemy > Brask [2] > \
+             unknown enemy > unknown enemy > unknown enemy > unknown enemy) | unknown enemy = a hidden enemy; it acts at \
+             this place"
         );
         // The JSON keeps the order of the whole round.
         assert_eq!(
             g.snapshot()["turn_order"],
-            serde_json::json!([null, 1, null, 3, null, null, 2, null, null, null])
+            serde_json::json!([null, 1, null, 3, null, null, null, 2, null, null, null, null])
         );
         // Later in the round: Cog is next, Ada is done.
         let mut g = g;
@@ -6708,9 +6757,10 @@ mod tests {
         let line = turn_order_line(&text);
         assert!(
             line.starts_with(
-                "Turn order (next to act first): * Cog [3] > unknown enemy > unknown enemy > Brask [2] > unknown enemy \
-                 > unknown enemy > unknown enemy (acted: unknown enemy > Ada [1] > unknown enemy; still to act: \
-                 unknown enemy > unknown enemy > Brask [2] > unknown enemy > unknown enemy > unknown enemy) | "
+                "Turn order (next to act first): * Cog [3] > unknown enemy > unknown enemy > unknown enemy > Brask [2] > \
+                 unknown enemy > unknown enemy > unknown enemy > unknown enemy (acted: unknown enemy > Ada [1] > unknown \
+                 enemy; still to act: unknown enemy > unknown enemy > unknown enemy > Brask [2] > unknown enemy > unknown \
+                 enemy > unknown enemy > unknown enemy) | "
             ),
             "{line}"
         );
@@ -6906,7 +6956,7 @@ mod tests {
     /// Game seed 1 with Blightling a [4] at (-1, 0) on plain, next to Ada (0, 0) and next to no
     /// other squad unit (Brask (1, 0) and Cog (0, 1) are 2 hexes away).
     fn ada_next_to_blightling_a() -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         g.test_place(4, Hex::new(-1, 0));
         g
     }
@@ -7183,8 +7233,8 @@ mod tests {
             "Goal: destroy the Brassback, then extract every living squad unit at the landing zone (L) with 'extract'. \
              The run ends when no squad unit is left on the map: VICTORY when the Brassback is dead and at least 1 \
              squad unit extracted, DEFEAT when all squad units are destroyed or turned, RETREAT (not a win) in all \
-             other cases (at least 1 unit extracted or escaped). An escape does not count for VICTORY. Blightling kills \
-             are optional: they give mutation.\n"
+             other cases (at least 1 unit extracted or escaped). An escape does not count for VICTORY. Kills of other \
+             enemies are optional: they give mutation.\n"
         ));
         let apex = text.lines().find(|l| l.starts_with("APEX: ")).expect("an APEX line");
         for part in ["the Brassback [10] (map 'A')", "within 4 hexes of it or when it is damaged", "does 2, 3 damage at mutation level 0, 1."] {
@@ -7324,7 +7374,7 @@ mod tests {
 
     #[test]
     fn extract_removes_the_unit_and_passes_the_turn() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         let first = g.events().len();
         let msg = g.test_act("extract");
         assert_eq!(msg, "Ada extracts at (0, 0) and leaves the planet. Extracted: Ada. The Brassback is alive.");
@@ -7371,7 +7421,7 @@ mod tests {
             "The Brassback is destroyed. Return to the landing zone.",
             "The squad collects 2 apex parts. Squad materials: minerals 0, bio material 0, apex parts 2."
         ]));
-        assert!(g.render_text().contains("\nENEMIES: 6 remain (the Brassback is dead: extract to win) | in sight: 0"));
+        assert!(g.render_text().contains("\nENEMIES: 8 remain (the Brassback is dead: extract to win) | in sight: 0"));
         assert!(
             info_for(&g, "extract").description.ends_with("The Brassback is dead (VICTORY if the run ended now).")
         );
@@ -7592,7 +7642,7 @@ mod tests {
     fn rounds_to_first_wake(seed: u64, max_round: u32) -> Option<u32> {
         let mut g = Game::new(seed);
         loop {
-            if g.test_dormant_ids().len() < Game::ENEMIES.len() {
+            if g.test_dormant_ids().len() < Game::ENEMIES.len() + SPITTERS.len() {
                 return Some(g.round());
             }
             if g.outcome().is_some() || g.round() > max_round {
@@ -7777,7 +7827,7 @@ mod tests {
 
     #[test]
     fn dormant_enemy_wakes_when_damaged() {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         g.test_clear_map();
         // Distance 4 from Ada: within her range; dormant again after the alert woke it.
         g.test_place(5, Hex::new(-4, 0));
@@ -8419,7 +8469,7 @@ mod tests {
     /// Game seed 1 with Ada [1] active at (0, 0) on plain with 3 AP, and a free ridge at (1, -1)
     /// next to her.
     fn ada_next_to_ridge() -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         assert_eq!(active_name(&g), "Ada");
         assert_eq!(g.unit_at(RIDGE), None, "{RIDGE} must be free");
         g.test_set_terrain(RIDGE, Terrain::Ridge);
@@ -8749,7 +8799,7 @@ mod tests {
     /// (it wakes when `at` is within `ALERT_RANGE` of the squad). Ada [1] is active at (0, 0) with
     /// 3 AP; Brask stands at (1, 0), Cog at (0, 1). Turn order: Ada, Blightling b, Cog, Brask.
     fn ada_with_only_b_at(at: Hex) -> Game {
-        let mut g = Game::new(1);
+        let mut g = Game::test_without_spitters(1);
         g.test_damage(4, 99);
         g.test_damage(6, 99);
         for id in [7, 8, 9] {
@@ -10557,7 +10607,7 @@ mod tests {
         let mut g = Game::new(seed);
         let mut script = Vec::new();
         for _ in 0..500 {
-            if g.test_dormant_ids().len() < Game::ENEMIES.len() {
+            if g.test_dormant_ids().len() < Game::ENEMIES.len() + SPITTERS.len() {
                 return (Some(g.round()), script);
             }
             if g.outcome().is_some() || g.round() > max_round {
@@ -10572,9 +10622,12 @@ mod tests {
 
     #[test]
     fn replay_with_go_is_deterministic() {
-        let seed = 3;
-        let (_, script) = sign_walk(seed, 8);
-        assert!(script.iter().filter(|a| matches!(a, Action::Go { .. })).count() >= 3, "{script:?}");
+        // The Spitters are near the start: many walks wake an enemy after one or two `go` actions.
+        let goes = |script: &[Action]| script.iter().filter(|a| matches!(a, Action::Go { .. })).count();
+        let (seed, script) = (1..=50)
+            .map(|seed| (seed, sign_walk(seed, 8).1))
+            .find(|(_, script)| goes(script) >= 3)
+            .expect("a walk with 3 or more go actions on seeds 1-50");
         let run = || {
             let mut g = Game::new(seed);
             for action in &script {
@@ -10733,8 +10786,8 @@ mod tests {
         // With an enemy in sight the old rule applies: the unplayed hand is discarded.
         let mut g = Game::new(1);
         enemy_in_sight_far(&mut g);
-        g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
-        g.test_act("play aim");
+        g.test_set_piles(1, &[Jab, Brace], &[Brace, Jab], &[]);
+        g.test_act("play brace");
         g.test_act("end_turn");
         assert!(g.test_event_texts().contains(&format!("Ada discards the unplayed hand {F_IS_AWAKE}: jab.").as_str()));
         assert!(!g.test_event_texts().iter().any(|t| t.starts_with("Ada keeps")));
@@ -10790,7 +10843,8 @@ mod tests {
         );
         println!("sign at round 1 in {} of 20 seeds: {with_sign:?}", with_sign.len());
         println!("sign_policy woke the first enemy within 6 rounds in {woken} of 20 seeds: {woke:?}");
-        assert!(sorted_d[0] >= Game::ENEMY_MIN_DISTANCE);
+        // The Spitters are nearer than the Blightlings.
+        assert!(sorted_d[0] >= spitter::SPITTER_MIN_SQUAD_DISTANCE);
         assert!(woken >= 15, "{woke:?}");
     }
 
@@ -10959,12 +11013,15 @@ mod tests {
         assert_eq!(
             g.action_notes(),
             [format!(
-                "HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: aim, jab (jab needs an adjacent enemy)"
+                "HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: aim, jab (aim needs a target in \
+                 range now; jab needs an adjacent enemy)"
             )]
         );
         // Exactly the cards in hand, in hand order.
         g.test_set_hand(1, &[Brace, Aim]);
-        let note = format!("HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim");
+        let note = format!(
+            "HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim (aim needs a target in range now)"
+        );
         assert_eq!(g.action_notes(), [note]);
         // An empty hand: no HAND NOTE.
         g.test_set_hand(1, &[]);
@@ -11237,7 +11294,7 @@ mod tests {
                 assert!(reachable.contains_key(h) && map.is_passable(*h), "seed {seed}: {h}");
                 assert!(spots[..i].iter().all(|o| o.distance(*h) >= 3), "seed {seed}: {h}");
             }
-            assert_eq!(g.test_dormant_ids(), [4, 5, 6, 7, 8, 9], "seed {seed}");
+            assert_eq!(g.test_dormant_ids(), [4, 5, 6, 7, 8, 9, 11, 12], "seed {seed}");
         }
     }
 
@@ -11397,7 +11454,7 @@ mod tests {
             for part in sites.iter().chain(&marks).map(|(glyph, name)| format!(" {glyph} {name}")) {
                 assert!(legend.contains(&part), "{part}: {legend}");
             }
-            for part in [apex.as_str(), "1-3 squad units", "a-f enemies", "X Y Z turned pilots"] {
+            for part in [apex.as_str(), "1-3 squad units", "a-f Blightlings", "s t Spitters", "X Y Z turned pilots"] {
                 assert!(legend.contains(part), "{part}: {legend}");
             }
         }
@@ -11605,7 +11662,7 @@ mod tests {
     fn a_wake_out_of_sight_after_the_step_is_logged_and_stops_a_batch() {
         // Seed 13, round 1: sign_policy until 'move -2 4' carries '[wakes Blightling d]'. The
         // step takes Blightling d out of sight (before the fix: no event, no batch stop).
-        let mut g = Game::new(13);
+        let mut g = Game::test_without_spitters(13);
         let tagged = |g: &Game| {
             g.legal_actions().into_iter().find(|i| i.action == "move -2 4" && i.description.ends_with(" [wakes Blightling d]"))
         };
@@ -11633,30 +11690,6 @@ mod tests {
         }
         let why = g.batch_stop_reason(&watch).expect("the batch stops");
         assert!(why.contains("enemy woke: Blightling d [7]"), "{why}");
-    }
-
-    #[test]
-    fn aim_warns_when_too_few_ap_are_left_for_an_attack() {
-        let mut g = open_game();
-        g.test_place(4, Hex::new(-4, 0));
-        let warning = format!("[AP after this card: 1; attack costs {}]", Action::ATTACK_AP);
-        // 2 AP: aim leaves 1 AP, too few for an attack. It is legal only with a jab or harpoon.
-        g.test_set_ap(1, 2);
-        g.test_set_hand(1, &[Card::Aim, Card::Jab]);
-        let aim = info_for(&g, "play aim");
-        assert!(aim.description.ends_with(&format!(" {warning}")), "{}", aim.description);
-        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
-        assert!(!action_texts(&g).contains(&"play aim".to_string()));
-        assert!(!info_for(&g, "play brace").description.contains("[AP after"), "brace never warns");
-        // 3 AP: aim leaves 2 AP, enough for an attack.
-        g.test_set_ap(1, 3);
-        assert!(!info_for(&g, "play aim").description.contains("[AP after"));
-        assert!(!info_for(&g, "play brace").description.contains("[AP after"));
-        // 1 AP: aim is not legal.
-        g.test_set_ap(1, 1);
-        assert!(!action_texts(&g).contains(&"play aim".to_string()));
-        assert!(!info_for(&g, "play brace").description.contains("[AP after"));
-        assert!(Card::Aim.needs_later_attack() && !Card::Brace.needs_later_attack() && !Card::Jab.needs_later_attack());
     }
 
     #[test]
@@ -12110,49 +12143,6 @@ mod tests {
     }
 
     #[test]
-    fn aim_notes_a_missing_target() {
-        let note = " [no target in range now: aim ends with this turn; too few AP to move into range and attack]";
-        let aim = |g: &Game| info_for(g, "play aim").description;
-        let mut g = open_game();
-        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
-        // No enemy in sight: aim is not legal.
-        assert!(!action_texts(&g).contains(&"play aim".to_string()));
-        // In sight at distance 5, but Ada's range is 4: the note, on aim only.
-        g.test_place(4, Hex::new(-5, 0));
-        assert!(g.in_sight(g.test_entity(4)) && aim(&g).ends_with(note), "{}", aim(&g));
-        assert!(!info_for(&g, "play brace").description.contains("[no target"));
-        // Awake or dormant in range: no note.
-        g.test_place(4, Hex::new(-4, 0));
-        assert!(!g.is_dormant(g.test_entity(4)) && !aim(&g).contains('['), "{}", aim(&g));
-        g.test_set_dormant(4);
-        assert!(!aim(&g).contains('['), "{}", aim(&g));
-        // 1 AP left after the card and no target: the range warning only.
-        g.test_place(4, Hex::new(-5, 0));
-        g.test_set_ap(1, 2);
-        g.test_set_hand(1, &[Card::Aim, Card::Jab]);
-        assert!(aim(&g).ends_with(note) && !aim(&g).contains("[AP after"), "{}", aim(&g));
-        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
-        // 4 AP pay for aim, one step and an attack: the warning names the move. Aim stays legal.
-        g.test_set_ap(1, 4);
-        let first = " [no target in range now: aim ends with this turn, so move into range first]";
-        assert!(aim(&g).ends_with(first), "{}", aim(&g));
-        g.test_act("play aim");
-        // Brask (range 1) and an enemy 2 hexes away: a step and a jab fit in 3 AP, a step and an attack do not.
-        let brask = |hand: &[Card]| {
-            let mut g = open_game();
-            for _ in 0..2 {
-                g.test_act("end_turn");
-            }
-            assert_eq!(active_name(&g), "Brask");
-            g.test_place(4, Hex::new(3, 0));
-            g.test_set_hand(2, hand);
-            aim(&g)
-        };
-        assert!(brask(&[Card::Aim, Card::Jab]).ends_with(first), "{}", brask(&[Card::Aim, Card::Jab]));
-        assert!(brask(&[Card::Aim, Card::Brace]).ends_with(note), "{}", brask(&[Card::Aim, Card::Brace]));
-    }
-
-    #[test]
     fn hand_note_says_when_fewer_ap_keep_the_cards() {
         let keep = " (with fewer than 2 AP left, the cards are kept when no awake enemy in sight was within 6 hexes \
                     at the start of the turn)";
@@ -12174,7 +12164,9 @@ mod tests {
         g.test_set_awake_enemy_at_turn_start(true);
         g.test_set_ap(1, 3);
         assert_eq!(g.hand_fate(1), HandFate::Discard);
-        let note = format!("HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim");
+        let note = format!(
+            "HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim (aim needs a target in range now)"
+        );
         assert_eq!(g.action_notes(), [note]);
     }
 

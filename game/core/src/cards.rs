@@ -2,7 +2,7 @@
 //! draw pile, a hand and a discard pile. Enemies have no deck.
 //!
 //! - **Aim:** the unit's next attack, jab or harpoon in this turn gets `AIM_BONUS` to hit. Legal only
-//!   with an enemy in sight and enough AP for a hit after it (`Deck::aim_min_ap`).
+//!   when the unit has a target now, from its hex, and the AP for this hit after the card.
 //! - **Brace:** attacks on the unit get `BRACE_MODIFIER` to hit until its next turn starts.
 //! - **Jab:** an attack on an adjacent enemy for `JAB_DAMAGE`, with the normal hit chance.
 //! - **Harpoon** (only from a wreck): an attack on an enemy in sight within `HARPOON_RANGE` hexes for
@@ -148,20 +148,15 @@ impl Card {
         matches!(self, Card::Trap | Card::Leap)
     }
 
-    /// True for a card whose effect needs a later attack of the unit in the same turn (Aim). The other cards
-    /// do not.
-    pub fn needs_later_attack(self) -> bool {
-        self == Card::Aim
-    }
-
     /// One line: key, AP cost and effect.
     pub fn rules_text(self) -> String {
         let cost = self.ap_cost();
         match self {
             Card::Aim => format!(
                 "aim ({cost} AP): +{AIM_BONUS} to hit on the next attack, jab or harpoon of this unit in this turn; \
-                 only with an enemy in sight and {AIM_ATTACK_AP} AP or more ({AIM_CARD_AP} AP or more with a jab or \
-                 harpoon in the hand)."
+                 only with a target now, from this hex: an enemy in attack range and {AIM_ATTACK_AP} AP or more, or an \
+                 enemy in range of a jab or harpoon in the hand and {AIM_CARD_AP} AP or more. To move first, move and then \
+                 play aim: the AP cost is the same."
             ),
             Card::Brace => {
                 format!("brace ({cost} AP): attacks on this unit get {BRACE_MODIFIER} to hit until its next turn starts.")
@@ -332,8 +327,7 @@ impl Deck {
         [Card::Jab, Card::Harpoon].into_iter().find(|c| self.hand.contains(c))
     }
 
-    /// The AP the unit needs to play Aim, so that it can pay for a hit after it. The one rule for the legal actions,
-    /// the reasons and the notes.
+    /// The least AP that the unit needs to play Aim and to pay for a hit after it, for any position of the enemies.
     pub fn aim_min_ap(&self) -> u32 {
         if self.aim_card().is_some() { AIM_CARD_AP } else { AIM_ATTACK_AP }
     }

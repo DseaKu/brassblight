@@ -30,7 +30,7 @@ pub fn event_style(text: &str, squad: &[String]) -> Style {
     let starts = |name: &str| text.strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '\'']));
     if squad.iter().any(|name| starts(name)) {
         Style::Squad
-    } else if ["Blightling", "Turned"].iter().any(|name| starts(name))
+    } else if ["Blightling", "Spitter", "Turned"].iter().any(|name| starts(name))
         || brassblight_core::Planet::ALL.iter().any(|p| starts(p.apex().name) || starts(&format!("The {}", p.apex().name)))
     {
         Style::Enemy
@@ -122,6 +122,8 @@ mod tests {
             ("Round 2: Cog's turn (3 AP).", Style::Squad),
             ("Round 2: Blightling a's turn (3 AP).", Style::Enemy),
             ("Blightling a moves to (4, 0). AP left: 2.", Style::Enemy),
+            ("Round 2: Spitter s's turn (3 AP).", Style::Enemy),
+            ("Spitter t attacks Cog [3]: 65% to hit (base 75, distance -10), roll 90, MISS. AP left: 0.", Style::Enemy),
             ("The Brassback roams to (5, -4).", Style::Enemy),
             ("Turned Ada attacks Cog [3]: 75% to hit (base 75), roll 90, MISS. AP left: 0.", Style::Enemy),
             ("Ada attacks Blightling a [4]: 75% to hit (base 75), roll 42, HIT for 3 damage. ...", Style::Damage),
