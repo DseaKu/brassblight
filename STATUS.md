@@ -1,8 +1,8 @@
 # Brassblight harness status
 
-_Updated 2026-12-26 04:50 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0047, commit (since 04:50, 0 min)
+🔴 **STOPPED** at 2026-12-26 04:51: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 28: short `act` results and rejections, and four unclear lines
 
