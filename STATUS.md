@@ -2,18 +2,19 @@
 
 _Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-26 04:51: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0048, session usage 77% + about 19% for a cycle > threshold 85%; waiting until 2026-12-26 08:02 (since 04:51)
 
 **Next step:** Slice 28: short `act` results and rejections, and four unclear lines
 
-**This run:** started 2026-12-26 04:21, 1 cycles finished, usage $5.26 of $40, time 30 min of 8 h.  
+**This run:** started 2026-12-26 04:51, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $26.42.  
-**Subscription:** session 76% (resets 2026-12-26 08:00, threshold 85%), week 85% (resets 2026-12-29 04:00, threshold 90%). Measured 04:50.
+**Subscription:** session 77% (resets 2026-12-26 08:00, threshold 85%), week 85% (resets 2026-12-29 04:00, threshold 90%). Measured 04:51.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0048 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0047 | 2026-12-26 04:21 | 30 min | ok | $2.71 (1x) | $1.83 | $0.72 | **$5.26** | Slice 28: short `act` results and rejections, and four unclear lines |
 | 0046 | 2026-12-26 03:59 | 21 min | ok | $5.39 (1x) | $1.29 | $0.46 | **$7.13** | Slice 27: `march` passes old tracks, `aim` cannot be wasted, discards say why |
 | 0045 | 2026-12-26 03:24 | 35 min | ok | $4.88 (1x) | $1.19 | $0.55 | **$6.62** | Slice 26: `march`, a travel order for the whole squad through quiet ground |
@@ -25,13 +26,12 @@ _Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do
 | 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
 | 0038 | 2026-12-25 04:17 | 26 min | ok | $8.45 (1x) | $1.09 | $0.55 | **$10.09** | Slice 23: add blight pods as a chosen source of mutation, and fix four small problems |
 | 0037 | 2026-12-25 03:52 | 25 min | ok | $8.59 (1x) | $1.31 | $0.57 | **$10.47** | Slice 22: add research gear with a new card, add one ship upgrade, and fix four texts |
-| 0036 | 2026-12-24 23:11 | 28 min | ok | $11.43 (1x) | $1.23 | $0.58 | **$13.25** | Slice 21: add the escape device, record session results, and make three texts clear |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-26 | 4 | $26.42 | 1 h 52 min | - |
+| 2026-12-26 | 4 | $26.42 | 1 h 52 min | 3 h 10 min |
 | 2026-12-25 | 6 | $59.07 | 3 h 40 min | 7 h 35 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |

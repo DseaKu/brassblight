@@ -479,3 +479,6 @@
 {"cache_read_tokens":825820,"cache_write_tokens":103535,"cost_usd":0.723062,"cycle":47,"effort":"high","end":1798257047,"input_tokens":30,"label":"logic-lead","limit_wait_s":0,"model":"claude-sonnet-5-6","ok":true,"output_tokens":22628,"role":"logic-lead","seconds":147,"session_pct":76.0,"start":1798256899,"ts":1798257047,"turns":40,"type":"agent","week_pct":85.0}
 {"cycle":47,"end":1798257047,"result":"ok","start":1798255284,"title":"Slice 28: short `act` results and rejections, and four unclear lines","ts":1798257047,"type":"cycle"}
 {"cycle":47,"reason":"human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again","ts":1798257060,"type":"run_stop"}
+{"cycle":0,"ts":1798257105,"type":"run_start"}
+{"cycle":48,"session_reset":1798268400,"session_util":0.77,"ts":1798257106,"type":"usage","week_reset":1798513200,"week_util":0.85}
+{"cycle":48,"label":"cycle-start","message":"session usage 77% + about 19% for a cycle > threshold 85%","seconds":11414,"ts":1798257106,"type":"limit_wait"}
