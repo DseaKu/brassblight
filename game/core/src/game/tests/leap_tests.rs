@@ -203,7 +203,8 @@ fn the_hand_rules_count_a_leap() {
     g.refresh();
     g.test_set_awake_enemy_at_turn_start(true);
     let note = &g.action_notes()[0];
-    assert!(note.starts_with("HAND NOTE: at end of turn these cards would be discarded: leap, jab"), "{note}");
+    let start = "HAND NOTE: at end of turn these cards would be discarded (Blightling a [4] is awake, 4 hexes away): leap, jab";
+    assert!(note.starts_with(start), "{note}");
     assert!(!note.contains("leap needs"), "{note}");
     // Next to Ada, so that the rocks do not hide the enemy.
     g.test_place(4, Hex::new(-1, 0));

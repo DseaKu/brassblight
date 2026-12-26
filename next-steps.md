@@ -1,49 +1,56 @@
-# Next step: Slice 27: `march` passes old tracks, `aim` cannot be wasted, discards say why
+# Next step: Slice 28: short `act` results and rejections, and four unclear lines
 
 ## Why
-- **MVP 1 to 4, UI 1 to 3, slice 25 and slice 26 are complete.** `runs/cycle-0046/build-attempt-1.md` says that build, clippy and tests pass.
-- **`march` stops too often.**
-  - The builder measured the "newer tracks" stop in 116 of 167 marches. No march reached the round limit.
-  - The old trail counts as newer at almost every step toward the apex.
-  - `p1/log.jsonl` line 20 and `p4/log.jsonl` lines 12, 33 and 36 show this stop.
-  - Player 4 used many calls on it and reached the call budget before the apex.
-- **`aim` can be a trap.** In `p1/log.jsonl` lines 22 and 23, Ada had 2 AP and played `aim`. The `attack` was then rejected with 1 AP left, and the card was lost.
-- **Discards look random to players.** Players 1, 2 and 4 could not tell why a hand was discarded.
-  - In `p2/log.jsonl` line 25, Brask walked 3 hexes toward a hunting Blightling and then lost `jab, jab`.
-  - The keep line gives its reason. The discard line gives none.
-- **No balance change.** This cycle has 2 VICTORY, 1 RETREAT and 1 unfinished run.
+- **MVP 1 to 4, UI 1 to 3 and slices 25 to 27 are complete.**
+  - `runs/cycle-0047/build-attempt-1.md` says that build, clippy and tests pass.
+  - This cycle has 3 VICTORY and 1 unfinished run, so no balance change is needed.
+- **Every `act` result repeats fixed text.**
+  - In `runs/cycle-0047/sessions/p4/claude.json`, each step adds about 4,000 to 5,000 new input tokens.
+  - The result on line 41 repeats the map legend, the fog legend, the THREATS rules, the UNITS speed rule and the mutation clock phrase for each unit.
+  - It also shows many empty map rows, and each RESULT text a second time under EVENTS.
+  - Player 4 reports that the output size limits how far they can play.
+- **A rejected action prints the whole list again**, although nothing changed (`act_single` and `with_legal_list` in `game/headless/src/main.rs`). Players 2 and 4 report this. The metrics have 18 rejected actions.
+- **Four lines confused players.**
+  - Player 1: `level 3, all 3 bonus levels reached, 1 bonus to choose` reads as a contradiction.
+  - Players 2 and 3: the boiler says `+1 max AP from the next turn`, but UNITS shows max AP 4 at once.
+  - Player 4: the list says `repair` gives +4 HP, but it restored 2.
+  - Player 3: the apex was hunting, and nothing near the list said why `repair` was missing.
 
 ## Tasks
 
-Do the parts in the order A, B, C. `game/core/src/game.rs` is too large to read at once, so search it first.
+`game/core/src/game.rs` is too large to read at once, so search it first. Do the parts in the order A to D.
 
-### A. `march`: stop only for fresh track news (`game/core`)
-1. In `march_stops`, stop for tracks only when the squad learns a track that is newer than all tracks it knew (as now), and one of these is true:
-   - the squad knew no track before
-   - the new track is from round 1 or later, and the newest track known before was from before the landing
-   - the new track is from round 1 or later, and the newest track known before was `TRACK_COLD_ROUNDS = 3` or more rounds old
-2. So the old trail never stops a march of a squad that already knows a track. A fresh trail stops it once, not at every hex.
-3. `MarchWatch` needs the round of the newest known track. Add a small accessor in `track.rs`.
-4. When a march saw newer tracks and did not stop for them, add one short part at the end of the result line, for example `Newest track: (2, 3) going E, before the landing.`
-5. Keep the reason text `the squad found newer tracks of the <apex>`. Do not change the `learn_tracks` event or the TRACKS line.
-6. Reject a `march` when the squad knows that no unit can reach the target or a hex next to it. Use only known terrain; unseen hexes are open. Give the reason `no known way leads to (q, r)`. Today such an order costs a whole round.
-7. Update the march rules text and every other text that says when a march stops.
+### A. Brief state for `act` results (`game/core`)
+1. Give `head_text`, `play_text` and `turn_order_text` a brief mode. `render_text_compact` uses it. **`render_text` (`observe`) keeps its current text**, except for the changes in part D.
+2. The brief mode changes only fixed explanations:
+   - **First line:** the BLIGHT part keeps the value and `rises from round 6` while it has not started. Drop the mutation formula.
+   - **Turn order:** keep the list from the active unit and `acted: ...`. Drop `still to act` and the note about unknown enemies.
+   - **UNITS header:** only `UNITS`.
+   - **Mutation clock:** `mutation 5/15, turns in 10 rounds at the latest (level 1, next at 6)`. Keep the unstable and offer parts.
+   - **SQUAD MATERIALS:** drop the parenthesis.
+   - **THREATS header:** `THREATS (next enemy attacks if no unit moves first):`. The enemy lines do not change.
+   - **Map:** header `MAP (axial q, r; 2 characters per hex)`. Leave out rows with nothing seen.
+   - **Legend:** one short line with each glyph and its name, including the apex name, plus the remembered glyphs `p s r k`. Keep the Neighbors line.
+3. All other lines stay the same in both modes: values, warnings, SIGNS, TRACKS, WRECKS, CACHES, PODS, TRAPS and LANDING ZONE.
 
-### B. `aim` only with AP for a follow-up (`game/core`)
-8. `play aim` is legal only when the existing checks pass (not aimed yet, enemy in sight) and one of these is true:
-   - AP is at least the `aim` cost plus `Action::ATTACK_AP` (3 AP)
-   - AP is at least 2 and the unit holds a `jab` or `harpoon`
-9. Put this rule in one function. Use it for:
-   - the legal actions
-   - the rejection reason, for example `Ada has 2 AP: aim and an attack need 3, and Ada holds no jab or harpoon`
-   - the NOTE and HAND NOTE lines that now use `AIM_MIN_AP`
-10. Keep the existing notes about targets out of range. Keep the `[AP after this card: 1; attack costs 2]` warning for the `jab` and `harpoon` case.
-11. Update the card rules text. Check the help screen and `game/render/README.md` for the old "2 AP" rule.
+### B. Shorter list and events (`game/headless`, `game/core`)
+4. Remove `Arguments are absolute target coordinates.` from every action description. Say `coordinates are absolute` once in the LEGAL ACTIONS header. Remove the now unused `replace` in `game/render/src/radial.rs`.
+5. Shorten `ALSO_AVAILABLE` to one short line that still names `go q r`, `march q r`, `extract` and the batch form with its limit of 6.
+6. In `act` results, EVENTS leaves out each event whose text equals a RESULT text shown above (one event for each result). Change the header to say so. If no event remains, leave out the section. The JSONL log and the `log` tool do not change.
 
-### C. The discard line names its reason
-12. In `end_turn`, the discard event names the nearest awake enemy in sight and its distance (tie: lowest id). Example: `Ada discards the unplayed hand (Blightling c [6] is awake, 4 hexes away): aim.`
-13. The HAND NOTE that warns about a discard names the same enemy and distance.
-14. The discard rule itself does not change.
+### C. Short rejection (`game/headless`)
+7. In an expedition, a rejected call where no action was done returns:
+   - the error, without `Call the actions tool for the list.`
+   - one line: `Nothing changed. Legal now for Ada [1], AP 3/3: move 1 -3, move 1 -4, ..., play aim, end_turn (details: actions).`
+8. This applies to a single action, a batch whose first action is rejected, and the errors for a missing, empty or too long `action`.
+9. A partial batch still shows the state and the full list. Ship rejections do not change.
+10. Update `INSTRUCTIONS` and the `act` tool description where they promise the full list after a rejected action.
+
+### D. Four clear lines (`observe` and `act`)
+11. A unit at the top level shows `level 3 of 3` instead of `level 3, all 3 bonus levels reached`.
+12. The boiler and Steam Heart effect texts say: `+1 max AP (UNITS shows it at once; the unit gets the extra AP from its next turn)`. Keep the speed part. Update every copy of the text.
+13. The `repair` action line shows the HP that it restores now, for example `restore 2 HP (11 -> 13)`.
+14. Add a NOTE to the actions list when `repair` is missing only because of an awake enemy: the unit has lost HP and has `REPAIR_AP` or more. Example: `NOTE: no repair: Brassback [10] is awake, 4 hexes away.` Use the same enemy choice as the discard line.
 
 ## Acceptance criteria
 - The gate passes:
@@ -51,29 +58,28 @@ Do the parts in the order A, B, C. `game/core/src/game.rs` is too large to read 
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test --workspace`
 - Do not run `cargo fmt`.
+- Update the tests that search many seeds for a changed text before the first full test run. They do not fail quickly.
 - The tool names stay `observe`, `actions`, `act`, `log`.
-- `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- **March tests to add or update** (`march_tests.rs`):
-  - A march along the old trail, with one trail track already known, does not stop for tracks. The result line has the newest track.
-  - A squad that knows no track stops at the first one.
-  - A first track from round 1 or later stops the march.
-  - A second fresh track, learned while the known one is less than 3 rounds old, does not stop it.
-  - A fresh track after a cold trail stops it.
-  - A target enclosed by known rock is rejected. The same target with unseen ground in the ring is accepted.
-  - The fog-safety and "same rules as single moves" tests still pass.
-- **Aim tests:**
-  - 2 AP without `jab` or `harpoon`: `play aim` is not listed, and `act` gives the new reason. The hand and AP do not change.
-  - 2 AP with `jab`, and 2 AP with `harpoon`: legal.
-  - 3 AP with neither: legal.
-- **Discard tests:**
-  - The event and the HAND NOTE name the nearest awake enemy and its distance.
-  - A dormant enemy or an enemy out of sight is never named.
-- **Measure** again as in cycle 46: seeds 1 to 20 on all planets, `march` toward the apex spawn hex. Report marches per run, the count of each stop reason, rounds used, and marches with HP lost. Compare with the cycle 46 values (57, 60 and 50 marches; 40, 47 and 29 track stops). This is a report, not a test with ranges.
+- **Brief state tests:**
+  - On a new expedition, `render_text_compact()` is at least 1,500 characters shorter than the same state without the rules in the full mode.
+  - HP, AP, positions, hands, items, offers, warnings, sign lines, track lines and map rows with seen hexes are the same in both modes.
+  - The brief legend names every glyph that can show on the map.
+- **`act` tests:**
+  - A single successful action does not show its result text a second time under EVENTS.
+  - Enemy events still show.
+  - A rejected single action has no `LEGAL ACTIONS` block. It names every legal action text, and the state does not change.
+  - A partial batch still has the state and the full list.
+- **Line tests:**
+  - The level 3 line, with and without an open offer.
+  - The `repair` line when less than 4 HP are missing, and with the trait mechanic.
+  - The repair NOTE with an awake enemy in range. It is absent with a dormant enemy, at full HP, and with fewer than 2 AP.
+- **Report in the build summary** the character counts of one `act` result for `end_turn` and of one rejected action, before and after, for seed 1.
 
 ## Out of scope
-- Balance changes: squad, enemies, apex, card damage or bonuses, AP costs, blight, mutation, market.
-- Changes to the other march stop reasons, to `MARCH_ROUNDS`, or to `go` and `move`.
-- Changes to when a hand is discarded or kept.
-- Changes to the apex AI, to how tracks are laid or learned, or to signs.
-- A shorter state output. New research, cards or enemy types.
+- Balance changes of any kind.
+- Changes to rules, legal actions, hit chances, the apex, enemies, cards or the discard rule.
+- Changes to what `observe` contains (rules or JSON) apart from part D and the action descriptions in part B.
+- Changes to the JSON fields, the JSONL log format or the `log` tool.
+- Changes to `march`, `go` or the batch stop reasons.
+- New features, research, cards or enemy types.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

@@ -1,0 +1,3 @@
+The background test run that just stopped at its time limit was my first one, and it doesn't affect the result. It started before I had updated the tests, and it hung in the headless tests. Most likely they were searching seed after seed for the old discard text.
+
+After I updated those tests, the full `cargo test --workspace` run finished with 0 failures. `cargo clippy` and `cargo build` passed after that. No rerun is needed, and the summary above still holds.

@@ -298,18 +298,45 @@ fn patch_rejections() {
 // ----- aim -----
 
 #[test]
-fn aim_needs_two_ap_and_an_enemy_in_sight() {
+fn aim_needs_an_enemy_in_sight_and_ap_for_a_hit_after_it() {
+    use Card::{Aim, Brace, Harpoon, Jab, Patch};
     let mut g = open_game();
-    g.test_set_hand(1, &[Card::Aim]);
+    g.test_set_hand(1, &[Aim]);
     let err = g.test_rejection("play aim");
-    assert!(err.contains("aim needs an enemy in sight") && !err.contains("AP, aim needs"), "{err}");
+    assert!(err.contains("aim needs an enemy in sight") && !err.contains(" AP: "), "{err}");
     // A dormant enemy in sight is enough.
-    g.test_place(4, Hex::new(-5, 0));
-    g.test_set_ap(1, 1);
-    let err = g.test_rejection("play aim");
-    assert!(err.contains("Ada has 1 AP, aim needs 2 or more") && !err.contains("in sight"), "{err}");
-    assert_eq!(g.test_deck(1).hand, [Card::Aim]);
-    g.test_set_ap(1, 2);
-    g.test_act("play aim");
-    assert!(g.test_deck(1).aimed);
+    g.test_place(4, Hex::new(-4, 0));
+    let no_card = |ap: u32| Some(format!("Ada has {ap} AP: aim and an attack need 3, and Ada holds no jab or harpoon"));
+    let with = |ap: u32, card: &str| Some(format!("Ada has {ap} AP: aim and a {card} need 2"));
+    for (hand, ap, why) in [
+        (&[Aim][..], 3, None),
+        (&[Aim, Brace], 3, None),
+        (&[Aim], 2, no_card(2)),
+        (&[Aim, Brace], 2, no_card(2)),
+        (&[Aim, Aim], 2, no_card(2)),
+        (&[Aim, Patch], 2, no_card(2)),
+        (&[Aim], 1, no_card(1)),
+        (&[Aim, Jab], 2, None),
+        (&[Aim, Harpoon], 2, None),
+        (&[Aim, Jab], 1, with(1, "jab")),
+        (&[Aim, Harpoon], 1, with(1, "harpoon")),
+        (&[Aim], 0, Some("Ada has 0 AP, a card needs 1".to_string())),
+    ] {
+        let mut g = g.test_clone();
+        g.test_set_hand(1, hand);
+        g.test_set_ap(1, ap);
+        let case = format!("{hand:?} {ap}");
+        assert_eq!(action_texts(&g).contains(&"play aim".to_string()), why.is_none(), "{case}");
+        let Some(why) = why else {
+            g.test_act("play aim");
+            assert!(g.test_deck(1).aimed && g.active_ap() == Some((ap - 1, 3)), "{case}");
+            continue;
+        };
+        let err = g.test_rejection("play aim");
+        assert!(err.contains(&why) && !err.contains("in sight"), "{case}: {err}");
+        assert_eq!((g.test_deck(1).hand.as_slice(), g.active_ap()), (hand, Some((ap, 3))), "{case}");
+        assert!(!g.test_deck(1).aimed);
+    }
+    let text = Card::Aim.rules_text();
+    assert!(text.ends_with("only with an enemy in sight and 3 AP or more (2 AP or more with a jab or harpoon in the hand)."), "{text}");
 }

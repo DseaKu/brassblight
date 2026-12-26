@@ -14,6 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const TRACK_GLYPH: char = ':';
 /// How many tracks the TRACKS line shows.
 pub const TRACKS_SHOWN: usize = 3;
+/// A known track of this age in rounds, or older, is cold: a fresh track after it is news for a `march`
+/// (`Tracks::has_fresh_news`).
+pub const TRACK_COLD_ROUNDS: u32 = 3;
 /// The old trail starts at a distance in this range from (0, 0).
 pub const TRAIL_MIN_DISTANCE: i32 = 3;
 pub const TRAIL_MAX_DISTANCE: i32 = 4;
@@ -103,7 +106,7 @@ impl Tracks {
         for (h, track) in self.real.iter().filter(|(h, _)| visible(**h)) {
             self.known.insert(*h, *track);
         }
-        self.known.values().max_by_key(|t| t.order).filter(|t| t.order > newest_before).copied()
+        self.newer_than(newest_before)
     }
 
     /// The known tracks, the newest first.
@@ -113,9 +116,26 @@ impl Tracks {
         out
     }
 
-    /// The order of the newest known track. 0 without a known track.
-    pub fn newest_known(&self) -> u32 {
-        self.known.values().map(|t| t.order).max().unwrap_or(0)
+    /// The newest known track.
+    pub fn newest_known(&self) -> Option<Track> {
+        self.known.values().max_by_key(|t| t.order).copied()
+    }
+
+    /// The newest known track when it is newer than `before`, the newest known track at an earlier time.
+    pub fn newer_than(&self, before: Option<Track>) -> Option<Track> {
+        self.newest_known().filter(|t| before.is_none_or(|b| t.order > b.order))
+    }
+
+    /// True when the squad learned a track since `before` (see `newer_than`) that is worth a stop of a `march` in the
+    /// round `now`: its first track, or a track from after the landing when `before` was from before the landing or
+    /// `TRACK_COLD_ROUNDS` or more rounds old. So the old trail stops nobody who knows a track already, and a fresh
+    /// trail stops a march one time and not at each hex.
+    pub fn has_fresh_news(&self, before: Option<Track>, now: u32) -> bool {
+        self.newer_than(before).is_some_and(|new| {
+            before.is_none_or(|b| {
+                new.round > 0 && (b.round == 0 || now.saturating_sub(b.round) >= TRACK_COLD_ROUNDS)
+            })
+        })
     }
 
     /// True when the squad knows a track on `h`.
@@ -188,5 +208,33 @@ mod tests {
         assert_eq!((t.learn(|_| false), t.known()[1].direction, t.known()[1].round), (None, "E", 0));
         assert_eq!(t.learn(|_| true).map(|t| (t.pos, t.direction, t.round)), Some((a, "W", 5)));
         assert_eq!((t.found(), t.known()[0].pos), (2, a));
+    }
+
+    #[test]
+    fn fresh_news_is_a_first_track_or_a_fresh_one_after_an_old_or_cold_one() {
+        // The round of the known track, the round of the newer track, the round now, and the result.
+        for (known, new, now, news) in [
+            (None, 0, 1, true),
+            (None, 4, 4, true),
+            (Some(0), 0, 1, false),
+            (Some(0), 1, 1, true),
+            (Some(2), 3, 4, false),
+            (Some(2), 3, 5, true),
+            (Some(5), 5, 5, false),
+        ] {
+            let mut t = Tracks::default();
+            if let Some(round) = known {
+                t.lay(Hex::new(0, 0), Hex::new(1, 0), round);
+                t.learn(|_| true);
+            }
+            let before = t.newest_known();
+            assert_eq!(before.map(|b| b.round), known);
+            assert!(!t.has_fresh_news(before, now) && t.newer_than(before).is_none(), "nothing new yet");
+            t.lay(Hex::new(1, 0), Hex::new(2, 0), new);
+            t.learn(|_| true);
+            assert_eq!(t.newer_than(before).map(|n| n.round), Some(new));
+            assert_eq!(t.has_fresh_news(before, now), news, "{known:?} {new} {now}");
+        }
+        const { assert!(TRACK_COLD_ROUNDS == 3) };
     }
 }

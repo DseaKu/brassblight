@@ -1,4 +1,4 @@
-//! Tests of slice 26: `march`, the travel order for the whole squad through quiet ground.
+//! Tests of slices 26 and 27: `march`, the travel order for the whole squad through quiet ground.
 
 use super::*;
 
@@ -17,6 +17,8 @@ fn places(g: &Game) -> [Hex; 3] {
 /// The part of a summary between `stopped: ` and the number of rounds.
 fn stops(msg: &str) -> &str {
     let rest = msg.split_once(" stopped: ").unwrap_or_else(|| panic!("no stop reason: {msg}")).1;
+    // The age of a track has the word "round", too.
+    let rest = rest.split(" Newest track: ").next().unwrap();
     rest.rsplit_once(" round").unwrap().0.rsplit_once(". ").unwrap().0
 }
 
@@ -246,26 +248,128 @@ fn march_stops_when_the_target_is_blocked_or_no_unit_gets_closer() {
         let msg = g.test_act("march -9 0");
         assert_eq!(stops(&msg), why, "{msg}");
     }
-    // A wall around the target that the squad knows: one round without a step.
+    // Cog stands on the target inside a wall that the squad knows, so a unit is there: one round without a step.
     let mut g = quiet_game();
-    for h in Hex::new(-4, 0).neighbors() {
-        g.test_set_terrain(h, Terrain::Rock);
-    }
+    g.test_place(3, Hex::new(-4, 0));
+    wall(&mut g, Hex::new(-4, 0), Terrain::Rock);
     let before = places(&g);
     let msg = g.test_act("march -4 0");
     assert_eq!((stops(&msg), places(&g), g.round()), ("no unit can get closer", before, 2), "{msg}");
 }
 
-#[test]
-fn march_stops_when_the_squad_finds_newer_tracks() {
-    let mut g = quiet_game();
-    let round = g.round;
-    g.tracks.lay(Hex::new(-7, 0), Hex::new(-8, 0), round);
-    let msg = g.test_act("march -11 0");
-    assert_eq!(stops(&msg), "the squad found newer tracks of the Brassback", "{msg}");
-    assert_eq!((places(&g)[0], g.active_ap()), (Hex::new(-2, 0), Some((1, 3))));
+/// Puts `terrain` on all 6 hexes next to `h`.
+fn wall(g: &mut Game, h: Hex, terrain: Terrain) {
+    for n in h.neighbors() {
+        g.test_set_terrain(n, terrain);
+    }
 }
 
+#[test]
+fn march_needs_a_way_that_is_not_known_to_be_closed() {
+    let to = Hex::new(-4, 0);
+    let march = Action::March { to };
+    // Rock and ridges close the way, also with a mix of both.
+    for terrain in [Terrain::Rock, Terrain::Ridge] {
+        let mut g = quiet_game();
+        wall(&mut g, to, Terrain::Rock);
+        g.test_set_terrain(Hex::new(-3, 0), terrain);
+        assert!(to.neighbors().iter().all(|h| g.sight(*h) != Sight::Unseen));
+        let before = (g.snapshot(), g.events().len());
+        assert!(g.test_rejection("march -4 0").contains("no known way leads to (-4, 0)"));
+        assert_eq!((g.snapshot(), g.events().len()), before, "the order costs nothing");
+        // One hex of the ring is unseen: the squad does not know that it is rock.
+        let gap = Hex::new(-5, 0);
+        g.fog.test_forget(gap);
+        assert_eq!(g.sight(gap), Sight::Unseen);
+        assert_eq!(g.why_not(&march), None);
+    }
+    // One open hex in the ring is enough. A squad unit in the gap does not close it.
+    let mut g = quiet_game();
+    wall(&mut g, to, Terrain::Rock);
+    g.test_set_terrain(Hex::new(-3, 0), Terrain::Plain);
+    assert_eq!(g.why_not(&march), None);
+    g.test_place(2, Hex::new(-3, 0));
+    assert_eq!(g.why_not(&march), None);
+    // The reason of a blocked target stays alone.
+    let mut g = quiet_game();
+    wall(&mut g, to, Terrain::Rock);
+    g.test_set_terrain(to, Terrain::Rock);
+    let why = g.why_not(&march).unwrap();
+    assert!(why.contains("(-4, 0) is rock") && !why.contains("no known way"), "{why}");
+}
+
+const TRACK_STOP: &str = "the squad found newer tracks of the Brassback";
+
+/// `quiet_game` in round `round`. The squad knows a track of the round `known` on (0, 2).
+fn game_with_track(round: u32, known: u32) -> Game {
+    let mut g = quiet_game();
+    g.round = round;
+    g.tracks.lay(Hex::new(0, 2), Hex::new(-1, 2), known);
+    g.learn_tracks();
+    assert_eq!(g.tracks.newest_known().map(|t| t.round), Some(known));
+    g
+}
+
+/// Tracks of the round `round` toward the west on (-7, 0) to (-10, 0). Ada sees the first one after 2 steps.
+fn lay_trail(g: &mut Game, round: u32) {
+    // The apex walked to the west, so the hex in the far west has the newest track.
+    for q in 7..=10 {
+        g.tracks.lay(Hex::new(-q, 0), Hex::new(-q - 1, 0), round);
+    }
+}
+
+#[test]
+fn march_stops_at_the_first_track() {
+    for round in [0, 1] {
+        let mut g = quiet_game();
+        lay_trail(&mut g, round);
+        let msg = g.test_act("march -11 0");
+        assert_eq!(stops(&msg), TRACK_STOP, "{msg}");
+        assert_eq!((places(&g)[0], g.active_ap()), (Hex::new(-2, 0), Some((1, 3))));
+        assert!(!msg.contains("Newest track"), "{msg}");
+    }
+}
+
+#[test]
+fn march_passes_the_old_trail_and_names_the_newest_track() {
+    let mut g = game_with_track(1, 0);
+    lay_trail(&mut g, 0);
+    let first = g.events().len();
+    let msg = g.test_act("march -12 0");
+    assert_eq!(stops(&msg), "the 3 rounds of the order are over", "{msg}");
+    assert!(msg.ends_with("AP 3/3. Newest track: (-10, 0) going W, before the landing."), "{msg}");
+    // The events of the tracks are as before: one for each newer track.
+    let found = |t: &&&str| t.starts_with("The squad finds tracks of the Brassback at ");
+    assert_eq!(g.test_event_texts()[first..].iter().filter(found).count(), 4);
+    // The next march sees no newer track.
+    let msg = g.test_act("march -12 0");
+    assert!(!msg.contains("Newest track") && !msg.contains(TRACK_STOP), "{msg}");
+}
+
+#[test]
+fn march_stops_at_the_first_track_from_after_the_landing() {
+    let mut g = game_with_track(1, 0);
+    lay_trail(&mut g, 1);
+    let msg = g.test_act("march -11 0");
+    assert_eq!((stops(&msg), places(&g)[0]), (TRACK_STOP, Hex::new(-2, 0)), "{msg}");
+    // The rest of this trail does not stop the next march.
+    let msg = g.test_act("march -11 0");
+    assert!(!msg.contains(TRACK_STOP) && msg.contains(" Newest track: (-10, 0) going W, "), "{msg}");
+}
+
+/// Ada learns a track of round 6 in round 6. The known one is 2 or 3 rounds old.
+#[test]
+fn march_stops_at_a_fresh_track_only_after_a_cold_one() {
+    let march = |known: u32| {
+        let mut g = game_with_track(6, known);
+        g.tracks.lay(Hex::new(-7, 0), Hex::new(-8, 0), 6);
+        g.test_act("march -2 0")
+    };
+    let warm = march(4);
+    assert!(!warm.contains(TRACK_STOP) && warm.contains(" Newest track: (-7, 0) going W, "), "{warm}");
+    let cold = march(3);
+    assert!(stops(&cold) == TRACK_STOP && !cold.contains("Newest track"), "{cold}");
+}
 #[test]
 fn march_rejections() {
     let reject = |g: &mut Game, action: &str, why: &str| {
@@ -283,6 +387,10 @@ fn march_rejections() {
     reject(&mut g, "march -3 0", "(-3, 0) is rock");
     g.test_set_terrain(Hex::new(-3, 0), Terrain::Ridge);
     reject(&mut g, "march -3 0", "(-3, 0) is a ridge");
+
+    let mut g = quiet_game();
+    wall(&mut g, Hex::new(-4, 0), Terrain::Rock);
+    reject(&mut g, "march -4 0", "no known way leads to (-4, 0)");
 
     let mut g = quiet_game();
     g.test_place(4, Hex::new(-5, 0));

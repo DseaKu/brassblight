@@ -50,10 +50,51 @@ fn a_unit_discards_only_with_an_awake_enemy_within_6_hexes() {
 
     let mut g = awake_enemy_at_distance(6);
     assert_eq!(g.hand_fate(3), HandFate::Discard);
-    assert!(g.action_notes()[0].starts_with("HAND NOTE: at end of turn these cards would be discarded: aim, jab"));
+    let why = "(Blightling f [9] is awake, 6 hexes away): aim, jab";
+    assert!(g.action_notes()[0].starts_with(&format!("HAND NOTE: at end of turn these cards would be discarded {why}")));
     g.test_act("end_turn");
     assert!(g.test_deck(1).hand.is_empty());
-    assert!(has_event(&g, "Ada discards the unplayed hand: aim, jab."));
+    assert!(has_event(&g, &format!("Ada discards the unplayed hand {why}.")));
+}
+
+#[test]
+fn a_discard_names_the_nearest_awake_enemy_in_sight() {
+    let why = |g: &Game| {
+        let mut g = g.test_clone();
+        let note = g.action_notes()[0].clone();
+        let note = note.strip_prefix("HAND NOTE: at end of turn these cards would be discarded ").unwrap().to_string();
+        g.test_act("end_turn");
+        let event = g.test_event_texts().into_iter().find_map(|t| t.strip_prefix("Ada discards the unplayed hand "));
+        let part = |t: &str| t.split_once("): ").unwrap().0.to_string() + ")";
+        assert_eq!(part(event.unwrap()), part(&note), "the note and the event name the same enemy");
+        part(&note)
+    };
+    let mut g = awake_enemy_at_distance(6);
+    assert_eq!(why(&g), "(Blightling f [9] is awake, 6 hexes away)");
+    // A nearer dormant enemy does not count, a nearer awake one does.
+    g.test_place(5, Hex::new(5, -5));
+    assert!(g.is_dormant(g.test_entity(5)) && g.in_sight(g.test_entity(5)));
+    assert_eq!(why(&g), "(Blightling f [9] is awake, 6 hexes away)");
+    g.test_wake(5);
+    assert_eq!(why(&g), "(Blightling b [5] is awake, 5 hexes away)");
+    // The same distance: the lowest id.
+    g.test_place(4, Hex::new(5, -4));
+    g.test_wake(4);
+    assert_eq!(why(&g), "(Blightling a [4] is awake, 5 hexes away)");
+    // An awake enemy next to Ada.
+    g.test_place(6, Hex::new(0, -1));
+    g.test_wake(6);
+    assert_eq!(why(&g), "(Blightling c [6] is awake, 1 hex away)");
+
+    // An awake enemy behind a rock, out of sight, is nearer than the one in sight.
+    let mut g = awake_enemy_at_distance(6);
+    g.test_place(4, Hex::new(5, 0));
+    g.test_wake(4);
+    for h in [Hex::new(2, 0), Hex::new(4, 0), Hex::new(4, 1), Hex::new(5, -1)] {
+        g.test_set_terrain(h, Terrain::Rock);
+    }
+    assert!(!g.in_sight(g.test_entity(4)) && !g.is_dormant(g.test_entity(4)));
+    assert_eq!(why(&g), "(Blightling f [9] is awake, 6 hexes away)");
 }
 
 #[test]

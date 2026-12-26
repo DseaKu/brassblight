@@ -262,9 +262,11 @@ or a ridge. When the way crosses unseen ground, the menu and the tooltip of the 
 
 `March` is next to `Go`. The whole squad walks toward the hex, each unit in its own turn, for up to 3 rounds: one unit onto
 the hex and the others next to it. It costs rounds, and so it costs mutation time. The menu has it only when no enemy is in
-sight, no unit is unstable, the active unit has no open mutation offer and the squad is not there already. It stops when
-something important happens, for example when an enemy comes into sight or when the squad finds newer tracks. The last
-events and the log then show `March toward (3, -2) stopped:` with the reasons. A right click never marches.
+sight, no unit is unstable, the active unit has no open mutation offer, the squad is not there already and known rock and
+ridges do not close every way. It stops when something important happens, for example when an enemy comes into sight or
+when the squad finds its first track or a fresh track after an old one. It passes the other tracks: then the end of the
+result names the newest one, for example `Newest track: (2, 3) going E, before the landing.` The last events and the log
+show `March toward (3, -2) stopped:` with the reasons. A right click never marches.
 
 Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
 example `3 AP lost` or `wakes an enemy`. `no extract after` means that the action uses the last AP and ends the turn on

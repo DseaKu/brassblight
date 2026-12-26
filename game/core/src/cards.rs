@@ -2,7 +2,7 @@
 //! draw pile, a hand and a discard pile. Enemies have no deck.
 //!
 //! - **Aim:** the unit's next attack, jab or harpoon in this turn gets `AIM_BONUS` to hit. Legal only
-//!   with `AIM_MIN_AP` AP or more and an enemy in sight.
+//!   with an enemy in sight and enough AP for a hit after it (`Deck::aim_min_ap`).
 //! - **Brace:** attacks on the unit get `BRACE_MODIFIER` to hit until its next turn starts.
 //! - **Jab:** an attack on an adjacent enemy for `JAB_DAMAGE`, with the normal hit chance.
 //! - **Harpoon** (only from a wreck): an attack on an enemy in sight within `HARPOON_RANGE` hexes for
@@ -26,6 +26,7 @@
 //! `Deck::items` and never in a pile: no rule discards them, and they do not count for the hand limit.
 //! Each play removes one use.
 
+use crate::game::Action;
 use crate::rng::Rng;
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -43,8 +44,10 @@ pub const HARPOON_DAMAGE: u32 = 4;
 pub const HARPOON_RANGE: u32 = 3;
 /// HP that a Patch gives, up to the max HP of the target.
 pub const PATCH_HP: u32 = 4;
-/// The AP a unit needs to play Aim: 1 for the card and at least 1 for a jab or harpoon after it.
-pub const AIM_MIN_AP: u32 = 2;
+/// The AP a unit needs to play Aim: for the card and for an attack after it.
+pub const AIM_ATTACK_AP: u32 = CARD_AP + Action::ATTACK_AP;
+/// The AP a unit with a jab or harpoon in the hand needs to play Aim: for the card and for this second card.
+pub const AIM_CARD_AP: u32 = 2 * CARD_AP;
 /// AP that a Surge gives in this turn. The AP can be above the max AP of the unit.
 pub const SURGE_AP: u32 = 2;
 /// Damage of a steam trap, also on the apex: a trap ignores the carapace.
@@ -157,7 +160,8 @@ impl Card {
         match self {
             Card::Aim => format!(
                 "aim ({cost} AP): +{AIM_BONUS} to hit on the next attack, jab or harpoon of this unit in this turn; \
-                 only with {AIM_MIN_AP} AP or more and an enemy in sight."
+                 only with an enemy in sight and {AIM_ATTACK_AP} AP or more ({AIM_CARD_AP} AP or more with a jab or \
+                 harpoon in the hand)."
             ),
             Card::Brace => {
                 format!("brace ({cost} AP): attacks on this unit get {BRACE_MODIFIER} to hit until its next turn starts.")
@@ -321,6 +325,17 @@ impl Deck {
     /// True when the unit can play `card`: an item with a use left, or a card in the hand.
     pub fn holds(&self, card: Card) -> bool {
         if card.is_item() { self.items.contains(&card) } else { self.hand.contains(&card) }
+    }
+
+    /// The card in the hand that can use an Aim for `CARD_AP` AP: a jab, else a harpoon.
+    pub fn aim_card(&self) -> Option<Card> {
+        [Card::Jab, Card::Harpoon].into_iter().find(|c| self.hand.contains(c))
+    }
+
+    /// The AP the unit needs to play Aim, so that it can pay for a hit after it. The one rule for the legal actions,
+    /// the reasons and the notes.
+    pub fn aim_min_ap(&self) -> u32 {
+        if self.aim_card().is_some() { AIM_CARD_AP } else { AIM_ATTACK_AP }
     }
 
     /// Takes a played `card` away: one use of an item, or a card of the hand (to the discard pile).

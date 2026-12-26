@@ -18,7 +18,7 @@ use crate::ai;
 use crate::apex::{self, APEX_GLYPH, APEX_ID, Apex, ApexSign, ApexState};
 use crate::cache::{self, CACHE_GLYPH, Cache, CacheContent, Perk, Perks, perk_keys};
 use crate::cards::{
-    self, AIM_BONUS, AIM_MIN_AP, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
+    self, AIM_BONUS, BRACE_MODIFIER, Card, DECK_CYCLE_TEXT, DISCARD_RANGE, Deck, HAND_SIZE, HARPOON_DAMAGE,
     HARPOON_RANGE, ItemUses, JAB_DAMAGE, LEAP_DISTANCE, PATCH_HP, SURGE_AP, TRAP_DAMAGE, card_keys, item_text,
 };
 use crate::cue::{Cue, CueUnit};
@@ -31,7 +31,7 @@ use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bon
 use crate::pod::{self, POD_BIO, POD_GLYPH, POD_MUTATION, Pod};
 use crate::report::{Fate, UnitReport};
 use crate::rng::Rng;
-use crate::track::{self, TRACK_GLYPH, TRACKS_SHOWN, Track, Tracks};
+use crate::track::{self, TRACK_COLD_ROUNDS, TRACK_GLYPH, TRACKS_SHOWN, Track, Tracks};
 use crate::trap::{TRAP_GLYPH, Trap};
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
 use crate::wreck::{self, SALVAGE_CARDS, WRECK_GLYPH, Wreck};
@@ -551,8 +551,8 @@ struct MarchWatch {
     damage_taken: [u32; 3],
     /// Ids of the squad units that are not unstable.
     stable: Vec<u32>,
-    /// The order of the newest known track of the apex (`Tracks::newest_known`).
-    newest_track: u32,
+    /// The newest known track of the apex (`Tracks::newest_known`).
+    newest_track: Option<Track>,
     /// The number of cues so far.
     cues: usize,
 }
@@ -2232,6 +2232,7 @@ impl Game {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
         let fate = self.hand_fate(self.vitals(e).ap);
+        let threat = self.discard_reason(e);
         let unused = {
             let mut v = self.world.get_mut::<Vitals>(e).expect("vitals");
             let unused = v.ap;
@@ -2258,7 +2259,7 @@ impl Game {
             _ => Vec::new(),
         };
         if !discarded.is_empty() {
-            self.log(format!("{name} discards the unplayed hand: {}.", card_keys(&discarded)));
+            self.log(format!("{name} discards the unplayed hand{threat}: {}.", card_keys(&discarded)));
         } else if let Some(kept) = self.deck(e).filter(|_| fate != HandFate::Discard).map(|d| d.hand.clone())
             && !kept.is_empty()
         {
@@ -2288,8 +2289,23 @@ impl Game {
     /// True when an awake enemy in sight of the squad is within `DISCARD_RANGE` of unit `e`. Only these
     /// enemies make a squad unit discard its unplayed hand: a dormant or roaming enemy does not attack.
     fn awake_enemy_near(&self, e: Entity) -> bool {
+        self.nearest_awake_enemy(e).is_some_and(|(d, _)| d <= DISCARD_RANGE)
+    }
+
+    /// The awake enemy in sight of the squad that is nearest to unit `e` (tie: lowest id), with its distance.
+    fn nearest_awake_enemy(&self, e: Entity) -> Option<(i32, Entity)> {
         let here = self.pos(e);
-        self.awake_enemies_in_sight().any(|x| self.pos(x).distance(here) <= DISCARD_RANGE)
+        self.awake_enemies_in_sight()
+            .map(|x| (self.pos(x).distance(here), x))
+            .min_by_key(|(d, x)| (*d, self.unit(*x).id))
+    }
+
+    /// ` (Blightling c [6] is awake, 4 hexes away)`: why unit `e` discards its hand (`HandFate::Discard`), with a space
+    /// at the start. Empty without an awake enemy in sight.
+    fn discard_reason(&self, e: Entity) -> String {
+        self.nearest_awake_enemy(e).map_or(String::new(), |(d, x)| {
+            format!(" ({} is awake, {d} hex{} away)", self.label(x), if d == 1 { "" } else { "es" })
+        })
     }
 
     /// Lowers AP of `e` by `cost`. Returns the AP left.
@@ -2748,11 +2764,14 @@ impl Game {
                         if deck.aimed {
                             reasons.push(format!("{name} is already aimed"));
                         }
-                        if (card.ap_cost()..AIM_MIN_AP).contains(&ap) {
-                            reasons.push(format!(
-                                "{name} has {ap} AP, aim needs {AIM_MIN_AP} or more: it ends with the turn, so AP for an \
-                                 attack, jab or harpoon must be left after it"
-                            ));
+                        let min_ap = deck.aim_min_ap();
+                        if (card.ap_cost()..min_ap).contains(&ap) {
+                            reasons.push(match deck.aim_card() {
+                                Some(hit) => format!("{name} has {ap} AP: aim and a {hit} need {min_ap}"),
+                                None => format!(
+                                    "{name} has {ap} AP: aim and an attack need {min_ap}, and {name} holds no jab or harpoon"
+                                ),
+                            });
                         }
                         if !self.enemy_in_sight() {
                             reasons.push("aim needs an enemy in sight".to_string());
@@ -3601,6 +3620,20 @@ impl Game {
         }
     }
 
+    /// True when the squad knows that no squad unit can walk to the hex `to`, which is not known to be blocked itself, or
+    /// to a hex next to it. Only known rock and known ridges block; units do not, because they can move away. Unseen
+    /// hexes are open.
+    fn march_cut_off(&self, to: Hex) -> bool {
+        let open = |h: Hex| self.fog.sight(h) == Sight::Unseen || (self.map.is_passable(h) && !self.map.is_high(h));
+        // One search from the target for all units. A unit can stand on a ridge and walk down from it, so the search
+        // must only come next to the unit.
+        let reached = self.map.bfs(to, open);
+        !self.squad().into_iter().any(|e| {
+            let here = self.pos(e);
+            here == to || here.neighbors().iter().any(|n| reached.contains_key(n))
+        })
+    }
+
     /// Why a `march` to `to` is not possible now, one text for each failed check. Empty when it is possible. It reads
     /// no unseen terrain and no unit out of sight.
     fn march_problems(&self, to: Hex) -> Vec<String> {
@@ -3613,6 +3646,9 @@ impl Game {
             return vec![format!("{name} cannot march")];
         }
         let mut problems: Vec<String> = self.known_block(to).into_iter().collect();
+        if problems.is_empty() && self.march_cut_off(to) {
+            problems.push(format!("no known way leads to {to}"));
+        }
         let foes: Vec<String> = self.enemies_in_sight().into_iter().map(|x| self.label(x)).collect();
         if !foes.is_empty() {
             problems.push(format!("a march needs quiet ground, and an enemy is in sight: {}", foes.join(", ")));
@@ -3660,6 +3696,11 @@ impl Game {
             newest_track: self.tracks.newest_known(),
             cues: self.cues.len(),
         }
+    }
+
+    /// The reason of a `march` that stops for tracks (`Tracks::has_fresh_news`).
+    fn track_stop(&self) -> String {
+        format!("the squad found newer tracks of the {}", self.apex_name())
     }
 
     /// The events since `before` that stop a `march` to `to`. No enemy was in sight then. An enemy that came into sight
@@ -3711,9 +3752,9 @@ impl Game {
                 why.push(format!("{name} is unstable now"));
             }
         }
-        // The same rule as the event in `learn_tracks`.
-        if self.apex_alive && !self.apex_in_sight() && self.tracks.newest_known() > before.newest_track {
-            why.push(format!("the squad found newer tracks of the {}", self.apex_name()));
+        // Stricter than the event in `learn_tracks`: only for fresh news.
+        if self.apex_alive && !self.apex_in_sight() && self.tracks.has_fresh_news(before.newest_track, self.round) {
+            why.push(self.track_stop());
         }
         why.extend(self.known_block(to));
         if self.gathered_at(to) {
@@ -3727,9 +3768,9 @@ impl Game {
     /// the enemy turns after it (`perform`). It stops at each reason of `march_stops`, at the turn of a unit with an open
     /// mutation offer, after `MARCH_ROUNDS` rounds, after a round in which no unit can get closer, and, when `to` is in
     /// the landing zone, when a unit there has 0 AP and an open turn for `extract`. Logs and returns the summary: the
-    /// reasons come first, because the window cuts a long text.
+    /// reasons come first, because the window cuts a long text. Newer tracks that did not stop the march are at the end.
     fn march(&mut self, to: Hex) -> String {
-        let (first_round, blight) = (self.round, self.blight);
+        let (first_round, blight, first_track) = (self.round, self.blight, self.tracks.newest_known());
         // The turns in a row that ended because their unit could not get closer.
         let mut stuck = 0;
         let stops = loop {
@@ -3784,6 +3825,10 @@ impl Game {
             msg += &format!(". Now: {name}, AP {ap}/{max_ap}");
         }
         msg += ".";
+        let newer = self.tracks.newer_than(first_track);
+        if let Some(t) = newer.filter(|_| self.apex_alive && !stops.contains(&self.track_stop())) {
+            msg += &format!(" Newest track: {} going {}, {}.", t.pos, t.direction, track::age_text(t.round, self.round));
+        }
         self.log(msg.clone());
         msg
     }
@@ -3965,7 +4010,7 @@ impl Game {
     /// open offer), moves, climbs, mines
     /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab,
     /// harpoon and patch, each by target id), `salvage` (squad only, on a wreck that is not salvaged),
-    /// `extract` (squad only, on the landing zone), `end_turn`. Aim needs `AIM_MIN_AP` AP and an enemy
+    /// `extract` (squad only, on the landing zone), `end_turn`. Aim needs `Deck::aim_min_ap` AP and an enemy
     /// in sight. Moves, climbs and mines follow `Hex::neighbors` order. Squad attacks, jabs and
     /// harpoons need an enemy in sight. Flanks go through the flanked enemies by id and, for each, through its `Hex::neighbors` in order; each
     /// destination is listed once. Empty when the game is over.
@@ -4033,7 +4078,7 @@ impl Game {
                 }
                 let targets = match card {
                     Card::Aim => {
-                        if !deck.aimed && ap >= AIM_MIN_AP && self.enemy_in_sight() {
+                        if !deck.aimed && ap >= deck.aim_min_ap() &&self.enemy_in_sight() {
                             out.push(Action::Play { card, target: None });
                         }
                         continue;
@@ -4394,9 +4439,9 @@ impl Game {
     /// Warnings for the LEGAL ACTIONS text of the active squad unit, one line each (no newline).
     /// Empty when the game is over, for enemies, and when no awake enemy is in sight.
     ///
-    /// - `HAND NOTE: at end of turn these cards would be discarded: aim, jab (jab needs an adjacent
-    ///   enemy)`: when its turn would end now with the hand discarded (see `HandFate`). Lists the
-    ///   whole hand; the parentheses name cards that cannot be played now, and why. A second pair of
+    /// - `HAND NOTE: at end of turn these cards would be discarded (Blightling c [6] is awake, 4 hexes away): aim, jab
+    ///   (jab needs an adjacent enemy)`: when its turn would end now with the hand discarded (see `HandFate`). Names
+    ///   the nearest awake enemy in sight. Lists the whole hand; the parentheses after it name cards that cannot be played now, and why. A second pair of
     ///   parentheses says that the cards are kept with fewer AP left, when that is true this turn.
     /// - `NOTE: 1 AP left; an attack costs 2. Cards that cost 1 AP: jab, aim.`: when it has AP left,
     ///   but fewer than `Action::ATTACK_AP`. The cards are the different cards in its hand that its
@@ -4429,7 +4474,10 @@ impl Game {
                         Some(format!("leap needs a free seen hex exactly {LEAP_DISTANCE} hexes away"))
                     }
                     Card::Aim if deck.aimed => Some("aim is already active".to_string()),
-                    Card::Aim if ap < AIM_MIN_AP => Some(format!("aim needs {AIM_MIN_AP} AP")),
+                    Card::Aim if ap < deck.aim_min_ap() => Some(match deck.aim_card() {
+                        Some(hit) => format!("aim and a {hit} need {} AP", deck.aim_min_ap()),
+                        None => format!("aim and an attack need {} AP", deck.aim_min_ap()),
+                    }),
                     Card::Brace if deck.braced => Some("brace is already active".to_string()),
                     _ if ap < card.ap_cost() => Some(format!("{card} costs {} AP", card.ap_cost())),
                     _ => None,
@@ -4448,7 +4496,8 @@ impl Game {
                 )
             };
             notes.push(format!(
-                "HAND NOTE: at end of turn these cards would be discarded: {}{why}{keep}",
+                "HAND NOTE: at end of turn these cards would be discarded{}: {}{why}{keep}",
+                self.discard_reason(me),
                 card_keys(&deck.hand)
             ));
         }
@@ -4457,7 +4506,7 @@ impl Game {
             let mut by_cost: std::collections::BTreeMap<u32, Vec<&str>> = std::collections::BTreeMap::new();
             // Aim is left out: it is not legal with so few AP.
             let min_ap = |c: &Card| match c {
-                Card::Aim => AIM_MIN_AP,
+                Card::Aim => deck.aim_min_ap(),
                 _ => c.ap_cost(),
             };
             for card in deck.hand.iter().filter(|c| ap >= min_ap(c)) {
@@ -5623,9 +5672,12 @@ impl Game {
              march q r = go for the whole squad, turn after turn, for up to {MARCH_ROUNDS} rounds (each unit walks in its \
              own turn with the path rules of go, then its turn ends and the enemies act as always; one unit walks onto the \
              hex and the others next to it, also when a squad unit stands on it already; a march costs rounds, and so it \
-             costs mutation time; it needs no enemy in sight, no unstable unit and no open offer of the active unit; it \
+             costs mutation time; it needs no enemy in sight, no unstable unit, no open offer of the active unit and a way \
+             to the hex that known rock and known ridges do not close; it \
              stops when an enemy comes into sight, when the {apex_name} starts hunting, when a unit loses HP, gets a \
-             mutation level or becomes unstable, when the squad finds newer tracks or arrives, when the target turns out \
+             mutation level or becomes unstable, when the squad finds its first track, or a track from after the landing \
+             while its newest known track is from before the landing or {TRACK_COLD_ROUNDS} or more rounds old (other newer \
+             tracks do not stop it: the result names the newest one), when the squad arrives, when the target turns out \
              to be rock or a ridge, at the turn of a unit with an open offer, when no unit can get closer, and at 0 AP on \
              the landing zone when the target is there; it never attacks, plays, searches or extracts; not in the actions \
              list); \
@@ -6358,6 +6410,9 @@ mod tests {
         g.test_wake(9);
         assert!(g.awake_enemy_in_sight());
     }
+
+    /// Why Ada discards her hand after `enemy_in_sight_far`.
+    const F_IS_AWAKE: &str = "(Blightling f [9] is awake, 5 hexes away)";
 
     /// The turn-order line of a text view.
     fn turn_order_line(text: &str) -> &str {
@@ -7768,7 +7823,7 @@ mod tests {
         // The unplayed card went to the discard pile at the end of the turn, after the played one.
         assert_eq!(pile_sizes(&g, 1), (0, 4, 2));
         assert_eq!(g.test_deck(1).discard, [card, kept]);
-        let discard_event = format!("Ada discards the unplayed hand: {kept}.");
+        let discard_event = format!("Ada discards the unplayed hand (Blightling a [4] is awake, 1 hex away): {kept}.");
         assert!(g.test_event_texts().contains(&discard_event.as_str()), "{:?}", g.test_event_texts());
 
         // Cog and Brask end their turns; round 2 starts with Blightling a, then Ada.
@@ -7787,7 +7842,7 @@ mod tests {
         assert_eq!(pile_sizes(&g, 3), (0, 4, 2));
         assert_eq!(pile_sizes(&g, 2), (0, 4, 2));
         assert!(g.test_event_texts().iter().any(|t| t.starts_with("Cog draws ")));
-        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Cog discards the unplayed hand: ")));
+        assert!(g.test_event_texts().iter().any(|t| t.starts_with("Cog discards the unplayed hand (Blightling ")));
     }
 
     #[test]
@@ -9161,7 +9216,7 @@ mod tests {
         assert_eq!(msg, "Ada ends the turn (3 AP unused, lost).");
         let texts: Vec<&str> = g.events()[first..].iter().map(|e| e.text.as_str()).collect();
         assert_eq!(texts[0], "Ada ends the turn (3 AP unused, lost).");
-        assert_eq!(texts[1], "Ada discards the unplayed hand: brace, brace.");
+        assert_eq!(texts[1], format!("Ada discards the unplayed hand {F_IS_AWAKE}: brace, brace."));
         assert_eq!(pile_sizes(&g, 1), (0, 4, 2));
         assert_eq!(g.test_deck(1).discard, [Brace, Brace]);
         // The discard happens before the next unit's turn starts.
@@ -9242,7 +9297,8 @@ mod tests {
         g.test_act("play brace");
         g.test_force_rolls(&[99]);
         g.act(&Action::EndTurn).unwrap(); // Ada; then Blightling b attacks Ada.
-        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: jab."));
+        let discard = "Ada discards the unplayed hand (Blightling b [5] is awake, 1 hex away): jab.";
+        assert!(g.test_event_texts().contains(&discard));
         let d = g.test_deck(1);
         assert!(d.braced);
         assert!(d.hand.is_empty());
@@ -10534,7 +10590,7 @@ mod tests {
         g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
         g.test_act("play aim");
         g.test_act("end_turn");
-        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: jab."));
+        assert!(g.test_event_texts().contains(&format!("Ada discards the unplayed hand {F_IS_AWAKE}: jab.").as_str()));
         assert!(!g.test_event_texts().iter().any(|t| t.starts_with("Ada keeps")));
         assert_eq!(pile_sizes(&g, 1), (0, 2, 2));
     }
@@ -10756,11 +10812,14 @@ mod tests {
         g.test_set_hand(1, &[Aim, Jab]);
         assert_eq!(
             g.action_notes(),
-            ["HAND NOTE: at end of turn these cards would be discarded: aim, jab (jab needs an adjacent enemy)"]
+            [format!(
+                "HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: aim, jab (jab needs an adjacent enemy)"
+            )]
         );
         // Exactly the cards in hand, in hand order.
         g.test_set_hand(1, &[Brace, Aim]);
-        assert_eq!(g.action_notes(), ["HAND NOTE: at end of turn these cards would be discarded: brace, aim"]);
+        let note = format!("HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim");
+        assert_eq!(g.action_notes(), [note]);
         // An empty hand: no HAND NOTE.
         g.test_set_hand(1, &[]);
         assert!(g.action_notes().is_empty());
@@ -10782,7 +10841,7 @@ mod tests {
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[0].starts_with("HAND NOTE: "), "{notes:?}");
         // Aim is not legal with 1 AP: the NOTE does not list it, and the HAND NOTE says why.
-        assert!(notes[0].contains("aim needs 2 AP"), "{notes:?}");
+        assert!(notes[0].contains("aim and a jab need 2 AP"), "{notes:?}");
         assert_eq!(notes[1], "NOTE: 1 AP left; an attack costs 2. Cards that cost 1 AP: jab.");
         assert_eq!(Action::ATTACK_AP, 2);
         assert!(Card::ALL.iter().all(|c| c.ap_cost() == cards::CARD_AP));
@@ -10836,7 +10895,13 @@ mod tests {
         assert!(g.awake_enemy_at_turn_start);
         g.test_set_ap(1, 1);
         g.test_act("end_turn");
-        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: aim, jab."));
+        assert!(ada_discards(&g, "Blightling a [4]", "aim, jab"), "{:?}", g.test_event_texts());
+    }
+
+    /// True when an event says that Ada discards `cards` because `enemy` is awake, at any distance.
+    fn ada_discards(g: &Game, enemy: &str, cards: &str) -> bool {
+        let (start, end) = (format!("Ada discards the unplayed hand ({enemy} is awake, "), format!(" away): {cards}."));
+        g.test_event_texts().iter().any(|t| t.starts_with(&start) && t.ends_with(&end))
     }
 
     #[test]
@@ -10853,7 +10918,7 @@ mod tests {
         // Spend AP down to 1 with no card played: the hand is still discarded.
         g.test_set_ap(1, 1);
         g.test_act("end_turn");
-        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: aim, jab."));
+        assert!(ada_discards(&g, "Blightling f [9]", "aim, jab"), "{:?}", g.test_event_texts());
         assert!(!g.test_event_texts().iter().any(|t| t.contains("at the start of the turn): aim, jab")));
     }
 
@@ -10954,7 +11019,7 @@ mod tests {
         assert!(g.awake_enemy_at_turn_start);
         g.test_set_piles(1, &[Jab, Brace], &[Aim, Jab], &[]);
         g.test_act("end_turn");
-        assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: aim, jab."));
+        assert!(ada_discards(&g, "Blightling f [9]", "aim, jab"), "{:?}", g.test_event_texts());
         assert!(!g.test_event_texts().iter().any(|t| t.starts_with("Ada keeps")));
     }
 
@@ -11343,12 +11408,14 @@ mod tests {
     fn aim_warns_when_too_few_ap_are_left_for_an_attack() {
         let mut g = open_game();
         g.test_place(4, Hex::new(-4, 0));
-        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
         let warning = format!("[AP after this card: 1; attack costs {}]", Action::ATTACK_AP);
-        // 2 AP: aim leaves 1 AP, too few for an attack.
+        // 2 AP: aim leaves 1 AP, too few for an attack. It is legal only with a jab or harpoon.
         g.test_set_ap(1, 2);
+        g.test_set_hand(1, &[Card::Aim, Card::Jab]);
         let aim = info_for(&g, "play aim");
         assert!(aim.description.ends_with(&format!(" {warning}")), "{}", aim.description);
+        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
+        assert!(!action_texts(&g).contains(&"play aim".to_string()));
         assert!(!info_for(&g, "play brace").description.contains("[AP after"), "brace never warns");
         // 3 AP: aim leaves 2 AP, enough for an attack.
         g.test_set_ap(1, 3);
@@ -11831,7 +11898,9 @@ mod tests {
         // 1 AP left after the card and no target: the range warning only.
         g.test_place(4, Hex::new(-5, 0));
         g.test_set_ap(1, 2);
+        g.test_set_hand(1, &[Card::Aim, Card::Jab]);
         assert!(aim(&g).ends_with(note) && !aim(&g).contains("[AP after"), "{}", aim(&g));
+        g.test_set_hand(1, &[Card::Aim, Card::Brace]);
         // 4 AP pay for aim, one step and an attack: the warning names the move. Aim stays legal.
         g.test_set_ap(1, 4);
         let first = " [no target in range now: aim ends with this turn, so move into range first]";
@@ -11865,12 +11934,17 @@ mod tests {
         assert_eq!((g.hand_fate(2), g.hand_fate(1)), (HandFate::Discard, HandFate::KeepNewSight));
         assert_eq!(
             g.action_notes(),
-            [format!("HAND NOTE: at end of turn these cards would be discarded: brace, aim{keep}")]
+            [format!(
+                "HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim (aim and an attack \
+                 need 3 AP){keep}"
+            )]
         );
         // An awake enemy at the turn start: Discard at any AP, no keep sentence.
         g.test_set_awake_enemy_at_turn_start(true);
+        g.test_set_ap(1, 3);
         assert_eq!(g.hand_fate(1), HandFate::Discard);
-        assert_eq!(g.action_notes(), ["HAND NOTE: at end of turn these cards would be discarded: brace, aim"]);
+        let note = format!("HAND NOTE: at end of turn these cards would be discarded {F_IS_AWAKE}: brace, aim");
+        assert_eq!(g.action_notes(), [note]);
     }
 
     #[test]

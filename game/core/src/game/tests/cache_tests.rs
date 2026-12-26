@@ -227,7 +227,7 @@ fn items_stay_at_the_end_of_a_turn_after_a_salvage_and_at_the_start_of_the_next_
     g.test_set_awake_enemy_at_turn_start(true);
     assert_eq!(info_for(&g, "end_turn").warning.as_deref(), Some("2 AP unused, lost; unplayed cards discarded: harpoon, harpoon"));
     g.test_act("end_turn");
-    assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand: harpoon, harpoon."));
+    assert!(g.test_event_texts().contains(&"Ada discards the unplayed hand (Blightling a [4] is awake, 3 hexes away): harpoon, harpoon."));
     assert_eq!(g.test_deck(1).items, items);
     // The start of the next turn, with a hand above the limit.
     let mut g = open_game();
@@ -441,11 +441,12 @@ fn the_warnings_name_the_loss() {
     let text = "3 AP unused, lost; unplayed cards discarded: brace, jab";
     assert_eq!(warning(&g, "end_turn").as_deref(), Some(text));
     assert_eq!(warning(&g, "play brace"), None);
-    // Aim with a target in range has no warning; with 2 AP it has one.
-    g.test_set_hand(1, &[Card::Aim]);
+    // Aim with a target in range has no warning; with 2 AP (only legal with a jab or harpoon) it has one.
+    g.test_set_hand(1, &[Card::Aim, Card::Jab]);
     assert_eq!(warning(&g, "play aim"), None);
     g.test_set_ap(1, 2);
     assert_eq!(warning(&g, "play aim").as_deref(), Some("[AP after this card: 1; attack costs 2]"));
+    g.test_set_hand(1, &[Card::Aim]);
     // Salvage discards the hand.
     g.wrecks = vec![Wreck { pos: HERE, content: Card::Harpoon, salvaged: false }];
     assert_eq!(warning(&g, "salvage").as_deref(), Some("discard the hand (aim)"));

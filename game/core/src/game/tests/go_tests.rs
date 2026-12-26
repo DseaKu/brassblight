@@ -257,7 +257,8 @@ fn salvage_warns_only_without_ap_and_with_a_discard() {
         // The end of the turn does what the warning says.
         g.test_act("salvage");
         if ap == 1 {
-            let lost = g.test_event_texts().contains(&"Ada discards the unplayed hand: patch, patch.");
+            let text = "Ada discards the unplayed hand (Blightling a [4] is awake, 5 hexes away): patch, patch.";
+            let lost = g.test_event_texts().contains(&text);
             assert_eq!(lost, warns, "{case}");
         }
     }
