@@ -1684,15 +1684,19 @@ impl Game {
     /// in 2 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)`; from `TURN_LIMIT` on: `mutation 16, turns in 1 round (unstable,
     /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
     /// `; Regrowth is off`. An open offer adds the number of bonuses that the unit can choose now, one
-    /// after the other: `, 2 bonuses to choose`. Empty for enemies.
-    fn mutation_text(&self, e: Entity) -> String {
+    /// after the other: `, 2 bonuses to choose`. At the top level: `(level 3 of 3)`. With `brief` the clock is
+    /// `turns in 10 rounds at the latest`. Empty for enemies.
+    fn mutation_text(&self, e: Entity, brief: bool) -> String {
         let Some(value) = self.mutation(e) else {
             return String::new();
         };
         let level = mutation::level_for(value);
         // At the limit a kill or a pod makes no difference.
-        let clock =
-            if value < TURN_LIMIT { ", counting only the blight: each kill or pod makes it shorter" } else { "" };
+        let clock = match (value < TURN_LIMIT, brief) {
+            (false, _) => "",
+            (true, true) => " at the latest",
+            (true, false) => ", counting only the blight: each kill or pod makes it shorter",
+        };
         let turns = match self.turns_in(e).unwrap_or(0) {
             0 => "turns in this round".to_string(),
             1 => format!("turns in 1 round{clock}"),
@@ -1708,10 +1712,10 @@ impl Game {
         };
         if value < MUTATION_LIMIT {
             let next = mutation::next_level_at(value).map_or_else(
-                || format!("all {} bonus levels reached", MUTATION_LEVELS.len()),
-                |at| format!("next at {at}"),
+                || format!(" of {}", MUTATION_LEVELS.len()),
+                |at| format!(", next at {at}"),
             );
-            return format!("mutation {value}/{TURN_LIMIT}, {turns} (level {level}, {next}{choose})");
+            return format!("mutation {value}/{TURN_LIMIT}, {turns} (level {level}{next}{choose})");
         }
         let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
         let when = if value < TURN_LIMIT { TURN_LIMIT.to_string() } else { "the start of its next turn".to_string() };
@@ -1914,13 +1918,21 @@ impl Game {
     /// `BLIGHT 8/15 (rises each round; mutation of a squad unit = blight + 2 per own kill + 3 per absorbed pod; a
     /// unit turns into an enemy at mutation 15)`. Before the first rise: `BLIGHT 0/15 (starts to rise in round 6, then rises each
     /// round; ...)`. Or `BLIGHT 15/15 (limit reached: each squad unit turns into an enemy at the start
-    /// of its turn)` at the limit.
-    fn blight_text(&self) -> String {
+    /// of its turn)` at the limit. With `brief`: `BLIGHT 0/15 (rises from round 6)`, `BLIGHT 8/15`, and the same
+    /// warning at the limit.
+    fn blight_text(&self, brief: bool) -> String {
         if self.blight >= TURN_LIMIT {
             format!(
                 "BLIGHT {}/{TURN_LIMIT} (limit reached: each squad unit turns into an enemy at the start of its turn)",
                 self.blight
             )
+        } else if brief {
+            let start = if self.blight == 0 {
+                format!(" (rises from round {})", MUTATION_PER_ROUND_AFTER + 1)
+            } else {
+                String::new()
+            };
+            format!("BLIGHT {}/{TURN_LIMIT}{start}", self.blight)
         } else {
             let start = if self.blight == 0 {
                 format!("starts to rise in round {}, then ", MUTATION_PER_ROUND_AFTER + 1)
@@ -2096,7 +2108,7 @@ impl Game {
         // TURN_LIMIT (so `blight_for_round(round)`). No randomness.
         if self.round > MUTATION_PER_ROUND_AFTER && self.blight < TURN_LIMIT {
             self.blight += 1;
-            self.log(format!("The blight grows: {}.", self.blight_text()));
+            self.log(format!("The blight grows: {}.", self.blight_text(false)));
             // The blight is part of the mutation of each squad unit.
             for e in self.units.clone() {
                 self.update_mutation_level(e);
@@ -2303,9 +2315,12 @@ impl Game {
     /// ` (Blightling c [6] is awake, 4 hexes away)`: why unit `e` discards its hand (`HandFate::Discard`), with a space
     /// at the start. Empty without an awake enemy in sight.
     fn discard_reason(&self, e: Entity) -> String {
-        self.nearest_awake_enemy(e).map_or(String::new(), |(d, x)| {
-            format!(" ({} is awake, {d} hex{} away)", self.label(x), if d == 1 { "" } else { "es" })
-        })
+        self.nearest_awake_enemy(e).map_or(String::new(), |near| format!(" ({})", self.awake_text(near)))
+    }
+
+    /// `Blightling c [6] is awake, 4 hexes away`, for a result of `nearest_awake_enemy`.
+    fn awake_text(&self, (d, x): (i32, Entity)) -> String {
+        format!("{} is awake, {d} hex{} away", self.label(x), if d == 1 { "" } else { "es" })
     }
 
     /// Lowers AP of `e` by `cost`. Returns the AP left.
@@ -3026,6 +3041,17 @@ impl Game {
 
     fn can_repair(&self, e: Entity) -> bool {
         self.repair_problems(e).is_empty()
+    }
+
+    /// `NOTE: no repair: Brassback [10] is awake, 4 hexes away.`: when an awake enemy is the only reason why squad
+    /// unit `e` cannot repair (it has lost HP and has the AP). It names the same enemy as `discard_reason`.
+    fn no_repair_note(&self, e: Entity) -> Option<String> {
+        let v = self.vitals(e);
+        if v.ap < REPAIR_AP || v.hp >= self.stats(e).max_hp {
+            return None;
+        }
+        let near = self.nearest_awake_enemy(e).filter(|(d, _)| *d <= DISCARD_RANGE)?;
+        Some(format!("NOTE: no repair: {}.", self.awake_text(near)))
     }
 
     /// The most HP that one repair of unit `e` gives.
@@ -4271,20 +4297,20 @@ impl Game {
                 let mut description = match &a {
                     Action::Move { to } => {
                         let t = self.map.get(*to).expect("tile");
-                        format!("Move to the adjacent hex {to} ({t:?}). Arguments are absolute target coordinates.")
+                        format!("Move to the adjacent hex {to} ({t:?}).")
                     }
                     Action::Climb { to } => format!(
                         "Climb onto the ridge at {to}: high ground, {HEIGHT_BONUS:+} to hit units below, \
-                         -{HEIGHT_BONUS} for units below to hit this unit. Arguments are absolute target coordinates."
+                         -{HEIGHT_BONUS} for units below to hit this unit."
                     ),
                     Action::Mine { at } => format!(
                         "Mine the rock at {at}: it becomes scrub (passable, cover {COVER_SCRUB} for a unit on it), \
-                         {:+} squad mineral. Arguments are absolute target coordinates.",
+                         {:+} squad mineral.",
                         Self::MINERALS_PER_ROCK
                     ),
                     Action::Flank { to } => format!(
                         "Flank: dash {FLANK_DISTANCE} hexes via {} to {to} and end next to {}. Squad attacks on a \
-                         flanked enemy get flank {FLANK_BONUS:+}. Arguments are absolute target coordinates.",
+                         flanked enemy get flank {FLANK_BONUS:+}.",
                         self.flank_via(me, *to).expect("a legal flank has a via hex"),
                         self.flank_targets_text(me, *to)
                     ),
@@ -4348,27 +4374,22 @@ impl Game {
                             now + POD_MUTATION
                         )
                     }
-                    Action::Repair => format!(
-                        "Repair {}: {:+} HP (HP {}/{} now).",
-                        self.label(me),
-                        self.repair_gain(me),
-                        self.vitals(me).hp,
-                        self.stats(me).max_hp
-                    ),
+                    Action::Repair => {
+                        let (hp, gain) = (self.vitals(me).hp, self.repair_gain(me));
+                        format!("Repair {}: restore {gain} HP ({hp} -> {}).", self.label(me), hp + gain)
+                    }
                     Action::Play { card, .. } => {
                         mark = self.later_attack_warning(me, *card);
                         card.rules_text()
                     }
                     Action::PlaceTrap { at } => format!(
                         "Place a steam trap at {at}: the first enemy that completes a move to this hex or next to it \
-                         takes {TRAP_DAMAGE} damage (also under a carapace) and its turn ends. Arguments are absolute \
-                         target coordinates."
+                         takes {TRAP_DAMAGE} damage (also under a carapace) and its turn ends."
                     ),
                     Action::Leap { to } => {
                         let t = self.map.get(*to).expect("tile");
                         format!(
-                            "Leap to the hex {to} ({t:?}), {LEAP_DISTANCE} hexes away. The hex between does not matter. \
-                             Arguments are absolute target coordinates."
+                            "Leap to the hex {to} ({t:?}), {LEAP_DISTANCE} hexes away. The hex between does not matter."
                         )
                     }
                     Action::Mutate { bonus } => {
@@ -4446,6 +4467,7 @@ impl Game {
     /// - `NOTE: 1 AP left; an attack costs 2. Cards that cost 1 AP: jab, aim.`: when it has AP left,
     ///   but fewer than `Action::ATTACK_AP`. The cards are the different cards in its hand that its
     ///   AP can pay, by their real cost. When the hand would be kept, the line says so.
+    /// - `NOTE: no repair: Brassback [10] is awake, 4 hexes away.`: see `no_repair_note`.
     pub fn action_notes(&self) -> Vec<String> {
         if self.outcome.is_some() || !self.awake_enemy_in_sight() {
             return Vec::new();
@@ -4532,6 +4554,7 @@ impl Game {
             }
             notes.push(line);
         }
+        notes.extend(self.no_repair_note(me));
         notes
     }
 
@@ -5030,20 +5053,24 @@ impl Game {
     }
 
     /// The THREATS section of the text view: a header and one line per enemy in sight (or a line
-    /// that no enemy is in sight). Empty when the game is over.
-    fn threats_text(&self) -> String {
+    /// that no enemy is in sight). `brief` shortens only the header. Empty when the game is over.
+    fn threats_text(&self, brief: bool) -> String {
         if self.outcome.is_some() {
             return String::new();
         }
         let threats = self.threats();
-        let mut out = format!(
-            "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit \
-             in its range with the highest hit chance, tie: lowest HP, then lowest id; with AP for both, it first \
-             moves 1 hex (never a climb) when that gives a higher hit chance, or the same chance on a lower-HP unit; \
-             (lethal) = one hit takes all HP of the unit; enemy move = {} AP, enemy attack = {} AP)\n",
-            Action::MOVE_AP,
-            Action::ATTACK_AP
-        );
+        let mut out = if brief {
+            "THREATS (next enemy attacks if no unit moves first):\n".to_string()
+        } else {
+            format!(
+                "THREATS (each enemy's attack on its next turn if no unit moves first; an enemy attacks the squad unit \
+                 in its range with the highest hit chance, tie: lowest HP, then lowest id; with AP for both, it first \
+                 moves 1 hex (never a climb) when that gives a higher hit chance, or the same chance on a lower-HP unit; \
+                 (lethal) = one hit takes all HP of the unit; enemy move = {} AP, enemy attack = {} AP)\n",
+                Action::MOVE_AP,
+                Action::ATTACK_AP
+            )
+        };
         let lethal = |enemy: Entity, unit: Entity| if self.is_lethal(enemy, unit) { " (lethal)" } else { "" };
         // A turned pilot with Steam Heart or boiler (4 or 5 AP): the plan shows only its first attack.
         let max_ap = |e: Entity| self.stats(e).max_ap;
@@ -5614,21 +5641,23 @@ impl Game {
     /// Text view for AI agents and humans in a terminal: the first line, the ENEMIES line, the
     /// rules (`rules_text`), then the state that changes during play (`play_text`).
     pub fn render_text(&self) -> String {
-        self.head_text() + &self.rules_text() + &self.play_text()
+        self.head_text(false) + &self.rules_text() + &self.play_text(false)
     }
 
     /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING, APEX,
     /// BLIGHT, TURNING, MUTATION and Goal lines), for the result of each action: the first line, the
     /// ENEMIES line, the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, APEX
     /// SIGN, TRACKS, the map and the LANDING ZONE line, then `Rules: call observe.`.
-    /// Every line that changes during play is the same as in `render_text`.
+    /// It is the brief mode: the fixed explanations inside the state are shorter too (headers, legend, turn
+    /// order, mutation clock), and map rows with nothing seen are left out. All values, warnings and other lines
+    /// are the same as in `render_text`.
     pub fn render_text_compact(&self) -> String {
-        self.head_text() + &self.play_text() + "Rules: call observe.\n"
+        self.head_text(true) + &self.play_text(true) + "Rules: call observe.\n"
     }
 
     /// The first line (round, active unit, AP, piles, kills, blight; or GAME OVER), the ENEMIES line and
-    /// the PLANET line.
-    fn head_text(&self) -> String {
+    /// the PLANET line. `brief` shortens the BLIGHT part (`blight_text`).
+    fn head_text(&self, brief: bool) -> String {
         let mut out = String::new();
         if let Some(outcome) = self.outcome {
             let title = outcome.to_string().to_uppercase();
@@ -5648,7 +5677,7 @@ impl Game {
                 self.stats(a).max_ap,
                 self.kills,
                 self.apex_state().name(),
-                self.blight_text()
+                self.blight_text(brief)
             );
         }
         out += &self.enemies_line();
@@ -5752,21 +5781,21 @@ impl Game {
 
     /// The part of `render_text` that changes during play: the turn order, UNITS, blight warnings,
     /// minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, TRACKS, the map and the LANDING ZONE line.
-    fn play_text(&self) -> String {
-        let apex_name = self.apex_name();
+    /// `brief` leaves out the fixed explanations and the map rows with nothing seen.
+    fn play_text(&self, brief: bool) -> String {
         let active = self.outcome.is_none().then(|| self.active_unit());
         let mut out = String::new();
-        out += &self.turn_order_text();
+        out += &self.turn_order_text(brief);
         out += "\n";
 
-        out += &format!("UNITS ({SPEED_RULE})\n");
+        out += &if brief { "UNITS\n".to_string() } else { format!("UNITS ({SPEED_RULE})\n") };
         for e in self.units.iter().filter(|e| self.in_sight(**e)) {
             let u = self.unit(*e);
             let s = self.stats(*e);
             let v = self.vitals(*e);
             let mark = match u.faction {
-                Faction::Squad if Some(*e) == active => format!("  {} <- active", self.mutation_text(*e)),
-                Faction::Squad => format!("  {}", self.mutation_text(*e)),
+                Faction::Squad if Some(*e) == active => format!("  {} <- active", self.mutation_text(*e, brief)),
+                Faction::Squad => format!("  {}", self.mutation_text(*e, brief)),
                 Faction::Enemy => format!("  {}", self.statuses(*e).join(", ")),
             };
             // Padded columns: Faction (Debug) and Hex (Display) ignore width flags, so format them first.
@@ -5833,13 +5862,15 @@ impl Game {
         for line in self.blight_warning_lines() {
             out += &format!("{line}\n");
         }
-        out += &format!(
-            "SQUAD MATERIALS: {} (not used in this fight; they go to the ship when at least 1 unit extracts; an \
-             escape alone or a DEFEAT loses them)\n",
-            self.materials
-        );
+        let use_note = if brief {
+            ""
+        } else {
+            " (not used in this fight; they go to the ship when at least 1 unit extracts; an escape alone or a DEFEAT \
+             loses them)"
+        };
+        out += &format!("SQUAD MATERIALS: {}{use_note}\n", self.materials);
         // What each enemy in sight will attack next; nothing when the game is over.
-        out += &self.threats_text();
+        out += &self.threats_text(brief);
         // Signs of hidden enemies nearby; no line when there are none.
         out += &self.signs_text();
         // When there are no signs: the nearest hidden enemy.
@@ -5859,8 +5890,61 @@ impl Game {
         // The steam traps; no line without one.
         out += &self.traps_text();
 
-        out += "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
-                the first glyph of a row is the first q listed)\n";
+        out += &if brief { self.legend_brief() } else { self.legend_full(active) };
+        out += "Neighbors of (q, r): (q+1, r) (q-1, r) (q, r-1) (q+1, r-1) (q, r+1) (q-1, r+1)\n";
+        let rad = self.map.radius;
+        let width = (4 * rad + 1) as usize;
+        for r in -rad..=rad {
+            let mut row = vec![' '; width];
+            let q_min = (-rad).max(-r - rad);
+            let q_max = rad.min(-r + rad);
+            let mut drawn: Option<(i32, i32)> = None;
+            for q in q_min..=q_max {
+                let x = (2 * q + r + 2 * rad) as usize;
+                row[x] = self.map_glyph(Hex::new(q, r));
+                if row[x] != ' ' {
+                    drawn = Some(drawn.map_or((q, q), |(first, _)| (first, q)));
+                }
+            }
+            let line: String = row.into_iter().collect();
+            // The q range of the drawn (not blank) hexes, so counting 2 characters per q from the
+            // first glyph gives the q of every hex in the row.
+            let suffix = match drawn {
+                Some((first, last)) => format!("(q {first}..{last} drawn)"),
+                None if brief => continue,
+                None => "(nothing seen)".to_string(),
+            };
+            out += &format!("  r={r:>3} | {}  {suffix}\n", line.trim_end());
+        }
+        out += &self.landing_text();
+        out
+    }
+
+    /// The MAP header and one short line with the name of each glyph of `map_glyph`, for the brief mode.
+    fn legend_brief(&self) -> String {
+        format!(
+            "\nMAP (axial q, r; 2 characters per hex)\n\
+             Legend: {} plain  {} scrub  {} ridge  {} rock  1-3 squad  a-f enemies  X Y Z turned pilots  \
+             {APEX_GLYPH} {}  L landing zone  {WRECK_GLYPH} wreck  {CACHE_GLYPH} supply cache  {POD_GLYPH} blight pod  \
+             {TRAP_GLYPH} steam trap  {TRACK_GLYPH} apex track; remembered: {} plain  {} scrub  {} ridge  {} rock\n",
+            Terrain::Plain.glyph(),
+            Terrain::Scrub.glyph(),
+            Terrain::Ridge.glyph(),
+            Terrain::Rock.glyph(),
+            self.apex_name(),
+            Terrain::Plain.remembered_glyph(),
+            Terrain::Scrub.remembered_glyph(),
+            Terrain::Ridge.remembered_glyph(),
+            Terrain::Rock.remembered_glyph()
+        )
+    }
+
+    /// The MAP header, the Legend line and the Fog line with their explanations. `active` is the active unit.
+    fn legend_full(&self, active: Option<Entity>) -> String {
+        let apex_name = self.apex_name();
+        let mut out = "\nMAP (axial coordinates; each row is one r value, columns are q; each hex is 2 characters wide; \
+                       the first glyph of a row is the first q listed)\n"
+            .to_string();
         out += &format!(
             "Legend: . plain   \" scrub (cover: {COVER_SCRUB}% to hit a unit on it)   ^ ridge (high ground, \
              enter with climb)   # rock (blocked)   1-3 squad units (by id)   a-f enemies in sight (a = id 4, \
@@ -5882,31 +5966,6 @@ impl Game {
             Terrain::Ridge.remembered_glyph(),
             Terrain::Rock.remembered_glyph()
         );
-        out += "Neighbors of (q, r): (q+1, r) (q-1, r) (q, r-1) (q+1, r-1) (q, r+1) (q-1, r+1)\n";
-        let rad = self.map.radius;
-        let width = (4 * rad + 1) as usize;
-        for r in -rad..=rad {
-            let mut row = vec![' '; width];
-            let q_min = (-rad).max(-r - rad);
-            let q_max = rad.min(-r + rad);
-            let mut drawn: Option<(i32, i32)> = None;
-            for q in q_min..=q_max {
-                let x = (2 * q + r + 2 * rad) as usize;
-                row[x] = self.map_glyph(Hex::new(q, r));
-                if row[x] != ' ' {
-                    drawn = Some(drawn.map_or((q, q), |(first, _)| (first, q)));
-                }
-            }
-            let line: String = row.into_iter().collect();
-            // The q range of the drawn (not blank) hexes, so counting 2 characters per q from the
-            // first glyph gives the q of every hex in the row.
-            let suffix = match drawn {
-                Some((first, last)) => format!("(q {first}..{last} drawn)"),
-                None => "(nothing seen)".to_string(),
-            };
-            out += &format!("  r={r:>3} | {}  {suffix}\n", line.trim_end());
-        }
-        out += &self.landing_text();
         out
     }
 
@@ -5927,8 +5986,9 @@ impl Game {
     /// ...) | note`: the rest of the round from the active unit on, then the units that already
     /// acted this round and the units after the active one, each in turn order. An empty list is
     /// left out; with both empty there are no parentheses. Hidden enemies are `unknown enemy`.
+    /// `brief` leaves out `still to act` (the list shows these units already) and the note.
     /// Ends with a newline. Empty when the game is over.
-    fn turn_order_text(&self) -> String {
+    fn turn_order_text(&self, brief: bool) -> String {
         if self.outcome.is_some() {
             return String::new();
         }
@@ -5945,13 +6005,13 @@ impl Game {
         if !done.is_empty() {
             parts.push(format!("acted: {}", done.join(" > ")));
         }
-        if !rest.is_empty() {
+        if !rest.is_empty() && !brief {
             parts.push(format!("still to act: {}", rest.join(" > ")));
         }
         if !parts.is_empty() {
             line += &format!(" ({})", parts.join("; "));
         }
-        if self.order.iter().any(|e| !self.in_sight(*e)) {
+        if !brief && self.order.iter().any(|e| !self.in_sight(*e)) {
             // Worded so that it never contains the name of a Blightling ("Blightling a" ...).
             line += " | unknown enemy = a hidden enemy; it acts at this place";
         }
@@ -6620,7 +6680,8 @@ mod tests {
         let g = Game::new(1);
         let info = g.legal_actions().into_iter().find(|a| a.action.starts_with("move")).expect("a move");
         assert!(info.description.starts_with("Move to the adjacent hex ("));
-        assert!(info.description.ends_with("). Arguments are absolute target coordinates."));
+        // The header of the list says once that the coordinates are absolute.
+        assert!(g.legal_actions().iter().all(|a| !a.description.contains("absolute")));
     }
 
     #[test]
@@ -8440,7 +8501,7 @@ mod tests {
         assert_eq!(
             info.description,
             "Climb onto the ridge at (1, -1): high ground, +15 to hit units below, -15 for units below to hit this \
-             unit. Arguments are absolute target coordinates."
+             unit."
         );
 
         // A ridge with a unit on it is no climb.
@@ -8947,8 +9008,7 @@ mod tests {
         assert_eq!((info.ap_cost, info.hit_chance), (1, None));
         assert_eq!(
             info.description,
-            "Mine the rock at (1, -1): it becomes scrub (passable, cover -25 for a unit on it), +1 squad mineral. \
-             Arguments are absolute target coordinates."
+            "Mine the rock at (1, -1): it becomes scrub (passable, cover -25 for a unit on it), +1 squad mineral."
         );
 
         // Mining uses no rng: the next value is the same before and after.
@@ -9400,7 +9460,7 @@ mod tests {
 
     const FLANK_2_M1_DESCRIPTION: &str = "Flank: dash 2 hexes via (1, 0) to (2, -1) and end next to Blightling a [4] \
                                           (already next to it: Brask [2]). Squad attacks on a flanked enemy get flank \
-                                          +10. Arguments are absolute target coordinates.";
+                                          +10.";
 
     #[test]
     fn parse_flank() {
@@ -9472,7 +9532,7 @@ mod tests {
         assert_eq!(
             info_for(&g, "flank 1 1").description,
             "Flank: dash 2 hexes via (1, 0) to (1, 1) and end next to Blightling a [4] (already next to it: Brask \
-             [2]). Squad attacks on a flanked enemy get flank +10. Arguments are absolute target coordinates."
+             [2]). Squad attacks on a flanked enemy get flank +10."
         );
         assert!(FLANK_2_M1_DESCRIPTION.contains(&format!("flank {FLANK_BONUS:+}.")));
         // Neither the moves nor the attack changed: Ada can still step onto (1, 0) or shoot a.
@@ -11158,18 +11218,139 @@ mod tests {
             assert!(full.lines().any(|l| l.starts_with(prefix)), "{prefix} in full");
             assert!(!compact.lines().any(|l| l.starts_with(prefix)), "{prefix} in compact");
         }
-        assert_eq!(compact.lines().next(), full.lines().next());
         assert!(compact.starts_with("ROUND 1 | active unit: "), "{compact}");
-        for part in ["\nENEMIES: ", "\nUNITS (", "\nTHREATS (", "\nWRECKS: ", "\nMAP (", "\n  r=  0 | ", "\nTurn order "] {
+        for part in ["\nENEMIES: ", "\nUNITS", "\nTHREATS (", "\nWRECKS: ", "\nMAP (", "\n  r=  0 | ", "\nTurn order "] {
             assert!(compact.contains(part) && full.contains(part), "{part}");
         }
         assert!(compact.ends_with("\nRules: call observe.\n"), "{compact}");
-        // All other lines are the same as in the full text, in the same order.
+        // Without the rules, the full text is exactly the two parts that the brief mode shortens.
         let kept: Vec<&str> = full.lines().filter(|l| !rules.iter().any(|p| l.starts_with(p))).collect();
-        let mut compact_lines: Vec<&str> = compact.lines().collect();
-        assert_eq!(compact_lines.pop(), Some("Rules: call observe."));
-        assert_eq!(compact_lines, kept);
-        assert!(compact.len() < full.len());
+        let state = g.head_text(false) + &g.play_text(false);
+        assert_eq!(state.lines().collect::<Vec<_>>(), kept);
+    }
+
+    #[test]
+    fn the_brief_state_is_shorter() {
+        for seed in 1..=10 {
+            let g = Game::new(seed);
+            let full = (g.head_text(false) + &g.play_text(false)).chars().count();
+            let brief = g.render_text_compact().chars().count();
+            assert!(brief + 1500 <= full, "seed {seed}: {brief}, {full}");
+        }
+    }
+
+    /// Only the lines with a fixed explanation differ between the two modes.
+    #[test]
+    fn the_brief_state_has_the_same_values() {
+        // A new game; a game with an awake and a dormant enemy, a bonus, an offer, items, a trap and tracks; the
+        // blight near its limit; a finished game.
+        let mut busy = Game::new(1);
+        busy.test_clear_map();
+        busy.test_place(4, Hex::new(-2, 0));
+        busy.test_wake(4);
+        busy.test_place(5, Hex::new(5, -5));
+        busy.test_set_dormant(5);
+        busy.test_set_hp(2, 3);
+        busy.test_set_blight(6);
+        let ada = busy.test_entity(1);
+        busy.update_mutation_level(ada);
+        let key = busy.offer(ada)[0];
+        busy.test_act(&format!("mutate {key}"));
+        busy.traps.push(Trap { pos: Hex::new(3, 2), owner: 1,owner_name: "Ada".to_string() });
+        let mut late = Game::new(2);
+        late.test_set_blight(14);
+        let mut over = Game::new(3);
+        for _ in 0..3 {
+            over.test_act("extract");
+        }
+        assert!(over.outcome().is_some());
+
+        let changed = ["ROUND ", "Turn order ", "UNITS", "SQUAD MATERIALS: ", "THREATS (", "MAP (", "Legend: ", "Fog: "];
+        let same = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|l| !changed.iter().any(|p| l.starts_with(p)) && !l.ends_with("(nothing seen)"))
+                .map(|l| l.replace(", counting only the blight: each kill or pod makes it shorter", " at the latest"))
+                .collect()
+        };
+        for g in [&Game::new(1), &busy, &late, &over] {
+            let full = g.head_text(false) + &g.play_text(false);
+            let brief = g.head_text(true) + &g.play_text(true);
+            assert_eq!(same(&brief), same(&full));
+            assert!(!brief.contains("(nothing seen)") && !brief.contains("counting only"), "{brief}");
+            // The values in the changed lines.
+            let line = |text: &str, prefix: &str| {
+                text.lines().find(|l| l.starts_with(prefix)).map(str::to_string).unwrap_or_default()
+            };
+            let first = |text: &str| line(text, "ROUND ").split(" (").next().unwrap().to_string();
+            assert_eq!(first(&brief), first(&full));
+            assert_eq!(line(&brief, "SQUAD MATERIALS: "), line(&full, "SQUAD MATERIALS: ").split(" (").next().unwrap());
+            let list = |text: &str| line(text, "Turn order ").split(" (acted: ").next().unwrap().to_string();
+            assert!(list(&full).starts_with(list(&brief).split(" (still").next().unwrap()), "{brief}");
+        }
+        // Each kind of line is there.
+        let brief = busy.render_text_compact();
+        for part in ["  bonuses: ", "| offer: ", "\nBLIGHT WARNING: ", "\nAPEX SIGN: ", "\nTRAPS: ", " will ", ": dormant,"] {
+            let text = if part.contains("WARNING") { late.render_text_compact() } else { brief.clone() };
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_brief_state_has_short_headers() {
+        let mut g = Game::new(1);
+        let text = g.render_text_compact();
+        assert!(text.lines().next().unwrap().ends_with(" | APEX roaming | BLIGHT 0/15 (rises from round 6)"), "{text}");
+        for part in [
+            "\nUNITS\n",
+            "  mutation 0/15, turns in 19 rounds at the latest (level 0, next at 3) <- active\n",
+            "\nSQUAD MATERIALS: minerals 0, bio material 0, apex parts 0\n",
+            "\nTHREATS (next enemy attacks if no unit moves first):\n",
+            "\n\nMAP (axial q, r; 2 characters per hex)\nLegend: ",
+            "\nNeighbors of (q, r): (q+1, r) ",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        g.test_act("end_turn");
+        let text = g.render_text_compact();
+        assert_eq!(
+            turn_order_line(&text),
+            "Turn order (next to act first): * Cog [3] > unknown enemy > unknown enemy > Brask [2] > unknown enemy \
+             > unknown enemy > unknown enemy (acted: unknown enemy > Ada [1] > unknown enemy)"
+        );
+        g.test_set_blight(5);
+        assert!(g.render_text_compact().lines().next().unwrap().ends_with(" | BLIGHT 5/15"));
+        // The warning at the limit stays.
+        g.test_set_blight(TURN_LIMIT);
+        assert!(g.render_text_compact().lines().next().unwrap().contains(" | BLIGHT 15/15 (limit reached: "));
+    }
+
+    #[test]
+    fn the_brief_legend_names_every_glyph() {
+        for planet in Planet::ALL {
+            let g = Game::on_planet(1, planet, &Game::basic_squad());
+            let text = g.render_text_compact();
+            let legend = text.lines().find(|l| l.starts_with("Legend: ")).unwrap();
+            let apex = format!("{APEX_GLYPH} {}", planet.apex().name);
+            let sites = [
+                format!("{WRECK_GLYPH} wreck"),
+                format!("{CACHE_GLYPH} supply cache"),
+                format!("{POD_GLYPH} blight pod"),
+                format!("{TRAP_GLYPH} steam trap"),
+                format!("{TRACK_GLYPH} apex track"),
+            ];
+            let terrain = [Terrain::Plain, Terrain::Scrub, Terrain::Ridge, Terrain::Rock]
+                .iter()
+                .flat_map(|t| [format!("{} {}", t.glyph(), t.name()), format!("{} {}", t.remembered_glyph(), t.name())]);
+            let units = ["1-3 squad", "a-f enemies", "X Y Z turned pilots", "L landing zone"].map(str::to_string);
+            for part in terrain.chain(sites).chain(units).chain([apex]) {
+                assert!(format!("{legend} ").contains(&format!(" {part}")), "{part}: {legend}");
+            }
+            // Each unit has one of these glyphs.
+            for e in &g.units {
+                assert!("123abcdefA".contains(g.glyph(*e)));
+            }
+            assert!(legend.len() < 300, "{legend}");
+        }
     }
 
     #[test]
@@ -11862,7 +12043,7 @@ mod tests {
         let compact = g.render_text_compact();
         let lines: Vec<&str> = compact.lines().collect();
         let at = lines.iter().position(|l| l.starts_with("LANDING ZONE: ")).unwrap();
-        assert!(lines[at - 1].starts_with("  r= 12 | "), "{compact}");
+        assert!(lines[at - 1].starts_with("  r="), "{compact}");
         g.test_place(1, Hex::new(-3, 0));
         assert_eq!(
             lines_with(&g, "LANDING ZONE"),

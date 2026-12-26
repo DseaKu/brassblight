@@ -482,3 +482,5 @@
 {"cycle":0,"ts":1798257105,"type":"run_start"}
 {"cycle":48,"session_reset":1798268400,"session_util":0.77,"ts":1798257106,"type":"usage","week_reset":1798513200,"week_util":0.85}
 {"cycle":48,"label":"cycle-start","message":"session usage 77% + about 19% for a cycle > threshold 85%","seconds":11414,"ts":1798257106,"type":"limit_wait"}
+{"cycle":48,"session_reset":1798286400,"session_util":0.0,"ts":1798268522,"type":"usage","week_reset":1798513200,"week_util":0.85}
+{"cycle":48,"ts":1798268522,"type":"cycle_start"}

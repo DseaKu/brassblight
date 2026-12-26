@@ -443,9 +443,9 @@ fn state_and_rules_show_the_mutation() {
     // At level 3 (the last bonus level), then unstable, then at the turn limit and above.
     g.test_set_blight(5);
     let shows = |g: &Game, text: &str| assert!(line(g, 3).contains(text), "{text}: {}", line(g, 3));
-    shows(&g, "mutation 9/15, turns in 6 rounds, counting only the blight: each kill or pod makes it shorter (level 3, all 3 bonus levels reached)");
+    shows(&g, "mutation 9/15, turns in 6 rounds, counting only the blight: each kill or pod makes it shorter (level 3 of 3)");
     g.test_set_blight(7);
-    shows(&g, "mutation 11/15, turns in 4 rounds, counting only the blight: each kill or pod makes it shorter (level 3, all 3 bonus levels reached)");
+    shows(&g, "mutation 11/15, turns in 4 rounds, counting only the blight: each kill or pod makes it shorter (level 3 of 3)");
     g.test_set_blight(9);
     shows(&g, "mutation 13, turns in 2 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)");
     // Regrowth is off from mutation 12 on.

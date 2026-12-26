@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-26 08:02 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0048, session usage 77% + about 19% for a cycle > threshold 85%; waiting until 2026-12-26 08:02 (since 04:51)
+🟢 **RUNNING**: cycle 0048, builder (since 08:02, 0 min)
 
 **Next step:** Slice 28: short `act` results and rejections, and four unclear lines
 
-**This run:** started 2026-12-26 04:51, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
+**This run:** started 2026-12-26 04:51, 0 cycles finished, usage $0.00 of $40, time 3 h 10 min of 8 h.  
 **Today:** usage $26.42.  
-**Subscription:** session 77% (resets 2026-12-26 08:00, threshold 85%), week 85% (resets 2026-12-29 04:00, threshold 90%). Measured 04:51.
+**Subscription:** session 0% (resets 2026-12-26 13:00, threshold 85%), week 85% (resets 2026-12-29 04:00, threshold 90%). Measured 08:02.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0048 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0048 | 2026-12-26 08:02 | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
 | 0047 | 2026-12-26 04:21 | 30 min | ok | $2.71 (1x) | $1.83 | $0.72 | **$5.26** | Slice 28: short `act` results and rejections, and four unclear lines |
 | 0046 | 2026-12-26 03:59 | 21 min | ok | $5.39 (1x) | $1.29 | $0.46 | **$7.13** | Slice 27: `march` passes old tracks, `aim` cannot be wasted, discards say why |
 | 0045 | 2026-12-26 03:24 | 35 min | ok | $4.88 (1x) | $1.19 | $0.55 | **$6.62** | Slice 26: `march`, a travel order for the whole squad through quiet ground |
