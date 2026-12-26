@@ -354,7 +354,7 @@ fn the_hunt_of_an_apex_out_of_sight_has_the_reason_and_no_position() {
 fn steam_heart_says_when_its_two_effects_start() {
     assert_eq!(
         Bonus::Heart.effect(),
-        "+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes \
-         from the next round)"
+        "+1 max AP (UNITS shows it at once; the unit gets the extra AP from its next turn); -2 speed at once (speed \
+         sets only the turn order, which changes from the next round)"
     );
 }

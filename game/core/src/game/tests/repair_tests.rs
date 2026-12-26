@@ -47,7 +47,7 @@ fn repair_restores_hp_and_costs_ap() {
     assert_eq!((Action::Repair.to_string(), Action::Repair.ap_cost()), ("repair".to_string(), REPAIR_AP));
     let info = info_for(&g, "repair");
     assert_eq!((info.ap_cost, info.hit_chance), (REPAIR_AP, None));
-    assert_eq!(info.description, format!("Repair Ada [1]: +{REPAIR_HP} HP (HP 2/10 now)."));
+    assert_eq!(info.description, format!("Repair Ada [1]: restore {REPAIR_HP} HP (2 -> {}); max HP 10.", 2 + REPAIR_HP));
     let rng = g.rng.clone().next_u64();
     let msg = g.test_act("repair");
     assert_eq!(msg, format!("Ada repairs itself: +{REPAIR_HP} HP. Ada HP {}/10. AP left: {}.", 2 + REPAIR_HP, 3 - REPAIR_AP));
@@ -59,7 +59,7 @@ fn repair_restores_hp_and_costs_ap() {
 #[test]
 fn repair_does_not_go_above_max_hp() {
     let mut g = damaged_ada(9);
-    assert_eq!(info_for(&g, "repair").description, "Repair Ada [1]: +1 HP (HP 9/10 now).");
+    assert_eq!(info_for(&g, "repair").description, "Repair Ada [1]: restore 1 HP (9 -> 10); max HP 10.");
     assert!(g.test_act("repair").starts_with("Ada repairs itself: +1 HP. Ada HP 10/10."));
     assert_eq!(hp(&g, 1), 10);
 }
@@ -105,6 +105,43 @@ fn a_dormant_enemy_does_not_stop_a_repair() {
     assert!(can_repair(&g));
     g.test_act("repair");
     assert_eq!(hp(&g, 1), 2 + REPAIR_HP);
+}
+
+/// The notes about a missing `repair`.
+fn repair_notes(g: &Game) -> Vec<String> {
+    g.action_notes().into_iter().filter(|n| n.starts_with("NOTE: no repair")).collect()
+}
+
+#[test]
+fn a_note_names_the_awake_enemy_that_stops_a_repair() {
+    for distance in [5, 6] {
+        let g = enemy_at_distance(distance, true);
+        assert_eq!(repair_notes(&g), [format!("NOTE: no repair: Blightling f [9] is awake, {distance} hexes away.")]);
+    }
+    // The nearest awake enemy, as in the discard line.
+    let mut g = enemy_at_distance(6, true);
+    g.test_place(8, Hex::new(-4, 0));
+    g.test_wake(8);
+    g.test_make_active(1);
+    assert_eq!(repair_notes(&g), ["NOTE: no repair: Blightling e [8] is awake, 4 hexes away."]);
+    assert_eq!(g.discard_reason(g.test_entity(1)), " (Blightling e [8] is awake, 4 hexes away)");
+}
+
+#[test]
+fn no_repair_note_without_a_repair_that_only_an_enemy_stops() {
+    // The repair is legal: the enemy is far away or dormant.
+    for g in [enemy_at_distance(7, true), enemy_at_distance(6, false), damaged_ada(2)] {
+        assert!(can_repair(&g) && repair_notes(&g).is_empty(), "{:?}", g.action_notes());
+    }
+    // Full HP, or too few AP.
+    let mut g = enemy_at_distance(6, true);
+    g.test_set_hp(1, 10);
+    assert!(repair_notes(&g).is_empty(), "{:?}", g.action_notes());
+    let mut g = enemy_at_distance(6, true);
+    g.test_set_ap(1, REPAIR_AP - 1);
+    assert!(repair_notes(&g).is_empty(), "{:?}", g.action_notes());
+    g.test_set_ap(1, REPAIR_AP);
+    assert_eq!(repair_notes(&g).len(), 1);
 }
 
 /// The rule is about enemies in sight: a hidden one changes nothing, also not the text.

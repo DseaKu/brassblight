@@ -98,11 +98,10 @@ pub fn label(action: &Action) -> String {
 
 /// The description of the core without the parts for the text mode.
 pub fn detail_text(info: &ActionInfo) -> String {
-    let text = info.description.replace(" Arguments are absolute target coordinates.", "");
     // The rules text of a card starts with its command: `aim (1 AP): ...`.
-    match text.split_once(" AP): ") {
+    match info.description.split_once(" AP): ") {
         Some((head, rest)) if info.action.starts_with("play ") && head.len() < 24 => rest.to_string(),
-        _ => text,
+        _ => info.description.clone(),
     }
 }
 

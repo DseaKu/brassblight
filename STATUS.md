@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-26 09:41 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0048, session usage 77% + about 19% for a cycle > threshold 85%; waiting until 2026-12-26 08:02 (since 04:51)
+🟢 **RUNNING**: cycle 0048, commit (since 09:41, 0 min)
 
-**Next step:** Slice 28: short `act` results and rejections, and four unclear lines
+**Next step:** Slice 29: choose a mutation bonus when it appears
 
-**This run:** started 2026-12-26 04:51, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
-**Today:** usage $26.42.  
-**Subscription:** session 77% (resets 2026-12-26 08:00, threshold 85%), week 85% (resets 2026-12-29 04:00, threshold 90%). Measured 04:51.
+**This run:** started 2026-12-26 09:24, 1 cycles finished, usage $4.87 of $40, time 18 min of 8 h.  
+**Today:** usage $31.29.  
+**Subscription:** session 27% (resets 2026-12-26 13:00, threshold 85%), week 88% (resets 2026-12-29 04:00, threshold 90%). Measured 09:41.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0048 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0048 | 2026-12-26 09:24 | 18 min | ok | $3.62 (1x) | $0.71 | $0.54 | **$4.87** | Slice 29: choose a mutation bonus when it appears |
 | 0047 | 2026-12-26 04:21 | 30 min | ok | $2.71 (1x) | $1.83 | $0.72 | **$5.26** | Slice 28: short `act` results and rejections, and four unclear lines |
 | 0046 | 2026-12-26 03:59 | 21 min | ok | $5.39 (1x) | $1.29 | $0.46 | **$7.13** | Slice 27: `march` passes old tracks, `aim` cannot be wasted, discards say why |
 | 0045 | 2026-12-26 03:24 | 35 min | ok | $4.88 (1x) | $1.19 | $0.55 | **$6.62** | Slice 26: `march`, a travel order for the whole squad through quiet ground |
@@ -31,7 +31,7 @@ _Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-26 | 4 | $26.42 | 1 h 52 min | 3 h 10 min |
+| 2026-12-26 | 5 | $31.29 | 2 h 11 min | 3 h 10 min |
 | 2026-12-25 | 6 | $59.07 | 3 h 40 min | 7 h 35 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
@@ -45,13 +45,13 @@ _Updated 2026-12-26 04:51 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 26 | $166.54 | 61% | 18 min |
+| builder | claude-opus-5-6 / medium | 27 | $170.16 | 61% | 18 min |
 | builder | not recorded (before the ledger) | 3 | $21.75 | 8% | 16 min |
 | builder | opus / medium | 3 | $13.83 | 5% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 26 | $16.04 | 6% | 2 min |
+| logic-lead | claude-sonnet-5-6 / high | 27 | $16.59 | 6% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 5% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 0% | 2 min |
-| player | haiku / low | 116 | $34.76 | 13% | 2 min |
+| player | haiku / low | 120 | $35.47 | 13% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 1% | 1 min |
 
 ---

@@ -123,14 +123,15 @@ fn a_veteran_has_2_more_max_hp() {
 #[test]
 fn a_mechanic_repairs_6_hp() {
     let mut g = game_with(Model::Strider, Some(Trait::Mechanic), &[]);
-    let legend = |g: &Game| g.render_text_compact().lines().find(|l| l.starts_with("Legend: ")).unwrap().to_string();
+    let legend = |g: &Game| g.render_text().lines().find(|l| l.starts_with("Legend: ")).unwrap().to_string();
     assert_eq!(g.snapshot()["repair"]["hp"], 6);
     assert!(legend(&g).contains("repair (2 AP, +6 HP for the active unit itself)"), "{}", legend(&g));
     g.test_set_hp(1, 2);
-    assert_eq!(info_for(&g, "repair").description, "Repair Ada [1]: +6 HP (HP 2/10 now).");
+    assert_eq!(info_for(&g, "repair").description, "Repair Ada [1]: restore 6 HP (2 -> 8); max HP 10.");
     assert!(g.test_act("repair").contains("+6 HP. Ada HP 8/10"));
     // Not above the max HP.
     g.test_set_ap(1, 3);
+    assert_eq!(info_for(&g, "repair").description, "Repair Ada [1]: restore 2 HP (8 -> 10); max HP 10.");
     assert!(g.test_act("repair").contains("+2 HP. Ada HP 10/10"));
     // The state shows the value of the active unit: another unit restores 4 HP.
     g.test_make_active(2);
@@ -167,11 +168,14 @@ fn an_open_offer_shows_the_number_of_bonuses_to_choose() {
     g.test_set_blight(9);
     g.update_mutation_level(ada);
     for left in [", 3 bonuses to choose)", ", 2 bonuses to choose)", ", 1 bonus to choose)"] {
-        let text = format!("mutation 9/15, turns in 6 rounds, counting only the blight: each kill or pod makes it shorter (level 3, all 3 bonus levels reached{left}");
+        let text = format!("mutation 9/15, turns in 6 rounds, counting only the blight: each kill or pod makes it shorter (level 3 of 3{left}");
         assert!(line(&g).contains(&text), "{text}: {}", line(&g));
+        let brief = format!("  mutation 9/15, turns in 6 rounds at the latest (level 3 of 3{left}");
+        assert!(g.render_text_compact().contains(&brief), "{brief}");
         choose(&mut g);
     }
-    assert!(line(&g).contains(", counting only the blight: each kill or pod makes it shorter (level 3, all 3 bonus levels reached) "), "{}", line(&g));
+    assert!(line(&g).contains(", counting only the blight: each kill or pod makes it shorter (level 3 of 3) "), "{}", line(&g));
+    assert!(g.render_text_compact().contains("  mutation 9/15, turns in 6 rounds at the latest (level 3 of 3) "));
     // Also for an unstable unit.
     let mut g = game_with(Model::Strider, None, &[]);
     g.test_set_blight(13);

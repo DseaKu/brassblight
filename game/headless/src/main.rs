@@ -30,17 +30,18 @@ const SESSION_OVER: &str = "SESSION OVER: the limit for this session is reached.
 const RECENT_EVENTS: usize = 15;
 
 /// The MCP `instructions` string for player agents.
-const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game. The session starts on the ship, and 'launch' starts the expedition. The campaign has two phases: ship and expedition. ON THE SHIP you pay for mech upgrades, new mechs and new pilots with materials (minerals, bio material, apex parts); a new campaign has 4 minerals and 2 bio material. 'analyse <minerals|bio|apex>' unlocks research; 'research <plating|lens|piston|piercer|escape|springs|seismograph>' unlocks the upgrade; 'fit <key> <unit id>' (1 mineral) puts it on one mech (2 slots for each mech, no upgrade two times on one mech). Each analysis and each research works once. plating = +3 max HP, lens = +5 to hit on attack, jab and harpoon, piston = +1 damage on the basic attack, piercer = the attacks of this mech ignore 1 carapace point of the apex, escape = the escape device: the action 'escape' in an expedition, one use (needs 'analyse minerals', research 1 mineral), springs = 2 cards 'leap' in the deck of this unit (needs 'analyse bio', research 1 bio material). seismograph is different: it is a ship upgrade (needs 'analyse minerals', research 2 minerals). It works at once and in each later expedition, needs no 'fit' and no slot, and stays after a DEFEAT: the APEX SIGN line then also gives the exact hex of the apex. The ship state shows it in SHIP UPGRADES (JSON 'ship_upgrades'). The black market (MARKET in the ship state) sells mechs and pilots. 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>' changes the mech of one unit: the mech model sets max HP, damage, range, speed and deck, the upgrades move to the new mech, and the old mech is gone. rampart (6 minerals) = 15 max HP but speed 2, ripper (8 minerals, 1 bio material) = 4 damage; the start mechs strider (range 4), bulwark and tinker cost 3 minerals each. 'hire <agna|corvin|sabeth> <unit id>' (3 minerals) puts a pilot with a trait in the place of one unit: the old pilot leaves the crew, and the mech and its upgrades stay; you can hire each pilot one time in a campaign. agna = gunner (+5 to hit on attack, jab and harpoon), corvin = veteran (+2 max HP), sabeth = mechanic ('repair' restores up to 6 HP). 'select <rustmoor|fumefen|ironreach>' (costs nothing) sets the planet of the next launch, and the selection stays after an expedition. PLANETS in the ship state shows the level, the terrain, the apex with its values, the rewards and the lock of each planet: rustmoor (Rustmoor, easy, selected at the start, apex Brassback), fumefen (Fume Fen, easy, much scrub, apex Sporemaw), ironreach (Iron Reach, hard, many ridges, apex Gearhorn, more pay; it opens after 1 VICTORY on Rustmoor or Fume Fen). A VICTORY also adds the pay of the planet to the stock (3 minerals on an easy planet, 8 minerals and 3 bio material on Iron Reach); RETREAT and DEFEAT give no pay. A good first call on the ship: act \"analyse minerals; research plating; fit plating 1; launch\". The actions tool lists the ship actions with costs, and the locked ones with the reason. When an expedition ends, you are on the ship again: the collected materials go to the stock only when at least 1 unit extracted at the landing zone; a DEFEAT, or a RETREAT with only escapes, loses them (the stock stays). LAST EXPEDITION in the ship state shows the result of each unit (extracted, escaped, dead or turned, the round, the damage taken, the mutation, the kills and the absorbed pods; JSON 'units'). Then 'launch' starts the next expedition on a new map, so the session goes on after an expedition. An extracted pilot keeps the trait, the mech and its upgrades; an escaped pilot keeps them too, but the used escape device is gone; a dead or turned pilot is lost with the mech and its upgrades, and a free recruit gets the place (same id, new name) with the start mech of the place (1 strider, 2 bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards, perks and HP loss do not go to the next expedition. Materials of an expedition: 'mine' = 1 mineral, 'salvage' = 2 minerals, a destroyed Blightling = 1 bio material (a turned pilot gives none), an absorbed blight pod = 1 bio material, the destroyed apex = apex parts (Brassback 2, Sporemaw 2, Gearhorn 3). IN AN EXPEDITION: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) and one apex monster [10] (the apex, 'A' on the map; its name and values depend on the planet, see the APEX rules in observe), somewhere on it. Goal: destroy the apex, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. A unit with the escape device can also use 'escape' (1 AP, on any hex): it leaves the map at once, the device is used, and an escape carries no materials. The expedition ends when no squad unit is left on the map: VICTORY when the apex is dead and at least 1 squad unit extracted (an escape does not count for VICTORY), DEFEAT when all squad units are destroyed or turned into enemies, RETREAT (not a win) in all other cases (at least 1 unit extracted or escaped). Blightling kills are optional: they give mutation. The apex is strong: it has much more HP than a Blightling, and its carapace takes damage off each squad hit (Brassback 1, Sporemaw none, Gearhorn 3; minimum 1 damage; the texts show it as '(carapace C, mutation level L ignores M, piercer ignores P: damage -N)': C is the carapace, M and P are the points that the attacker ignores, N is the damage that the carapace takes off, and the parts show only when they apply; when the carapace takes nothing off, the texts show the reason: 'carapace 1 ignored: Ada has mutation level 1' (or the piercer upgrade), or 'carapace 1 does not reduce this hit (minimum 1 damage)'; the HP of the apex does not change its carapace); the Sporemaw attacks from up to 2 hexes away; each mutation level of the attacker ignores 1 point of the carapace, so grow before you hunt. At the start it roams: it moves 1 hex per turn, stays 6 or more hexes away from (0, 0) and does not attack. It starts to hunt when a squad unit comes within 4 hexes of it or when it is damaged; then it hunts for the rest of the game. The events always say when its hunt starts and why (e.g. 'The Brassback notices the squad and starts hunting (out of sight).'). While it is alive and out of sight, the APEX SIGN line gives its direction and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit; ', hidden by rock or ridge' in this line means that the apex is at most 5 hexes from this unit, but the terrain blocks the line of sight; with the ship upgrade seismograph it also gives the exact hex (e.g. 'seismograph: at (5, -4)'), and 'go' accepts this hex. The apex leaves a track on each hex that it leaves, and an old trail leads from the area of the landing zone to its first place. The TRACKS line gives the newest tracks that the squad found: where the apex went from the hex (E, NE, NW, W, SW or SE), the hex and the age (e.g. 'TRACKS: the Brassback went NE at (2, -3), 1 round ago'). Tracks show where the apex went, and newer tracks are nearer to it, so follow the newest ones to find it. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank (a wreck that is not salvaged shows as W, a supply cache that is not searched as C and a full blight pod as *, also there; a steam trap of the squad shows as T, and a known track of the apex on plain terrain as ':'); each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. If no sign shows, a far sign shows the nearest hidden enemy, from the first turn on. The FAR SIGN line gives a direction and a distance band (7-9, 10-12 or 13+ hexes). SIGNS and FAR SIGN never show the apex: the FAR SIGN line ends with '(not the Brassback)' (the name of the apex) while the apex lives. Blightlings start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows the number of KILLS, the state of the apex (APEX roaming, hunting or dead) and the BLIGHT counter ('BLIGHT 5/15 (rises each round; ...)', and in rounds 1-5 'BLIGHT 0/15 (starts to rise in round 6, then rises each round; ...)'): it rises by 1 at the start of each round from round 6 (round 6 = 1) up to 15 (round 20); at 15 each squad unit turns into an enemy at the start of its turn, so do not stay on the planet too long. Mutation makes your units stronger, but too much mutation turns them into enemies: the mutation of a squad unit (in UNITS: 'mutation 5/15, turns in 10 rounds, counting only the blight: each kill or pod makes it shorter (level 1, next at 6)'; the number counts from this round; JSON 'turns_in') is the BLIGHT level plus 2 for each enemy that this unit destroyed itself (the last hit) and 3 for each blight pod that it absorbed. At mutation 3, 6 and 9 the unit reaches a mutation level and gets an offer of 3 bonuses; 'mutate <key>' (0 AP, only the active unit, e.g. 'mutate hide') chooses one, and the offer stays until the unit chooses. The keys: hide (+4 max HP and +4 HP), claw (+1 damage on the basic attack), eye (+10 to hit), plates (each enemy hit does 1 less damage), heart (+1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes from the next round)), regrow (+1 HP at the start of each turn, only below mutation 12). From mutation 12 on a unit is unstable ('mutation 13, turns in 2 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)'). A unit whose own mutation is 15 or more at the start of its turn turns into an enemy, so a unit with kills or absorbed pods turns earlier than the BLIGHT counter says. A kill or an absorb during a turn does not turn the unit at once: it can still act and extract in that turn. An attack, jab or harpoon in the actions list that can kill ends with a warning when the mutation after the kill is 12 or more, e.g. '[a kill gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]'. A turned pilot (e.g. 'Turned Ada [1]', X, Y or Z on the map for unit 1, 2 or 3) stays on its hex, keeps its HP, damage, range, AP, trait and bonuses, has no cards, gives no sight and hunts the squad from the same turn on; you can attack it, and its kill is a normal kill. A BLIGHT WARNING line names a unit that turns into an enemy this round, next round, or before the unit can reach the landing zone, with the round in which it turns (at the start of its turn, before it can act) and the number of turns to the landing zone; for a unit with the escape device it also names 'escape'. The LANDING ZONE line under the map lists the landing hexes and the units on them. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a hex of the map, seen or unseen, for example into the unseen ground in the direction of the APEX SIGN: one move (1 AP) per step along the shortest path around known rock, known ridges and units in sight, up to its AP; the path treats unseen hexes as open, and when new ground blocks the way, go takes a new path in the same action (the result then says 'The route changed'); it stops early when an enemy comes into sight or wakes, when the apex starts hunting (also out of sight), or when the target turns out to be rock or a ridge; when the way is longer than the straight distance, the result says so ('Whole route: 7 steps, 3 done (straight distance 4).'). go is not in the actions list. 'march <q> <r>' is go for the whole squad, turn after turn, in one action: use it to travel through quiet ground. From the active unit on, each unit walks toward the hex in its own turn and then its turn ends, for up to 3 rounds; one unit walks onto the hex and the others next to it (the hex of a squad unit gathers a split squad). A march costs rounds, and so it costs mutation time: the blight rises and enemies act as always. It works only with no enemy in sight, no unstable unit, no open offer of the active unit and a way to the hex that known rock and known ridges do not close. It stops when an enemy or the apex comes into sight, when the apex starts hunting, when a unit loses HP, gets a mutation level or becomes unstable, when the squad finds its first track, or a track from after the landing while its newest known track is from before the landing or 3 or more rounds old (it passes other newer tracks, and then the result ends with the newest one, e.g. 'Newest track: (2, 3) going E, before the landing.'), when the squad arrives, when the target turns out to be rock or a ridge, at the turn of a unit with an open offer, when no unit can get closer, and with a target on the landing zone also when a unit there has 0 AP (then use 'extract'). The result names all reasons. A march never attacks, plays a card, searches or extracts, and it is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy in sight of the squad is 6 hexes or less from the unit, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy and a roaming apex are not awake; with no awake enemy in sight within 6 hexes the unit keeps them and only tops up to 2; it also keeps them when no awake enemy in sight was within 6 hexes at the start of its turn and it has fewer than 2 AP left (an enemy came near or woke during the turn); a card costs 1 AP (aim, brace, jab, harpoon, patch, leap). 'play aim' works only with an enemy in sight and AP for a hit after it: 3 or more AP, or 2 or more AP with a jab or harpoon in the hand. 3 crashed mechs lie 5-8 hexes from (0, 0). The WRECKS line shows the hex and the content of each one from the start (W on the map), also on unseen hexes. 'salvage' (1 AP, squad only) works on the hex of a wreck that is not salvaged: the unit discards its hand and takes 2 cards of the wreck (2 harpoon or 2 patch) into its hand; the cards stay in its deck for this expedition, the squad gets +2 minerals, and each wreck works once. A unit gets harpoon and patch only from a wreck, but it can play them on any hex. Harpoon: 'play harpoon <unit id>' on an enemy in sight within 3 hexes, 4 damage with the normal hit chance, and it ignores the carapace of the apex. Patch: 'play patch <unit id>' gives +4 HP (up to the max HP) to the unit itself or to an adjacent squad unit that has lost HP. Leap (only from the mech upgrade springs): 'play leap <q> <r>' jumps to a hex exactly 2 hexes away that the squad has seen; it must be passable, free and not a ridge; the hex between can be a rock, a ridge or a unit. A leap can wake an enemy as a move does, and 'go' never plays a leap. 4 supply caches lie 3-6 hexes from (0, 0). The CACHES line shows the hex and the content of each one from the start (C on the map), also on unseen hexes. 'search' (1 AP, squad only) works on the hex of a cache that is not searched, one time for each cache, and it always gives the unit +4 HP (up to the max HP). 2 caches hold a one-use item, surge or trap: the unit that searches gets 3 uses, and only this unit can play them. One-use items are not cards: they are not in the hand, they do not count for the hand limit, and no rule discards them. UNITS shows them ('items: trap x2'; JSON 'items' of the unit). Each play costs 1 AP and removes 1 use. Surge: 'play surge': this unit gets 2 AP (net +1 AP after the cost) in this turn. Trap: 'play trap <q> <r>' places a steam trap on an adjacent passable hex without a unit and without a trap, also on a ridge; the actions list shows each legal target hex. The trap stays on the map (T, TRAPS line, JSON 'traps') until an enemy triggers it: an enemy that moves onto the trap hex or next to it takes 6 damage (it ignores the carapace), loses its remaining AP and its turn ends, so it does not attack in this turn. A dormant or roaming enemy starts to hunt then. Squad units never trigger a trap, and one move triggers only one trap. An event always says that a trap snaps, also out of sight ('The trap at (2, -1) snaps: Brassback [10] takes 6 damage. HP 22/28.'). The unit that placed the trap gets the kill and its mutation; a unit that left the map gets nothing. So place a trap between your unit and an enemy that hunts it. 2 caches hold a perk for the unit that searches: boiler = +1 max AP from the next turn of the unit on; -2 speed at once (speed sets only the turn order, which changes from the next round); barrel = +1 attack range. Items and perks of a cache last only for this expedition; UNITS shows the perks; a turned pilot keeps its perks and loses its items. 3 blight pods grow 3-7 hexes from (0, 0). The PODS line shows the hex and the state (full or empty) of each one from the start (* on the map), also on unseen hexes. 'absorb' (1 AP, squad only) works on the hex of a full pod, one time for each pod: this unit gets +3 mutation for this expedition, and the squad gets +1 bio material. absorb gives power and costs time: the unit reaches its next mutation level earlier (with 0 mutation it gets a level 1 offer at once), but it also turns into an enemy earlier. An absorb ends with a warning in the actions list when the new mutation is 12 or more ('[this pod gives Ada mutation 12: unstable]'). A pod does not block movement, and enemies ignore it. 'repair' (2 AP, squad only, on any hex, no card): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP; it is legal only below max HP and when no awake enemy in sight is 6 hexes or less from the unit (a dormant enemy and a roaming apex are not awake), so repair between fights. 'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack, and with a MUTATION line when the active unit has a free bonus to choose. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral (materials are not used in the fight; they go to the ship when at least 1 unit extracts; an escape alone or a defeat loses them); scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. The flank works for both sides: an enemy next to your unit gives +10 to another enemy that attacks this unit. An attack (2 AP) reaches enemies in sight within the unit's range (it comes from the mech, see 'range' in UNITS; 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance; '(lethal)' = one hit takes all HP of that unit; '[trap at (q, r) stops it]' = a steam trap stops this enemy on its way, so it does not attack. In the JSON of observe, 'tiles' lists only visible and remembered hexes, and 'unseen_tiles' is the number of the other hexes. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'play surge', 'play trap 2 -1', 'play leap 2 -1', 'salvage', 'search', 'absorb', 'repair', 'mutate hide', 'extract', 'escape', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, after 'launch', after 'march', after 'escape', when the expedition ends, an enemy in sight wakes, the apex starts hunting (also out of sight), an awake enemy comes into sight, the apex comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. When an action is rejected, the first line of the result says how many actions are done, e.g. 'PARTIAL: 3 of 4 actions done; action 4 was rejected.'; the done actions stay done. A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the apex is dead; then an OPEN TURN note shows; use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a search, an absorb, a repair, an escape or an extract when the turn ended by itself since the previous action, also when the same unit gets the new turn because it is the only squad unit on the map (not after an end_turn; 'extract; extract' extracts two units; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. But a go directly after a go with the same target does not run when the turn ended: 'go 2 -6; go 2 -6' never moves the next unit. After the death of the apex, a RETURN line at the end of the actions list gives the next call that brings the squad to the landing zone (send it, then read the new RETURN line). In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]', and one with no target in range ends with '[no target in range now: aim ends with this turn, so move into range first]' (or 'too few AP to move into range and attack'). A 'salvage' that leaves no AP for the new cards when the end of the turn discards them ends with '[AP after the salvage: 0; the end of this turn discards the new cards: patch, patch]'. In the actions list, a move, climb, flank or leap that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. An action that uses the last AP and so ends the turn on a landing-zone hex ends with '[ends the turn: no extract in this turn]'. Speed only sets the turn order; every unit has 3 AP (Steam Heart and the perk boiler each give 1 more) and an enemy moves up to 3 hexes per turn (a turned pilot with Steam Heart or boiler: 1 more for each). When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step, also after a rejected action. The act result shows the state without the rules ('Rules: call observe.'); observe shows the rules.";
+const INSTRUCTIONS: &str = "You play Brassblight, a turn-based hex game. The session starts on the ship, and 'launch' starts the expedition. The campaign has two phases: ship and expedition. ON THE SHIP you pay for mech upgrades, new mechs and new pilots with materials (minerals, bio material, apex parts); a new campaign has 4 minerals and 2 bio material. 'analyse <minerals|bio|apex>' unlocks research; 'research <plating|lens|piston|piercer|escape|springs|seismograph>' unlocks the upgrade; 'fit <key> <unit id>' (1 mineral) puts it on one mech (2 slots for each mech, no upgrade two times on one mech). Each analysis and each research works once. plating = +3 max HP, lens = +5 to hit on attack, jab and harpoon, piston = +1 damage on the basic attack, piercer = the attacks of this mech ignore 1 carapace point of the apex, escape = the escape device: the action 'escape' in an expedition, one use (needs 'analyse minerals', research 1 mineral), springs = 2 cards 'leap' in the deck of this unit (needs 'analyse bio', research 1 bio material). seismograph is different: it is a ship upgrade (needs 'analyse minerals', research 2 minerals). It works at once and in each later expedition, needs no 'fit' and no slot, and stays after a DEFEAT: the APEX SIGN line then also gives the exact hex of the apex. The ship state shows it in SHIP UPGRADES (JSON 'ship_upgrades'). The black market (MARKET in the ship state) sells mechs and pilots. 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>' changes the mech of one unit: the mech model sets max HP, damage, range, speed and deck, the upgrades move to the new mech, and the old mech is gone. rampart (6 minerals) = 15 max HP but speed 2, ripper (8 minerals, 1 bio material) = 4 damage; the start mechs strider (range 4), bulwark and tinker cost 3 minerals each. 'hire <agna|corvin|sabeth> <unit id>' (3 minerals) puts a pilot with a trait in the place of one unit: the old pilot leaves the crew, and the mech and its upgrades stay; you can hire each pilot one time in a campaign. agna = gunner (+5 to hit on attack, jab and harpoon), corvin = veteran (+2 max HP), sabeth = mechanic ('repair' restores up to 6 HP). 'select <rustmoor|fumefen|ironreach>' (costs nothing) sets the planet of the next launch, and the selection stays after an expedition. PLANETS in the ship state shows the level, the terrain, the apex with its values, the rewards and the lock of each planet: rustmoor (Rustmoor, easy, selected at the start, apex Brassback), fumefen (Fume Fen, easy, much scrub, apex Sporemaw), ironreach (Iron Reach, hard, many ridges, apex Gearhorn, more pay; it opens after 1 VICTORY on Rustmoor or Fume Fen). A VICTORY also adds the pay of the planet to the stock (3 minerals on an easy planet, 8 minerals and 3 bio material on Iron Reach); RETREAT and DEFEAT give no pay. A good first call on the ship: act \"analyse minerals; research plating; fit plating 1; launch\". The actions tool lists the ship actions with costs, and the locked ones with the reason. When an expedition ends, you are on the ship again: the collected materials go to the stock only when at least 1 unit extracted at the landing zone; a DEFEAT, or a RETREAT with only escapes, loses them (the stock stays). LAST EXPEDITION in the ship state shows the result of each unit (extracted, escaped, dead or turned, the round, the damage taken, the mutation, the kills and the absorbed pods; JSON 'units'). Then 'launch' starts the next expedition on a new map, so the session goes on after an expedition. An extracted pilot keeps the trait, the mech and its upgrades; an escaped pilot keeps them too, but the used escape device is gone; a dead or turned pilot is lost with the mech and its upgrades, and a free recruit gets the place (same id, new name) with the start mech of the place (1 strider, 2 bulwark, 3 tinker), no upgrades and no trait. Mutation, bonuses, new cards, perks and HP loss do not go to the next expedition. Materials of an expedition: 'mine' = 1 mineral, 'salvage' = 2 minerals, a destroyed Blightling = 1 bio material (a turned pilot gives none), an absorbed blight pod = 1 bio material, the destroyed apex = apex parts (Brassback 2, Sporemaw 2, Gearhorn 3). IN AN EXPEDITION: your squad of 3 units lands on a large hex map (radius 12) with 6 Blightlings (enemies) and one apex monster [10] (the apex, 'A' on the map; its name and values depend on the planet, see the APEX rules in observe), somewhere on it. Goal: destroy the apex, then bring every living squad unit back to the landing zone (L on the map) and use 'extract' (0 AP) there; an extracted unit leaves the map for good. A unit with the escape device can also use 'escape' (1 AP, on any hex): it leaves the map at once, the device is used, and an escape carries no materials. The expedition ends when no squad unit is left on the map: VICTORY when the apex is dead and at least 1 squad unit extracted (an escape does not count for VICTORY), DEFEAT when all squad units are destroyed or turned into enemies, RETREAT (not a win) in all other cases (at least 1 unit extracted or escaped). Blightling kills are optional: they give mutation. The apex is strong: it has much more HP than a Blightling, and its carapace takes damage off each squad hit (Brassback 1, Sporemaw none, Gearhorn 3; minimum 1 damage; the texts show it as '(carapace C, mutation level L ignores M, piercer ignores P: damage -N)': C is the carapace, M and P are the points that the attacker ignores, N is the damage that the carapace takes off, and the parts show only when they apply; when the carapace takes nothing off, the texts show the reason: 'carapace 1 ignored: Ada has mutation level 1' (or the piercer upgrade), or 'carapace 1 does not reduce this hit (minimum 1 damage)'; the HP of the apex does not change its carapace); the Sporemaw attacks from up to 2 hexes away; each mutation level of the attacker ignores 1 point of the carapace, so grow before you hunt. At the start it roams: it moves 1 hex per turn, stays 6 or more hexes away from (0, 0) and does not attack. It starts to hunt when a squad unit comes within 4 hexes of it or when it is damaged; then it hunts for the rest of the game. The events always say when its hunt starts and why (e.g. 'The Brassback notices the squad and starts hunting (out of sight).'). While it is alive and out of sight, the APEX SIGN line gives its direction and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit; ', hidden by rock or ridge' in this line means that the apex is at most 5 hexes from this unit, but the terrain blocks the line of sight; with the ship upgrade seismograph it also gives the exact hex (e.g. 'seismograph: at (5, -4)'), and 'go' accepts this hex. The apex leaves a track on each hex that it leaves, and an old trail leads from the area of the landing zone to its first place. The TRACKS line gives the newest tracks that the squad found: where the apex went from the hex (E, NE, NW, W, SW or SE), the hex and the age (e.g. 'TRACKS: the Brassback went NE at (2, -3), 1 round ago'). Tracks show where the apex went, and newer tracks are nearer to it, so follow the newest ones to find it. Fog of war: the squad sees only hexes within 5 of a living squad unit, and rock (#) and ridges (^) block the line of sight; remembered hexes show their terrain only as lowercase letters (p plain, s scrub, r ridge, k rock), unseen hexes are blank (a wreck that is not salvaged shows as W, a supply cache that is not searched as C and a full blight pod as *, also there; a steam trap of the squad shows as T, and a known track of the apex on plain terrain as ':'); each map hex is 2 characters wide and the '(q a..b drawn)' suffix gives the q of the first and last glyph of the row. Enemies out of sight are hidden ('unknown enemy' in the turn order); the ENEMIES line says how many remain. The SIGNS line shows signs of hidden enemies within 6 hexes of the squad: a direction as on the text map (E, NE, NW, W, SW, SE) and a distance band (1-3 or 4-6 hexes), never the exact hex; hidden enemies with the same unit, direction and band share one sign, with '(N hidden)' at its end when N is 2 or more. If no sign shows, a far sign shows the nearest hidden enemy, from the first turn on. The FAR SIGN line gives a direction and a distance band (7-9, 10-12 or 13+ hexes). SIGNS and FAR SIGN never show the apex: the FAR SIGN line ends with '(not the Brassback)' (the name of the apex) while the apex lives. Blightlings start 8-10 hexes from the landing zone, so scout outward to find the first sign. The first line of the state shows the number of KILLS, the state of the apex (APEX roaming, hunting or dead) and the BLIGHT counter ('BLIGHT 5/15 (rises each round; ...)', and in rounds 1-5 'BLIGHT 0/15 (starts to rise in round 6, then rises each round; ...)'): it rises by 1 at the start of each round from round 6 (round 6 = 1) up to 15 (round 20); at 15 each squad unit turns into an enemy at the start of its turn, so do not stay on the planet too long. Mutation makes your units stronger, but too much mutation turns them into enemies: the mutation of a squad unit (in UNITS: 'mutation 5/15, turns in 10 rounds, counting only the blight: each kill or pod makes it shorter (level 1, next at 6)'; the number counts from this round; JSON 'turns_in') is the BLIGHT level plus 2 for each enemy that this unit destroyed itself (the last hit) and 3 for each blight pod that it absorbed. At mutation 3, 6 and 9 the unit reaches a mutation level and gets an offer of 3 bonuses; 'mutate <key>' (0 AP, only the active unit, e.g. 'mutate hide') chooses one, and the offer stays until the unit chooses. The keys: hide (+4 max HP and +4 HP), claw (+1 damage on the basic attack), eye (+10 to hit), plates (each enemy hit does 1 less damage), heart (+1 max AP (UNITS shows it at once; the unit gets the extra AP from its next turn); -2 speed at once (speed sets only the turn order, which changes from the next round)), regrow (+1 HP at the start of each turn, only below mutation 12). From mutation 12 on a unit is unstable ('mutation 13, turns in 2 rounds, counting only the blight: each kill or pod makes it shorter (unstable, turns at 15, level 3)'). A unit whose own mutation is 15 or more at the start of its turn turns into an enemy, so a unit with kills or absorbed pods turns earlier than the BLIGHT counter says. A kill or an absorb during a turn does not turn the unit at once: it can still act and extract in that turn. An attack, jab or harpoon in the actions list that can kill ends with a warning when the mutation after the kill is 12 or more, e.g. '[a kill gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]'. A turned pilot (e.g. 'Turned Ada [1]', X, Y or Z on the map for unit 1, 2 or 3) stays on its hex, keeps its HP, damage, range, AP, trait and bonuses, has no cards, gives no sight and hunts the squad from the same turn on; you can attack it, and its kill is a normal kill. A BLIGHT WARNING line names a unit that turns into an enemy this round, next round, or before the unit can reach the landing zone, with the round in which it turns (at the start of its turn, before it can act) and the number of turns to the landing zone; for a unit with the escape device it also names 'escape'. The LANDING ZONE line under the map lists the landing hexes and the units on them. Blightlings start dormant and do nothing until a squad unit comes within 4 hexes or they are damaged; then they hunt for the rest of the game. 'go <q> <r>' walks the active unit toward a hex of the map, seen or unseen, for example into the unseen ground in the direction of the APEX SIGN: one move (1 AP) per step along the shortest path around known rock, known ridges and units in sight, up to its AP; the path treats unseen hexes as open, and when new ground blocks the way, go takes a new path in the same action (the result then says 'The route changed'); it stops early when an enemy comes into sight or wakes, when the apex starts hunting (also out of sight), or when the target turns out to be rock or a ridge; when the way is longer than the straight distance, the result says so ('Whole route: 7 steps, 3 done (straight distance 4).'). go is not in the actions list. 'march <q> <r>' is go for the whole squad, turn after turn, in one action: use it to travel through quiet ground. From the active unit on, each unit walks toward the hex in its own turn and then its turn ends, for up to 3 rounds; one unit walks onto the hex and the others next to it (the hex of a squad unit gathers a split squad). A march costs rounds, and so it costs mutation time: the blight rises and enemies act as always. It works only with no enemy in sight, no unstable unit, no open offer of the active unit and a way to the hex that known rock and known ridges do not close. It stops when an enemy or the apex comes into sight, when the apex starts hunting, when a unit loses HP, gets a mutation level or becomes unstable, when the squad finds its first track, or a track from after the landing while its newest known track is from before the landing or 3 or more rounds old (it passes other newer tracks, and then the result ends with the newest one, e.g. 'Newest track: (2, 3) going E, before the landing.'), when the squad arrives, when the target turns out to be rock or a ridge, at the turn of a unit with an open offer, when no unit can get closer, and with a target on the landing zone also when a unit there has 0 AP (then use 'extract'). The result names all reasons. A march never attacks, plays a card, searches or extracts, and it is not in the actions list. Each squad unit has its own deck and draws up to 2 cards at the start of its turn; when an awake enemy in sight of the squad is 6 hexes or less from the unit, unplayed cards are discarded at the end of its turn, so play them or lose them; a dormant enemy and a roaming apex are not awake; with no awake enemy in sight within 6 hexes the unit keeps them and only tops up to 2; it also keeps them when no awake enemy in sight was within 6 hexes at the start of its turn and it has fewer than 2 AP left (an enemy came near or woke during the turn); a card costs 1 AP (aim, brace, jab, harpoon, patch, leap). 'play aim' works only with an enemy in sight and AP for a hit after it: 3 or more AP, or 2 or more AP with a jab or harpoon in the hand. 3 crashed mechs lie 5-8 hexes from (0, 0). The WRECKS line shows the hex and the content of each one from the start (W on the map), also on unseen hexes. 'salvage' (1 AP, squad only) works on the hex of a wreck that is not salvaged: the unit discards its hand and takes 2 cards of the wreck (2 harpoon or 2 patch) into its hand; the cards stay in its deck for this expedition, the squad gets +2 minerals, and each wreck works once. A unit gets harpoon and patch only from a wreck, but it can play them on any hex. Harpoon: 'play harpoon <unit id>' on an enemy in sight within 3 hexes, 4 damage with the normal hit chance, and it ignores the carapace of the apex. Patch: 'play patch <unit id>' gives +4 HP (up to the max HP) to the unit itself or to an adjacent squad unit that has lost HP. Leap (only from the mech upgrade springs): 'play leap <q> <r>' jumps to a hex exactly 2 hexes away that the squad has seen; it must be passable, free and not a ridge; the hex between can be a rock, a ridge or a unit. A leap can wake an enemy as a move does, and 'go' never plays a leap. 4 supply caches lie 3-6 hexes from (0, 0). The CACHES line shows the hex and the content of each one from the start (C on the map), also on unseen hexes. 'search' (1 AP, squad only) works on the hex of a cache that is not searched, one time for each cache, and it always gives the unit +4 HP (up to the max HP). 2 caches hold a one-use item, surge or trap: the unit that searches gets 3 uses, and only this unit can play them. One-use items are not cards: they are not in the hand, they do not count for the hand limit, and no rule discards them. UNITS shows them ('items: trap x2'; JSON 'items' of the unit). Each play costs 1 AP and removes 1 use. Surge: 'play surge': this unit gets 2 AP (net +1 AP after the cost) in this turn. Trap: 'play trap <q> <r>' places a steam trap on an adjacent passable hex without a unit and without a trap, also on a ridge; the actions list shows each legal target hex. The trap stays on the map (T, TRAPS line, JSON 'traps') until an enemy triggers it: an enemy that moves onto the trap hex or next to it takes 6 damage (it ignores the carapace), loses its remaining AP and its turn ends, so it does not attack in this turn. A dormant or roaming enemy starts to hunt then. Squad units never trigger a trap, and one move triggers only one trap. An event always says that a trap snaps, also out of sight ('The trap at (2, -1) snaps: Brassback [10] takes 6 damage. HP 22/28.'). The unit that placed the trap gets the kill and its mutation; a unit that left the map gets nothing. So place a trap between your unit and an enemy that hunts it. 2 caches hold a perk for the unit that searches: boiler = +1 max AP (UNITS shows it at once; the unit gets the extra AP from its next turn); -2 speed at once (speed sets only the turn order, which changes from the next round); barrel = +1 attack range. Items and perks of a cache last only for this expedition; UNITS shows the perks; a turned pilot keeps its perks and loses its items. 3 blight pods grow 3-7 hexes from (0, 0). The PODS line shows the hex and the state (full or empty) of each one from the start (* on the map), also on unseen hexes. 'absorb' (1 AP, squad only) works on the hex of a full pod, one time for each pod: this unit gets +3 mutation for this expedition, and the squad gets +1 bio material. absorb gives power and costs time: the unit reaches its next mutation level earlier (with 0 mutation it gets a level 1 offer at once), but it also turns into an enemy earlier. An absorb ends with a warning in the actions list when the new mutation is 12 or more ('[this pod gives Ada mutation 12: unstable]'). A pod does not block movement, and enemies ignore it. 'repair' (2 AP, squad only, on any hex, no card): the active unit restores up to 4 HP to itself (a pilot with the trait mechanic: up to 6 HP), not above its max HP; it is legal only below max HP and when no awake enemy in sight is 6 hexes or less from the unit (a dormant enemy and a roaming apex are not awake), so repair between fights. 'piles: draw X, discard Y' = the sizes of the active unit's draw and discard piles. The actions list ends with HAND NOTE and NOTE lines when the end of the turn would discard cards or when too few AP are left for an attack, with a NOTE that names the awake enemy that stops a repair ('NOTE: no repair: ...'), and with a MUTATION line when the active unit has a free bonus to choose. Ridges (^) are high ground: 'climb <q> <r>' (2 AP) steps onto an adjacent free ridge, and height changes hit chances (see HIT CHANCE in observe). 'mine <q> <r>' (1 AP, squad only) breaks an adjacent rock (#) into scrub (\") and gives the squad +1 mineral (materials are not used in the fight; they go to the ship when at least 1 unit extracts; an escape alone or a defeat loses them); scrub is passable and gives cover. 'flank <q> <r>' (1 AP, squad only) dashes exactly 2 hexes, through a free hex, onto a free hex (no rock or ridge on the way or at the end) next to an enemy that another squad unit already stands next to, so squad attacks on that enemy get the flank bonus. The flank works for both sides: an enemy next to your unit gives +10 to another enemy that attacks this unit. An attack (2 AP) reaches enemies in sight within the unit's range (it comes from the mech, see 'range' in UNITS; 1 = adjacent only); terrain and units do not block it, and each hex beyond the first costs hit chance. Jab is adjacent only. The state has a THREATS section that shows, for each enemy in sight, which squad unit it will attack next, the 1-hex move it makes first (if any), and at what hit chance; '(lethal)' = one hit takes all HP of that unit; '[trap at (q, r) stops it]' = a steam trap stops this enemy on its way, so it does not attack. In the JSON of observe, 'tiles' lists only visible and remembered hexes, and 'unseen_tiles' is the number of the other hexes. Call observe to see the full state with the rules, actions to list legal actions, act to do one action (e.g. 'move 1 0', 'go 3 -2', 'climb 1 -1', 'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'play surge', 'play trap 2 -1', 'play leap 2 -1', 'salvage', 'search', 'absorb', 'repair', 'mutate hide', 'extract', 'escape', 'end_turn'), log for recent events. Several actions in one call: act \"go 0 5; go 1 4\" (max 6, separated by ';', run in order as separate actions for whichever unit is active); the batch stops early when an action is rejected, after 'launch', after 'march', after 'escape', when the expedition ends, an enemy in sight wakes, the apex starts hunting (also out of sight), an awake enemy comes into sight, the apex comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level; the result says 'BATCH STOPPED after k of n' and lists the actions that did not run. When an action is rejected, the first line of the result says how many actions are done, e.g. 'PARTIAL: 3 of 4 actions done; action 4 was rejected.'; the done actions stay done. A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the apex is dead; then an OPEN TURN note shows; use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a search, an absorb, a repair, an escape or an extract when the turn ended by itself since the previous action, also when the same unit gets the new turn because it is the only squad unit on the map (not after an end_turn; 'extract; extract' extracts two units; BATCH STOPPED names the new active unit); go, move, attack and the other actions still run for the next unit, so 'go 0 5; go 1 4; go -1 3' moves three units. But a go directly after a go with the same target does not run when the turn ended: 'go 2 -6; go 2 -6' never moves the next unit. After the death of the apex, a RETURN line at the end of the actions list gives the next call that brings the squad to the landing zone (send it, then read the new RETURN line). In the actions list, a 'play aim' that leaves too few AP for an attack ends with '[AP after this card: N; attack costs 2]', and one with no target in range ends with '[no target in range now: aim ends with this turn, so move into range first]' (or 'too few AP to move into range and attack'). A 'salvage' that leaves no AP for the new cards when the end of the turn discards them ends with '[AP after the salvage: 0; the end of this turn discards the new cards: patch, patch]'. In the actions list, a move, climb, flank or leap that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'. An action that uses the last AP and so ends the turn on a landing-zone hex ends with '[ends the turn: no extract in this turn]'. Speed only sets the turn order; every unit has 3 AP (Steam Heart and the perk boiler each give 1 more) and an enemy moves up to 3 hexes per turn (a turned pilot with Steam Heart or boiler: 1 more for each). When a squad unit has 0 AP left after an action, its turn ends automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it) and enemy turns run; end_turn is only needed to end a turn with AP left. The act result already ends with the legal actions for the next step. When an action is rejected and no action was done, nothing changed: the result is short and has only the reason and one line with the legal action texts ('Nothing changed. Legal now for Ada [1], AP 3/3: ...'); the actions tool gives the details. On the ship a rejection shows the full list of ship actions. EVENTS in the act result lists what happened besides the RESULT texts. The act result shows the state without the rules ('Rules: call observe.') and with short headers, a short legend and a short mutation clock ('turns in 10 rounds at the latest'), and it leaves out map rows with nothing seen; observe shows the rules and the long texts.";
 
 /// The most actions in one `act` call (separated by `;`).
 const MAX_BATCH: usize = 6;
 
-/// The end of the first line of the legal actions: `go` is never listed, `extract` only on L, and
+/// The end of the first line of the legal actions: `go` and `march` are never listed, `extract` only on L, and
 /// several actions fit in one `act` call.
-const ALSO_AVAILABLE: &str = "ALSO ALWAYS AVAILABLE: go q r (walk up to your AP toward a hex, seen or \
-                              unseen; not listed), march q r (the whole squad, up to 3 rounds, no enemy in sight; not \
-                              listed), extract (on L) | Several actions in one call: act \"go 0 5; go 1 4\" (max 6, stops \
-                              when something important happens)";
+const ALSO_AVAILABLE: &str =
+    "ALSO: go q r, march q r (no enemy in sight), extract (on L); batch: act \"go 0 5; go 1 4\" (max 6)";
+
+/// The end of a rejection text. The short rejection of an expedition lists the legal actions itself.
+const CALL_ACTIONS: &str = " Call the actions tool for the list.";
 
 /// The legal actions of the active unit as text, for the `actions` tool and after `act`.
 /// `None` when the game is over.
@@ -49,7 +50,8 @@ fn legal_actions_text(game: &Game) -> Option<String> {
     let (ap, max_ap) = game.active_ap()?;
     let piles = game.active_piles().map(|(d, x)| format!(" | piles: draw {d}, discard {x}")).unwrap_or_default();
     let mut text = format!(
-        "LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool){piles} | {ALSO_AVAILABLE}\n"
+        "LEGAL ACTIONS for {label}, AP {ap}/{max_ap} (pass the 'action' text to the act tool; coordinates are \
+         absolute){piles} | {ALSO_AVAILABLE}\n"
     );
     for a in &game.legal_actions() {
         text += &format!("  {:<14} AP {}  {}\n", a.action, a.ap_cost, a.description);
@@ -71,6 +73,15 @@ fn legal_actions_text(game: &Game) -> Option<String> {
         text += &format!("{note}\n");
     }
     Some(text)
+}
+
+/// `Nothing changed. Legal now for Ada [1], AP 3/3: move 1 -3, play aim, end_turn (details: actions).`, for a rejected
+/// call that did nothing. `None` when the game is over.
+fn legal_now_text(game: &Game) -> Option<String> {
+    let label = game.active_label()?;
+    let (ap, max_ap) = game.active_ap()?;
+    let actions: Vec<String> = game.legal_actions().into_iter().map(|a| a.action).collect();
+    Some(format!("Nothing changed. Legal now for {label}, AP {ap}/{max_ap}: {} (details: actions).", actions.join(", ")))
 }
 
 /// Shortens the JSON state of `observe`: `tiles` keeps only the visible and remembered hexes, and
@@ -131,9 +142,14 @@ impl Session {
         }
     }
 
-    /// `text`, then the legal actions after a blank line.
-    fn with_legal_list(&self, text: String, is_error: bool) -> (String, bool) {
-        (format!("{text}\n\n{}", self.list_text()), is_error)
+    /// The answer to a rejected call in which no action was done. In an expedition: the error, then one line with
+    /// the legal actions (`legal_now_text`). On the ship: the error, then the list of the ship actions.
+    fn rejection(&self, error: &str) -> (String, bool) {
+        let text = match self.campaign.expedition().and_then(legal_now_text) {
+            Some(legal) => format!("{}\n{legal}\n", error.replace(CALL_ACTIONS, "")),
+            None => format!("{error}\n\n{}", self.list_text()),
+        };
+        (text, true)
     }
 
     /// Does one action and writes its `act` line to the log (with every event it caused,
@@ -153,14 +169,27 @@ impl Session {
         (text, ok)
     }
 
-    /// The EVENTS section from event `first_event` on, the compact state (of the expedition or the ship)
-    /// and the legal actions.
-    fn events_state_and_list(&self, first_event: usize) -> String {
-        let mut out = "EVENTS (everything that happened, including enemy turns):\n".to_string();
-        for e in &self.campaign.events()[first_event..] {
+    /// The EVENTS section, the compact state (of the expedition or the ship) and the legal actions. `results`: for
+    /// each done action the number of events before it and its result text. EVENTS leaves out one event for each
+    /// result, the one with the same text. Without other events there is no section.
+    fn events_state_and_list(&self, results: &[(usize, String)]) -> String {
+        let events = self.campaign.events();
+        let start = results.first().map_or(events.len(), |(first, _)| *first);
+        let mut shown = vec![true; events.len()];
+        for (first, result) in results {
+            // The result of an action that leaves the turn open has the OPEN TURN note after the event text.
+            let same = |text: &str| result.strip_prefix(text).is_some_and(|rest| rest.is_empty() || rest.starts_with(" OPEN TURN: "));
+            if let Some(i) = (*first..events.len()).find(|i| shown[*i] && same(&events[*i].text)) {
+                shown[i] = false;
+            }
+        }
+        let mut out = String::new();
+        for (e, _) in events.iter().zip(&shown).skip(start).filter(|(_, shown)| **shown) {
             out += &format!("  {} {}\n", e.tag(), e.text);
         }
-        out += "\n";
+        if !out.is_empty() {
+            out = format!("EVENTS (everything else that happened, including enemy turns; the results are above):\n{out}\n");
+        }
         out += &match self.campaign.expedition() {
             Some(game) => game.render_text_compact(),
             None => self.campaign.ship_text(false) + "Rules: call observe.\n",
@@ -169,15 +198,16 @@ impl Session {
         out + "\n" + &self.list_text()
     }
 
-    /// One action: `RESULT: ...`, the events, the compact state and the legal actions; or
-    /// `ERROR: ...` and the legal actions.
+    /// One action: `RESULT: ...`, the other events, the compact state and the legal actions; or
+    /// `ERROR: ...` and what is legal now (`rejection`).
     fn act_single(&mut self, raw: &str) -> (String, bool) {
         let first_event = self.campaign.events().len();
         let (text, ok) = self.run_action(raw);
         if ok {
-            (format!("RESULT: {text}\n\n{}", self.events_state_and_list(first_event)), false)
+            let head = format!("RESULT: {text}\n\n");
+            (head + &self.events_state_and_list(&[(first_event, text)]), false)
         } else {
-            self.with_legal_list(format!("ERROR: {text}"), true)
+            self.rejection(&format!("ERROR: {text}"))
         }
     }
 
@@ -195,12 +225,13 @@ impl Session {
     /// Other actions (`go`, `move`, `attack`, ...) still run after a turn change, but not a `go` directly after a
     /// `go` with the same target: it was meant for the same unit. Done actions
     /// stay done. The batch always stops after a `march`, so that the player reads why it stopped, and after an `escape`: the unit left the map and the device is used, so
-    /// the player must see the new state. When an action is rejected, the first line is `PARTIAL: ...`.
+    /// the player must see the new state. When an action is rejected, the first line is `PARTIAL: ...`; when it is the
+    /// first one, nothing changed and the answer is short (`rejection`).
     fn act_batch(&mut self, parts: &[&str]) -> (String, bool) {
-        let first_event = self.campaign.events().len();
         let mut lines: Vec<String> = Vec::new();
         let mut stop: Option<(usize, String)> = None;
-        let mut any_ok = false;
+        // The number of events before each done action, and its result text.
+        let mut results: Vec<(usize, String)> = Vec::new();
         let mut any_error = false;
         // `(turn number, label, name)` of the unit that did the previous action, unless that action was an
         // explicit `end_turn` (then the next turn is meant: 'end_turn; end_turn' is fine). The turn
@@ -257,6 +288,7 @@ impl Session {
                 _ => None,
             };
             let watch = self.campaign.batch_watch();
+            let first_event = self.campaign.events().len();
             let (text, ok) = self.run_action(part);
             let n = i + 1;
             if !ok {
@@ -266,8 +298,8 @@ impl Session {
                 stop = Some((n, format!("action {n} ('{part}') was rejected")));
                 break;
             }
-            any_ok = true;
             lines.push(format!("{n}) RESULT: {text}"));
+            results.push((first_event, text));
             if matches!(action, Ok(Action::March { .. })) {
                 stop = Some((n, "a march always stops the batch; its result says why the march stopped".to_string()));
                 break;
@@ -292,10 +324,10 @@ impl Session {
             ));
         }
         let head = lines.join("\n");
-        if any_ok {
-            (format!("{head}\n\n{}", self.events_state_and_list(first_event)), any_error)
+        if results.is_empty() {
+            self.rejection(&head)
         } else {
-            self.with_legal_list(head, true)
+            (format!("{head}\n\n{}", self.events_state_and_list(&results)), any_error)
         }
     }
 
@@ -361,7 +393,7 @@ impl Session {
             "actions" => (self.list_text(), false),
             "act" => {
                 let Some(raw) = args.get("action").and_then(Value::as_str) else {
-                    return self.with_legal_list("Missing argument 'action'.".to_string(), true);
+                    return self.rejection("Missing argument 'action'.");
                 };
                 let parts: Vec<&str> = raw.split(';').map(str::trim).filter(|p| !p.is_empty()).collect();
                 if parts.len() > MAX_BATCH {
@@ -369,10 +401,10 @@ impl Session {
                         "ERROR: {} actions in one call; the maximum is {MAX_BATCH}. No action was done.",
                         parts.len()
                     );
-                    return self.with_legal_list(text, true);
+                    return self.rejection(&text);
                 }
                 match parts.as_slice() {
-                    [] => self.with_legal_list("ERROR: the 'action' text is empty.".to_string(), true),
+                    [] => self.rejection("ERROR: the 'action' text is empty."),
                     [one] => self.act_single(one),
                     _ => self.act_batch(&parts),
                 }
@@ -397,17 +429,17 @@ fn tools() -> Value {
     json!([
         {
             "name": "observe",
-            "description": "Show the last 15 events, then the state. The session starts on the ship, and 'launch' starts the expedition. On the ship the state is the stock of materials, the analysis, the research, the ship upgrades, the roster with the values, the mech, the trait, the deck and the upgrades of each unit, the planets (level, terrain, apex values, rewards, lock state, victories), the market (mechs and pilots with values and costs), the result of the last expedition with one line for each unit (fate, round, damage taken, mutation, kills, absorbed pods) and the ship rules (JSON 'phase': 'ship', with 'stock', 'analysis', 'research', 'ship_upgrades', 'roster', 'planet' (the selected one), 'planets', 'market', 'actions' and 'last_expedition'). In an expedition (JSON 'phase': 'expedition', with 'expedition' = its number and 'ship_stock') it is the game state the squad can see: round, outcome, the PLANET line (JSON 'planet'), the ENEMIES line (enemies remaining, the goal, enemies in sight, extracted units, escaped units (JSON 'extracted' and 'escaped')), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP ('AP -/3' for each unit that is not active; the JSON has the number), the terrain each one stands on, dormant or hunting; a turned pilot such as 'Turned Ada [1]' is an enemy with the statuses hunting and turned, X, Y or Z on the map), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), each squad unit's one-use items (JSON 'items': item and uses), each squad unit's mutation, the rounds until it turns into an enemy (counting only the blight: each new kill or pod makes it shorter), mutation level, bonuses and open offer (JSON 'mutation', 'turns_in', 'mutation_level', 'mutations' and 'mutation_offer'), the mech model, the trait, the upgrades and the perks of each squad unit (JSON 'mech', 'trait', 'upgrades' and 'perks'), the materials of this expedition (JSON 'minerals', 'bio' and 'apex_parts'), and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON ('tiles' has only the visible and remembered hexes, each with 'visibility' and, on the landing zone, 'landing': true; 'unseen_tiles' = the number of all other hexes of the map). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), at what hit chance, and '(lethal)' when one hit takes all HP of the unit (JSON 'lethal'), or '[trap at (q, r) stops it]' when a steam trap stops the enemy before it attacks (JSON 'trap': the hex of the trap or null), and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more), or a FAR SIGN line when there are no signs (JSON 'far_sign'), a WRECKS line with the hex, content and direction of each wreck, also on unseen hexes (JSON 'wrecks': pos, content, salvaged; W on the map), a CACHES line with the same for each supply cache (JSON 'caches': pos, content, searched; C on the map), a PODS line with the hex and the state (full or empty) of each blight pod, also on unseen hexes (JSON 'pods': pos, absorbed; * on the map),a TRAPS line (when there are traps) with the hex of each steam trap and the unit that placed it (JSON 'traps': pos and owner, the unit id; T on the map), an APEX SIGN line with the direction and distance band of the apex while it is alive and out of sight, and with the ship upgrade seismograph also its exact hex (JSON 'pos' in the sign; absent without the upgrade), with ', hidden by rock or ridge' when the apex is at most 5 hexes from this unit (JSON 'blocked': true in the sign; absent otherwise), a TRACKS line with the 3 newest known tracks of the apex: they show where the apex went, and newer tracks are nearer to it (JSON 'tracks': all known tracks, the newest first, with pos, direction and round, 0 = before the landing; ':' on the map on plain terrain; no tracks after the death of the apex) (JSON 'apex': name, state 'roaming', 'hunting' or 'dead', sign, and hp when it is in sight), BLIGHT WARNING lines for units that soon turn into enemies, which name 'escape' for a unit with the escape device (JSON 'blight_warnings': unit, mutation, turn_round and arrival_round at the landing zone) and the LANDING ZONE line under the map. The first line also shows the number of KILLS, the state of the apex (APEX) and the BLIGHT counter (JSON 'blight': level, limit and rounds_left). JSON 'repair' has the values of the repair action (ap_cost, hp, enemy_range) and 'legal' for the active unit. Only observe shows the rules; the act result shows the same state without them.",
+            "description": "Show the last 15 events, then the state. The session starts on the ship, and 'launch' starts the expedition. On the ship the state is the stock of materials, the analysis, the research, the ship upgrades, the roster with the values, the mech, the trait, the deck and the upgrades of each unit, the planets (level, terrain, apex values, rewards, lock state, victories), the market (mechs and pilots with values and costs), the result of the last expedition with one line for each unit (fate, round, damage taken, mutation, kills, absorbed pods) and the ship rules (JSON 'phase': 'ship', with 'stock', 'analysis', 'research', 'ship_upgrades', 'roster', 'planet' (the selected one), 'planets', 'market', 'actions' and 'last_expedition'). In an expedition (JSON 'phase': 'expedition', with 'expedition' = its number and 'ship_stock') it is the game state the squad can see: round, outcome, the PLANET line (JSON 'planet'), the ENEMIES line (enemies remaining, the goal, enemies in sight, extracted units, escaped units (JSON 'extracted' and 'escaped')), rules, hit chance, card, vision, dormant and sensing rules, turn order (from the active unit on; enemies out of sight as 'unknown enemy'), all squad units and the enemies in sight (HP, AP ('AP -/3' for each unit that is not active; the JSON has the number), the terrain each one stands on, dormant or hunting; a turned pilot such as 'Turned Ada [1]' is an enemy with the statuses hunting and turned, X, Y or Z on the map), each squad unit's hand, draw and discard pile sizes and statuses (aimed, braced), each squad unit's one-use items (JSON 'items': item and uses), each squad unit's mutation, the rounds until it turns into an enemy (counting only the blight: each new kill or pod makes it shorter), mutation level, bonuses and open offer (JSON 'mutation', 'turns_in', 'mutation_level', 'mutations' and 'mutation_offer'), the mech model, the trait, the upgrades and the perks of each squad unit (JSON 'mech', 'trait', 'upgrades' and 'perks'), the materials of this expedition (JSON 'minerals', 'bio' and 'apex_parts'), and the hex map as text with fog of war (visible, remembered and unseen hexes) and the landing zone (L), plus the same state as JSON ('tiles' has only the visible and remembered hexes, each with 'visibility' and, on the landing zone, 'landing': true; 'unseen_tiles' = the number of all other hexes of the map). The state has a THREATS section that shows which squad unit each enemy in sight will attack next, the 1-hex move it makes first (if any), at what hit chance, and '(lethal)' when one hit takes all HP of the unit (JSON 'lethal'), or '[trap at (q, r) stops it]' when a steam trap stops the enemy before it attacks (JSON 'trap': the hex of the trap or null), and a SIGNS line (when there are signs) with the direction and distance band of hidden enemies within 6 hexes (merged, with '(N hidden)' for 2 or more), or a FAR SIGN line when there are no signs (JSON 'far_sign'), a WRECKS line with the hex, content and direction of each wreck, also on unseen hexes (JSON 'wrecks': pos, content, salvaged; W on the map), a CACHES line with the same for each supply cache (JSON 'caches': pos, content, searched; C on the map), a PODS line with the hex and the state (full or empty) of each blight pod, also on unseen hexes (JSON 'pods': pos, absorbed; * on the map),a TRAPS line (when there are traps) with the hex of each steam trap and the unit that placed it (JSON 'traps': pos and owner, the unit id; T on the map), an APEX SIGN line with the direction and distance band of the apex while it is alive and out of sight, and with the ship upgrade seismograph also its exact hex (JSON 'pos' in the sign; absent without the upgrade), with ', hidden by rock or ridge' when the apex is at most 5 hexes from this unit (JSON 'blocked': true in the sign; absent otherwise), a TRACKS line with the 3 newest known tracks of the apex: they show where the apex went, and newer tracks are nearer to it (JSON 'tracks': all known tracks, the newest first, with pos, direction and round, 0 = before the landing; ':' on the map on plain terrain; no tracks after the death of the apex) (JSON 'apex': name, state 'roaming', 'hunting' or 'dead', sign, and hp when it is in sight), BLIGHT WARNING lines for units that soon turn into enemies, which name 'escape' for a unit with the escape device (JSON 'blight_warnings': unit, mutation, turn_round and arrival_round at the landing zone) and the LANDING ZONE line under the map. The first line also shows the number of KILLS, the state of the apex (APEX) and the BLIGHT counter (JSON 'blight': level, limit and rounds_left). JSON 'repair' has the values of the repair action (ap_cost, hp, enemy_range) and 'legal' for the active unit. Only observe shows the rules; the act result shows the same state in a short form without them.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "actions",
-            "description": "On the ship: list the legal ship actions with their costs ('analyse <key>', 'research <key>', 'fit <key> <unit id>', 'buy <key> <unit id>', 'hire <key> <unit id>', 'select <planet key>', 'launch'), then the locked ones with the reason. A buy or hire line has '<unit id>' and names the legal unit ids: write one of them in its place. In an expedition: list all legal actions for the active unit, with AP cost: mutation bonuses to choose from an open offer ('mutate <key>', 0 AP, listed first with the effect), moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (it comes from the mech, 1 = adjacent only; with distance, damage (on the apex also what its carapace takes off, e.g. '(carapace 1: damage -1)', 'carapace 1 ignored: Ada has mutation level 1' or 'carapace 1 does not reduce this hit (minimum 1 damage)'), hit chance and its modifiers), cards in hand ('play aim' only with an enemy in sight and 3 or more AP (2 or more with a jab or harpoon in the hand),'play brace', 'play jab <unit id>' on an adjacent enemy only and 'play harpoon <unit id>' on an enemy in sight within 3 hexes, with hit chance, 'play patch <unit id>' on this unit or an adjacent squad unit that has lost HP, 'play leap <q> <r>' (only with the mech upgrade springs) onto a free seen hex exactly 2 hexes away, one line for each legal hex), one-use items of this unit (1 AP, each play removes 1 use; 'play surge': this unit gets 2 AP (net +1 AP after the cost) in this turn, 'play trap <q> <r>': place a steam trap on an adjacent passable hex without a unit and without a trap, one line for each legal hex; an enemy that moves onto it or next to it takes 6 damage and its turn ends), 'salvage' (1 AP, only on a wreck that is not salvaged: discard the hand, take 2 cards of the wreck, +2 squad minerals), 'search' (1 AP, only on a supply cache that is not searched: get 3 uses of its one-use item or its perk, and +4 HP up to the max HP), 'absorb' (1 AP, only on a full blight pod: this unit gets +3 mutation and the squad gets +1 bio material; it gives power and costs time, because the unit turns into an enemy earlier), 'repair' (2 AP: the active unit restores up to 4 HP to itself, a mechanic up to 6 HP, only below max HP and with no awake enemy in sight within 6 hexes of it; a dormant enemy and a roaming apex are not awake), 'escape' (1 AP, only with the escape device, on any hex: the unit leaves the map, the device is used, and an escape carries no materials), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, march without an enemy in sight, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack. An OPEN TURN note says that the turn of a unit with 0 AP on a landing-zone hex stays open for 'extract'. A MUTATION line at the end says that the active unit has a free bonus to choose. An attack, jab or harpoon that can kill ends with a warning when the mutation of the unit after the kill is 12 or more ('[a kill gives Ada mutation 15: ...]'), and an absorb has the same warning ('[this pod gives Ada mutation 12: ...]'). A move, climb, flank or leap that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'.",
+            "description": "On the ship: list the legal ship actions with their costs ('analyse <key>', 'research <key>', 'fit <key> <unit id>', 'buy <key> <unit id>', 'hire <key> <unit id>', 'select <planet key>', 'launch'), then the locked ones with the reason. A buy or hire line has '<unit id>' and names the legal unit ids: write one of them in its place. In an expedition: list all legal actions for the active unit, with AP cost: mutation bonuses to choose from an open offer ('mutate <key>', 0 AP, listed first with the effect), moves, climbs onto adjacent ridges (e.g. 'climb 1 -1', 2 AP), mines of adjacent rocks ('mine <q> <r>', 1 AP: the rock becomes scrub, +1 squad mineral), flanks ('flank <q> <r>', 1 AP, squad only: dash exactly 2 hexes through a free hex onto a free hex next to an enemy that another squad unit already stands next to; no rock or ridge on the way or at the end), attacks on enemies in sight within the unit's range (it comes from the mech, 1 = adjacent only; with distance, damage (on the apex also what its carapace takes off, e.g. '(carapace 1: damage -1)', 'carapace 1 ignored: Ada has mutation level 1' or 'carapace 1 does not reduce this hit (minimum 1 damage)'), hit chance and its modifiers), cards in hand ('play aim' only with an enemy in sight and 3 or more AP (2 or more with a jab or harpoon in the hand),'play brace', 'play jab <unit id>' on an adjacent enemy only and 'play harpoon <unit id>' on an enemy in sight within 3 hexes, with hit chance, 'play patch <unit id>' on this unit or an adjacent squad unit that has lost HP, 'play leap <q> <r>' (only with the mech upgrade springs) onto a free seen hex exactly 2 hexes away, one line for each legal hex), one-use items of this unit (1 AP, each play removes 1 use; 'play surge': this unit gets 2 AP (net +1 AP after the cost) in this turn, 'play trap <q> <r>': place a steam trap on an adjacent passable hex without a unit and without a trap, one line for each legal hex; an enemy that moves onto it or next to it takes 6 damage and its turn ends), 'salvage' (1 AP, only on a wreck that is not salvaged: discard the hand, take 2 cards of the wreck, +2 squad minerals), 'search' (1 AP, only on a supply cache that is not searched: get 3 uses of its one-use item or its perk, and +4 HP up to the max HP), 'absorb' (1 AP, only on a full blight pod: this unit gets +3 mutation and the squad gets +1 bio material; it gives power and costs time, because the unit turns into an enemy earlier), 'repair' (2 AP: the active unit restores up to 4 HP to itself, a mechanic up to 6 HP, only below max HP and with no awake enemy in sight within 6 hexes of it; a dormant enemy and a roaming apex are not awake), 'escape' (1 AP, only with the escape device, on any hex: the unit leaves the map, the device is used, and an escape carries no materials), 'extract' (0 AP, only on a landing-zone hex L: the unit leaves the map for good), end_turn. The header also shows the active unit's draw and discard pile sizes ('piles: draw X, discard Y') and the actions that are always available (go, march without an enemy in sight, extract on L). HAND NOTE and NOTE lines at the end warn when the end of the turn would discard cards or when too few AP are left for an attack; 'NOTE: no repair: ...' names the awake enemy that stops a repair. An OPEN TURN note says that the turn of a unit with 0 AP on a landing-zone hex stays open for 'extract'. A MUTATION line at the end says that the active unit has a free bonus to choose. An attack, jab or harpoon that can kill ends with a warning when the mutation of the unit after the kill is 12 or more ('[a kill gives Ada mutation 15: ...]'), and an absorb has the same warning ('[this pod gives Ada mutation 12: ...]'). A move, climb, flank or leap that would wake a dormant enemy in sight ends with '[wakes <enemy name>]'.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "act",
-            "description": "The session starts on the ship, and 'launch' starts the expedition. On the ship: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer|escape|springs|seismograph>' (seismograph is a ship upgrade: it works without 'fit'), 'fit <key> <unit id>', 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>' (a new mech for this unit), 'hire <agna|corvin|sabeth> <unit id>' (a new pilot with a trait for this place), 'select <rustmoor|fumefen|ironreach>' (the planet of the next launch, costs nothing) and 'launch', e.g. 'select fumefen; launch', 'analyse minerals; research plating; fit plating 1; launch' or 'hire sabeth 1; launch'. The end of an expedition returns to the ship, and then 'launch' starts the next one. In an expedition: do one action for the active unit. Both phases accept several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, after 'launch', after 'march', after 'escape', when the expedition ends, an enemy in sight wakes, the apex starts hunting (also out of sight), an awake enemy comes into sight, the apex comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done; when an action is rejected, the first line says so, e.g. 'PARTIAL: 3 of 4 actions done; action 4 was rejected.'). A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the apex is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a search, an absorb, a repair, an escape or an extract when the turn ended by itself since the previous action, also when the same unit gets the new turn because it is the only squad unit on the map (not after an end_turn; 'extract; extract' extracts two units); other actions (go, move, attack, ...) run for the new active unit, but not a go directly after a go with the same target ('go 2 -6; go 2 -6' never moves the next unit). Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'play surge', 'play trap 2 -1', 'play leap 2 -1', 'salvage', 'search', 'absorb', 'repair', 'mutate hide', 'extract', 'escape' or 'end_turn'. 'play leap <q> <r>' (1 AP, a card of the mech upgrade springs) jumps to a free seen hex exactly 2 hexes away, not a rock and not a ridge; the hex between does not matter. 'repair' (2 AP) restores up to 4 HP to the active unit itself (a mechanic: up to 6 HP); it is legal only below max HP and with no awake enemy in sight within 6 hexes of the unit. 'mutate <key>' (0 AP) chooses a bonus from the open mutation offer of the active unit. 'salvage' (1 AP) on a wreck (W) that is not salvaged discards the hand and gives 2 cards of the wreck and +2 squad minerals. 'search' (1 AP) on a supply cache (C) that is not searched gives 3 uses of its one-use item (surge or trap; not in the hand) or its perk (boiler or barrel), and +4 HP (up to the max HP). Only the unit that searches can play the item, and each play removes 1 use: 'play surge': this unit gets 2 AP (net +1 AP after the cost) in this turn, and 'play trap <q> <r>' places a steam trap on an adjacent passable hex without a unit and without a trap: an enemy that moves onto it or next to it takes 6 damage and its turn ends. 'absorb' (1 AP) on a full blight pod (*) gives this unit +3 mutation for this expedition and the squad +1 bio material: it gives power (an earlier mutation level) and costs time (the unit turns into an enemy earlier). 'go <q> <r>' (not listed) repeats moves toward a hex of the map, seen or unseen (for example toward the APEX SIGN), along the shortest path around known rock, known ridges and units in sight, up to the unit's AP. It treats unseen hexes as free and takes a new path when new ground blocks the way. It stops early when an enemy comes into sight or wakes, when the apex starts hunting, or when the target turns out to be rock or a ridge. 'march <q> <r>' (not listed) is go for the whole squad in one action: each unit walks toward the hex in its own turn, for up to 3 rounds, so it costs rounds and mutation time. It works only with no enemy in sight, no unstable unit, no open offer of the active unit and a way that known rock and known ridges do not close, and it stops at each important event (not for old tracks when the squad knows a track already); the result names the reasons. A batch always stops after a march. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the expedition ends when no squad unit is left on the map (VICTORY only when the apex is dead and at least 1 unit extracted). 'escape' (1 AP, only with the escape device from the ship, on any hex) takes the unit off the map at once: the device is used, the pilot and the mech come back, but an escape carries no materials and does not count for VICTORY. An attack reaches enemies within the unit's range (it comes from the mech, 1 = adjacent only); jab is adjacent only; harpoon reaches 3 hexes. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result lists every event, then the new state without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). A rejected action returns the reason and the same list. After the end of an expedition the result shows the ship and the ship actions.",
+            "description": "The session starts on the ship, and 'launch' starts the expedition. On the ship: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer|escape|springs|seismograph>' (seismograph is a ship upgrade: it works without 'fit'), 'fit <key> <unit id>', 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>' (a new mech for this unit), 'hire <agna|corvin|sabeth> <unit id>' (a new pilot with a trait for this place), 'select <rustmoor|fumefen|ironreach>' (the planet of the next launch, costs nothing) and 'launch', e.g. 'select fumefen; launch', 'analyse minerals; research plating; fit plating 1; launch' or 'hire sabeth 1; launch'. The end of an expedition returns to the ship, and then 'launch' starts the next one. In an expedition: do one action for the active unit. Both phases accept several actions separated by ';' (e.g. 'go 0 5; go 1 4'; max 6; each runs for whichever unit is active then, exactly like its own act call; the batch stops early when an action is rejected, after 'launch', after 'march', after 'escape', when the expedition ends, an enemy in sight wakes, the apex starts hunting (also out of sight), an awake enemy comes into sight, the apex comes into sight, a squad unit loses HP, dies or turns into an enemy, an enemy dies, or a squad unit reaches a new mutation level, and the result says 'BATCH STOPPED after k of n' with the actions that did not run; done actions stay done; when an action is rejected, the first line says so, e.g. 'PARTIAL: 3 of 4 actions done; action 4 was rejected.'). A turn ends by itself when AP are 0. Do not add end_turn after such an action. Exception: on a landing-zone hex (L) the turn goes on at 0 AP when the unit started this turn outside the landing zone or the apex is dead; then use 'extract' or 'end_turn'. The batch also stops before an end_turn, a play, a mutate, a salvage, a search, an absorb, a repair, an escape or an extract when the turn ended by itself since the previous action, also when the same unit gets the new turn because it is the only squad unit on the map (not after an end_turn; 'extract; extract' extracts two units); other actions (go, move, attack, ...) run for the new active unit, but not a go directly after a go with the same target ('go 2 -6; go 2 -6' never moves the next unit). Use the exact action text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', 'mine 1 -1', 'attack 4', 'play aim', 'play brace', 'play jab 4', 'play harpoon 10', 'play patch 2', 'play surge', 'play trap 2 -1', 'play leap 2 -1', 'salvage', 'search', 'absorb', 'repair', 'mutate hide', 'extract', 'escape' or 'end_turn'. 'play leap <q> <r>' (1 AP, a card of the mech upgrade springs) jumps to a free seen hex exactly 2 hexes away, not a rock and not a ridge; the hex between does not matter. 'repair' (2 AP) restores up to 4 HP to the active unit itself (a mechanic: up to 6 HP); it is legal only below max HP and with no awake enemy in sight within 6 hexes of the unit. 'mutate <key>' (0 AP) chooses a bonus from the open mutation offer of the active unit. 'salvage' (1 AP) on a wreck (W) that is not salvaged discards the hand and gives 2 cards of the wreck and +2 squad minerals. 'search' (1 AP) on a supply cache (C) that is not searched gives 3 uses of its one-use item (surge or trap; not in the hand) or its perk (boiler or barrel), and +4 HP (up to the max HP). Only the unit that searches can play the item, and each play removes 1 use: 'play surge': this unit gets 2 AP (net +1 AP after the cost) in this turn, and 'play trap <q> <r>' places a steam trap on an adjacent passable hex without a unit and without a trap: an enemy that moves onto it or next to it takes 6 damage and its turn ends. 'absorb' (1 AP) on a full blight pod (*) gives this unit +3 mutation for this expedition and the squad +1 bio material: it gives power (an earlier mutation level) and costs time (the unit turns into an enemy earlier). 'go <q> <r>' (not listed) repeats moves toward a hex of the map, seen or unseen (for example toward the APEX SIGN), along the shortest path around known rock, known ridges and units in sight, up to the unit's AP. It treats unseen hexes as free and takes a new path when new ground blocks the way. It stops early when an enemy comes into sight or wakes, when the apex starts hunting, or when the target turns out to be rock or a ridge. 'march <q> <r>' (not listed) is go for the whole squad in one action: each unit walks toward the hex in its own turn, for up to 3 rounds, so it costs rounds and mutation time. It works only with no enemy in sight, no unstable unit, no open offer of the active unit and a way that known rock and known ridges do not close, and it stops at each important event (not for old tracks when the squad knows a track already); the result names the reasons. A batch always stops after a march. 'mine <q> <r>' costs 1 AP and breaks an adjacent rock into scrub (passable, cover) for +1 squad mineral. 'extract' (0 AP) on a landing-zone hex (L) takes the unit off the map for good; the expedition ends when no squad unit is left on the map (VICTORY only when the apex is dead and at least 1 unit extracted). 'escape' (1 AP, only with the escape device from the ship, on any hex) takes the unit off the map at once: the device is used, the pilot and the mech come back, but an escape carries no materials and does not count for VICTORY. An attack reaches enemies within the unit's range (it comes from the mech, 1 = adjacent only); jab is adjacent only; harpoon reaches 3 hexes. An action that uses the unit's last AP ends its turn automatically (unplayed cards are discarded if an awake enemy in sight is 6 hexes or less from it), so end_turn is only needed with AP left. Enemy turns run automatically after end_turn or after such an automatic end; the result gives the RESULT texts, then every other event, then the new state in a short form without the rules (call observe for the rules), then the legal actions for the next step (LEGAL ACTIONS for <name> [id] ...). In an expedition, a call that is rejected before any action was done changes nothing and returns only the reason and one line with the legal action texts ('Nothing changed. Legal now for ...'); call the actions tool for the details. A partial batch returns the state and the full list, and a rejection on the ship returns the list of ship actions. After the end of an expedition the result shows the ship and the ship actions.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "action": { "type": "string", "description": "Action text, or up to 6 action texts separated by ';' (e.g. 'go 0 5; go 1 4'). On the ship: 'analyse <minerals|bio|apex>', 'research <plating|lens|piston|piercer|escape|springs|seismograph>', 'fit <plating|lens|piston|piercer|escape|springs> <unit id>' (unit id 1, 2 or 3), 'buy <strider|bulwark|tinker|rampart|ripper> <unit id>', 'hire <agna|corvin|sabeth> <unit id>', 'select <rustmoor|fumefen|ironreach>' or 'launch'. In an expedition: 'move <q> <r>' (absolute target hex), 'go <q> <r>' (absolute hex, seen or unseen, not a known rock or ridge; repeated moves up to the unit's AP), 'march <q> <r>' (the same kind of hex; the whole squad walks there for up to 3 rounds, only with no enemy in sight), 'climb <q> <r>' (absolute hex of an adjacent ridge, e.g. 'climb 1 -1'), 'mine <q> <r>' (absolute hex of an adjacent rock; 1 AP, it becomes scrub, +1 mineral), 'flank <q> <r>' (absolute hex exactly 2 steps away, free, no rock or ridge, next to an enemy that another squad unit stands next to; 1 AP, squad only, dashes through a free hex), 'attack <unit id>' (an enemy within the unit's range), 'play aim' (an enemy in sight and 3 or more AP, or 2 or more AP with a jab or harpoon in the hand),'play brace', 'play jab <unit id>' (an adjacent enemy), 'play harpoon <unit id>' (an enemy in sight within 3 hexes), 'play patch <unit id>' (this unit or an adjacent squad unit that has lost HP), 'play leap <q> <r>' (absolute hex exactly 2 steps away, seen, free, no rock or ridge; the hex between does not matter), 'play surge' (one-use item: this unit gets 2 AP (net +1 AP after the cost) in this turn), 'play trap <q> <r>' (one-use item: a steam trap on this absolute hex, adjacent and passable, without a unit and without a trap), 'salvage' (on a wreck that is not salvaged; 1 AP), 'search' (on a supply cache that is not searched; 1 AP), 'absorb' (on a full blight pod; 1 AP, +3 mutation for this unit), 'repair' (the active unit restores up to 4 HP to itself, a mechanic up to 6 HP; 2 AP, below max HP, no awake enemy in sight within 6 hexes), 'mutate <key>' (a key of the active unit's offer: hide, claw, eye, plates, heart or regrow; 0 AP), 'extract' (on a landing-zone hex), 'escape' (only with the escape device, on any hex; 1 AP, one use) or 'end_turn'." } },
@@ -572,11 +604,7 @@ mod tests {
         let (text, is_error) = act(&mut s, "attack 6");
         assert!(is_error);
         let first_line = text.lines().next().unwrap();
-        assert_eq!(
-            first_line,
-            "ERROR: 'attack 6' is not a legal action now: no living unit in sight has id 6. Call the actions tool \
-             for the list."
-        );
+        assert_eq!(first_line, "ERROR: 'attack 6' is not a legal action now: no living unit in sight has id 6.");
         // A squad unit as target: that reason alone.
         let (text, is_error) = act(&mut s, "attack 2");
         assert!(is_error);
@@ -597,7 +625,7 @@ mod tests {
         assert!(text.contains("LEGAL ACTIONS for"), "{text}");
         // The list comes after the result and the state, and is for the next active unit, Cog.
         assert!(text.find("RESULT: ").unwrap() < text.find("LEGAL ACTIONS for").unwrap());
-        assert!(text.find("\nUNITS (").unwrap() < text.find("LEGAL ACTIONS for").unwrap());
+        assert!(text.find("\nUNITS\n").unwrap() < text.find("LEGAL ACTIONS for").unwrap());
         let list = legal_list(&text);
         assert!(list.starts_with("LEGAL ACTIONS for Cog [3], AP 3/3 "), "{list}");
         assert!(list.contains("\n  end_turn "), "{list}");
@@ -615,21 +643,109 @@ mod tests {
         assert!(legal_list(&text).starts_with(&format!("LEGAL ACTIONS for {label}, AP 2/3 ")), "{text}");
     }
 
+    /// Checks a short rejection: the error, then as the last line all legal action texts for `unit` (for example
+    /// `Ada [1], AP 3/3`), and no list with descriptions, no events and no state.
+    fn assert_short_rejection(s: &Session, text: &str, unit: &str) {
+        let actions: Vec<String> = s.game().legal_actions().into_iter().map(|a| a.action).collect();
+        let legal = format!("Nothing changed. Legal now for {unit}: {} (details: actions).", actions.join(", "));
+        assert_eq!(text.lines().last(), Some(legal.as_str()), "{text}");
+        for part in ["LEGAL ACTIONS", "Call the actions tool", "EVENTS (", "\nUNITS", "\nMAP ("] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+    }
+
     #[test]
-    fn act_error_lists_legal_actions() {
+    fn a_rejection_names_the_legal_actions_in_one_line() {
         let mut s = session(1);
-        for bad in ["attack 99", "fly 1 2", "play fly", "play jab"] {
+        let before = s.campaign.snapshot();
+        let events = s.campaign.events().len();
+        for bad in ["attack 99", "fly 1 2", "play fly", "play jab", "repair", "go 99 99", "fly 1 2; end_turn"] {
             let (text, is_error) = act(&mut s, bad);
             assert!(is_error, "{bad}");
-            assert!(text.starts_with("ERROR: "), "{text}");
-            let list = legal_list(&text);
-            assert!(list.starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{list}");
-            assert!(list.contains("\n  end_turn "), "{list}");
+            assert!(text.contains("ERROR: "), "{text}");
+            assert_short_rejection(&s, &text, "Ada [1], AP 3/3");
+            assert!(text.contains(", extract, end_turn (details: actions)."), "{text}");
         }
+        // No action text, and an empty one.
         let (text, is_error) = s.call("act", &json!({}));
-        assert!(is_error);
-        assert!(text.starts_with("Missing argument 'action'."));
-        assert!(text.contains("LEGAL ACTIONS for Ada [1]"), "{text}");
+        assert!(is_error && text.starts_with("Missing argument 'action'.\n"), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 3/3");
+        let (text, is_error) = act(&mut s, " ; ");
+        assert!(is_error && text.starts_with("ERROR: the 'action' text is empty.\n"), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 3/3");
+        // Nothing changed.
+        assert_eq!((s.campaign.snapshot(), s.campaign.events().len()), (before, events));
+        // The texts for players do not promise the full list.
+        assert!(INSTRUCTIONS.contains("'Nothing changed. Legal now for Ada [1], AP 3/3: ...'"));
+        assert!(!INSTRUCTIONS.contains("also after a rejected action"));
+        assert!(tool_description("act").contains("'Nothing changed. Legal now for ...'"));
+        assert!(!tool_description("act").contains("the same list"));
+    }
+
+    /// The EVENTS section of an `act` result, or an empty text.
+    fn events_section(text: &str) -> &str {
+        text.split("\n\n").nth(1).filter(|t| t.starts_with("EVENTS (")).unwrap_or_default()
+    }
+
+    #[test]
+    fn events_do_not_repeat_the_results() {
+        let (mut s, path) = session_with_log(1, "slice28-events");
+        // This card (Ada holds it on seed 1) has no other event: no section.
+        let (text, is_error) = act(&mut s, "play brace");
+        assert!(!is_error, "{text}");
+        let result = text.lines().next().unwrap().strip_prefix("RESULT: ").unwrap();
+        assert_eq!(text.matches(result).count(), 1, "{text}");
+        assert_eq!(events_section(&text), "", "{text}");
+        assert!(!text.contains("EVENTS (") && text.contains("\n\nROUND 1 | "), "{text}");
+        // The other events of an end_turn still show.
+        let (text, _) = act(&mut s, "end_turn");
+        let result = text.lines().next().unwrap().strip_prefix("RESULT: ").unwrap();
+        assert_eq!(text.matches(result).count(), 1, "{text}");
+        assert!(events_section(&text).contains("] Round 1: Cog's turn (3 AP)."), "{text}");
+        // One event for each result of a batch.
+        let first = s.campaign.events().len();
+        let (text, _) = act(&mut s, "end_turn; end_turn");
+        let shown = events_section(&text).lines().count() - 1;
+        assert_eq!(shown, s.campaign.events().len() - first - 2, "{text}");
+        assert!(!events_section(&text).contains(" ends the turn ("), "{text}");
+        // The log file and the log tool still have all events.
+        let lines = act_lines(&path);
+        let _ = std::fs::remove_file(path);
+        assert!(lines.iter().all(|l| l["events"].as_array().unwrap().contains(&l["result"])), "{lines:?}");
+        assert!(s.call("log", &json!({ "n": 100 })).0.contains(" Ada ends the turn ("));
+    }
+
+    /// An action that leaves the turn open at 0 AP: the OPEN TURN note is only in the result, and the event is not
+    /// repeated.
+    #[test]
+    fn events_do_not_repeat_a_result_with_an_open_turn_note() {
+        let mut s = session(1);
+        let away = go_three_steps(1, &[]);
+        act(&mut s, &away);
+        act(&mut s, "end_turn; end_turn");
+        let (text, _) = act(&mut s, "go 0 0");
+        assert!(text.lines().next().unwrap().contains(" OPEN TURN: "), "{text}");
+        assert_eq!(text.matches("Ada goes toward (0, 0): ").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn enemy_events_still_show() {
+        // Everybody waits until an enemy attacks in the enemy turns after an end_turn.
+        let mut s = session(1);
+        for _ in 0..120 {
+            let first = s.campaign.events().len();
+            let (text, _) = act(&mut s, "end_turn");
+            let attack = s.campaign.events()[first..].iter().find(|e| {
+                (e.text.starts_with("Blightling ") || e.text.starts_with("Brassback ") || e.text.starts_with("Turned "))
+                    && e.text.contains(" attacks ")
+            });
+            if let Some(event) = attack {
+                assert!(events_section(&text).contains(&event.text), "{}: {text}", event.text);
+                return;
+            }
+            assert!(!s.on_ship(), "no enemy attacked");
+        }
+        panic!("no enemy attacked");
     }
 
     /// The description of the MCP tool `name`.
@@ -749,14 +865,14 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("rubble"), "{text}");
-        assert!(text.contains("SQUAD MATERIALS: minerals 1, bio material 0, apex parts 0 ("), "{text}");
+        assert!(text.contains("SQUAD MATERIALS: minerals 1, bio material 0, apex parts 0\n"), "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 1/3 "), "{text}");
 
         // A mine without coordinates gives an example and the legal actions.
         let (text, is_error) = act(&mut s, "mine");
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'mine' needs two coordinates. Use 'mine <q> <r>'"), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 1/3 "), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 1/3");
     }
 
     #[test]
@@ -778,7 +894,7 @@ mod tests {
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'flank' needs two coordinates"), "{text}");
         assert!(text.starts_with("ERROR: 'flank' needs two coordinates. Use 'flank <q> <r>'"), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 3/3");
     }
 
     #[test]
@@ -812,7 +928,7 @@ mod tests {
         let (text, is_error) = act(&mut s, "climb 1");
         assert!(is_error);
         assert!(text.starts_with("ERROR: 'climb 1' needs two coordinates. Use 'climb <q> <r>'"), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 3/3");
     }
 
     #[test]
@@ -907,13 +1023,14 @@ mod tests {
         let (list, _) = s.call("actions", &json!({}));
         assert!(
             list.starts_with(
-                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool) | piles: draw 4, discard 0 \
-                 | ALSO ALWAYS AVAILABLE: go q r (walk up to your AP toward a hex, seen or unseen; not listed), \
-                 march q r (the whole squad, up to 3 rounds, no enemy in sight; not listed), extract (on L) | Several actions in one call: act \"go 0 5; go 1 4\" (max 6, stops when something important \
-                 happens)\n"
+                "LEGAL ACTIONS for Ada [1], AP 3/3 (pass the 'action' text to the act tool; coordinates are absolute) | \
+                 piles: draw 4, discard 0 | ALSO: go q r, march q r (no enemy in sight), extract (on L); batch: act \
+                 \"go 0 5; go 1 4\" (max 6)\n"
             ),
             "{list}"
         );
+        assert_eq!(list.matches("absolute").count(), 1, "{list}");
+        assert!(ALSO_AVAILABLE.contains(&format!("(max {MAX_BATCH})")));
         // No enemy in sight: no HAND NOTE and no NOTE.
         assert!(!list.contains("NOTE: "), "{list}");
         assert!(list.contains("\n  extract "), "{list}");
@@ -1008,7 +1125,7 @@ mod tests {
         let instructions = INSTRUCTIONS;
         assert!(instructions.contains("'go <q> <r>' walks the active unit toward a hex of the map, seen or unseen"), "{instructions}");
         let (list, _) = s.call("actions", &json!({}));
-        assert!(list.lines().next().unwrap().contains("ALSO ALWAYS AVAILABLE: go q r (walk up to your AP"), "{list}");
+        assert!(list.lines().next().unwrap().contains("ALSO: go q r, march q r"), "{list}");
         assert!(!list.contains("\n  go "), "{list}");
 
         // Ada goes to a visible plain or scrub hex 3 steps from (0, 0): the first one the walk reaches.
@@ -1032,7 +1149,8 @@ mod tests {
         // The events of all steps, in order, then the automatic end of the turn.
         let events = text.split("\n\n").nth(1).expect("an EVENTS section");
         assert_eq!(events.matches("] Ada moves to ").count(), 3, "{events}");
-        assert!(events.find("] Ada goes toward ").unwrap() < events.find("] Ada ends the turn").unwrap(), "{events}");
+        assert!(events.rfind("] Ada moves to ").unwrap() < events.find("] Ada ends the turn").unwrap(), "{events}");
+        assert!(!events.contains("] Ada goes toward "), "the result is not repeated: {events}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Cog [3]"), "{text}");
 
         // Cog and Brask wait; next round Ada goes back to (0, 0), then the whole squad extracts.
@@ -1280,8 +1398,8 @@ mod tests {
         assert!(text.contains("\n3) RESULT: Brask goes toward "), "{text}");
         assert!(!text.contains("BATCH STOPPED"), "{text}");
         // One EVENTS section, one state and one list.
-        assert_eq!(text.matches("EVENTS (everything that happened").count(), 1, "{text}");
-        assert_eq!(text.matches("\nUNITS (").count(), 1, "{text}");
+        assert_eq!(text.matches("EVENTS (everything else that happened").count(), 1, "{text}");
+        assert_eq!(text.matches("\nUNITS\n").count(), 1, "{text}");
         assert_eq!(text.matches("LEGAL ACTIONS for ").count(), 1, "{text}");
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
         assert_eq!(a.campaign.snapshot(), b.campaign.snapshot());
@@ -1355,13 +1473,13 @@ mod tests {
         assert_eq!(s.game().active_ap(), Some((2, 3)));
         assert_eq!((s.calls, s.actions), (1, 2));
         assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
-        // A first action that is rejected: nothing is done, the list follows.
+        assert!(text.contains(&s.game().render_text_compact()) && text.ends_with(&s.list_text()), "{text}");
+        // A first action that is rejected: nothing is done, the answer is short.
         let (text, is_error) = act(&mut s, "fly 1 2; end_turn");
         assert!(is_error);
         assert!(text.starts_with("PARTIAL: 0 of 2 actions done; action 1 was rejected.\n1) ERROR: "), "{text}");
         assert!(text.contains("BATCH STOPPED after 1 of 2: "), "{text}");
-        assert!(!text.contains("EVENTS ("), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 2/3 "), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 2/3");
     }
 
     #[test]
@@ -1372,7 +1490,7 @@ mod tests {
         let (text, is_error) = act(&mut s, &seven);
         assert!(is_error);
         assert!(text.starts_with("ERROR: 7 actions in one call; the maximum is 6. No action was done."), "{text}");
-        assert!(legal_list(&text).starts_with("LEGAL ACTIONS for Ada [1], AP 3/3 "), "{text}");
+        assert_short_rejection(&s, &text, "Ada [1], AP 3/3");
         assert_eq!((s.actions, s.game().events().len(), s.game().round()), (0, events, 1));
         // Six is allowed.
         let six = ["end_turn"; 6].join("; ");
@@ -1413,7 +1531,7 @@ mod tests {
             assert!(!text.contains(&format!("\n{prefix}")), "{prefix}: {text}");
         }
         assert!(text.contains("\nRules: call observe.\n"), "{text}");
-        for part in ["\nENEMIES: ", "\nUNITS (", "\nTHREATS (", "\nMAP (", "\n  r=  0 | ", "\nLEGAL ACTIONS for "] {
+        for part in ["\nENEMIES: ", "\nUNITS\n", "\nTHREATS (", "\nMAP (", "\n  r=  0 | ", "\nLEGAL ACTIONS for "] {
             assert!(text.contains(part), "{part}: {text}");
         }
         let (text, _) = s.call("observe", &json!({}));
@@ -1821,6 +1939,20 @@ mod tests {
         let before = text.len() - compact.len() + full.len();
         println!("act result in round 3 ({action}): {before} characters before, {} now", text.len());
         assert!(text.len() < before);
+    }
+
+    // ----- Slice 28: short results and rejections -----
+
+    /// Slice 28 numbers: the sizes of an `end_turn` result and of a rejected action on seed 1. Run with
+    /// `--nocapture` to see them.
+    #[test]
+    fn slice28_act_result_sizes() {
+        let (result, _) = act(&mut session(1), "end_turn");
+        let (rejected, _) = act(&mut session(1), "attack 99");
+        // Before slice 28: 7273 and 1469 characters.
+        let (result, rejected) = (result.chars().count(), rejected.chars().count());
+        println!("end_turn: {result} characters, rejected: {rejected}");
+        assert!(result < 5000 && rejected < 300, "{result} {rejected}");
     }
 
     // ----- Slice 6: discard line after a go, new texts -----
@@ -2506,7 +2638,7 @@ mod tests {
         let (text, is_error) = act(&mut s, "go -12 6");
         assert!(!is_error && text.starts_with(&format!("RESULT: Ada goes toward {to}: ")), "{text}");
         let events = text.split("\n\n").nth(1).expect("an EVENTS section");
-        assert!(events.contains("] Ada moves to ") && events.contains("] Ada goes toward "), "{events}");
+        assert!(events.contains("] Ada moves to "), "{events}");
         // A hex off the map is still a rejection.
         let (text, is_error) = act(&mut s, "go -13 6");
         assert!(is_error && text.contains("(-13, 6) is off the map"), "{text}");
@@ -2524,14 +2656,15 @@ mod tests {
         let (text, is_error) = act(&mut s, "march -12 6");
         assert!(!is_error && text.starts_with("RESULT: March toward (-12, 6) stopped:"), "{text}");
         let events = text.split("\n\n").nth(1).expect("an EVENTS section");
-        assert!(events.contains("] Ada moves to ") && events.contains("] March toward (-12, 6) stopped:"), "{events}");
+        assert!(events.contains("] Ada moves to ") && !events.contains("] March toward (-12, 6) stopped:"), "{events}");
         let active = s.game().active_label().unwrap();
         assert!(legal_list(&text).starts_with(&format!("LEGAL ACTIONS for {active}")), "{text}");
         // One action and one line in the log, with all events.
         let lines = act_lines(&path);
         assert_eq!((s.calls, s.actions, lines.len()), (1, 1, 1));
         assert_eq!(lines[0]["action"], "march -12 6");
-        assert_eq!(lines[0]["events"].as_array().unwrap().len(), events.lines().count() - 1);
+        // The log also has the event of the result, and EVENTS has a header line in its place.
+        assert_eq!(lines[0]["events"].as_array().unwrap().len(), events.lines().count());
         let _ = std::fs::remove_file(path);
         // A rejection gives the reason.
         let (text, is_error) = act(&mut session(1), "march 0 0");
@@ -2590,7 +2723,7 @@ mod tests {
         let mut s = ship_session(1);
         let (text, is_error) = act(&mut s, "hire sabeth 1; launch");
         assert!(!is_error, "{text}");
-        assert!(text.contains("\n  [ship] Sabeth [1] joins the squad with the trait mechanic "), "{text}");
+        assert!(text.starts_with("1) RESULT: Sabeth [1] joins the squad with the trait mechanic "), "{text}");
         assert!(text.contains("\n  [1] Sabeth ") && text.contains("\n      mech: strider | trait: mechanic\n"), "{text}");
         let unit = s.game().snapshot()["units"][0].clone();
         assert_eq!((&unit["id"], &unit["name"]), (&json!(1), &json!("Sabeth")));
@@ -2714,7 +2847,7 @@ mod tests {
         let mut s = ship_session(1);
         s.log = Some(OpenOptions::new().append(true).open(&path).unwrap());
         let (text, _) = act(&mut s, "analyse minerals");
-        assert!(text.contains("\n  [ship] The ship analyses minerals."), "{text}");
+        assert!(text.starts_with("RESULT: The ship analyses minerals.") && !text.contains("[ship] "), "{text}");
         act(&mut s, "launch");
         let lines = act_lines(&path);
         let _ = std::fs::remove_file(&path);
@@ -2789,7 +2922,9 @@ mod tests {
         for text in [INSTRUCTIONS.to_string(), tools().to_string()] {
             assert!(!text.contains("2 or more AP and an enemy in sight"), "the old aim rule: {text}");
         }
-        assert!(ALSO_AVAILABLE.contains("toward a hex, seen or unseen; not listed"));
+        for part in ["go q r", "march q r", "extract", "\"go 0 5; go 1 4\""] {
+            assert!(ALSO_AVAILABLE.contains(part), "{part}");
+        }
     }
 
     #[test]
@@ -2799,7 +2934,8 @@ mod tests {
                 assert!(text.contains(part), "{part}: {text}");
             }
         }
-        for part in ["CACHES line", "boiler = +1 max AP from the next turn of the unit on; -2 speed at once", "barrel = +1 attack range", "mutation level L ignores M"] {
+        let boiler = format!("boiler = {}", brassblight_core::cache::Perk::Boiler.effect());
+        for part in ["CACHES line", &boiler, "barrel = +1 attack range", "mutation level L ignores M"] {
             assert!(INSTRUCTIONS.contains(part), "{part}");
         }
         let observe = tool_description("observe");
