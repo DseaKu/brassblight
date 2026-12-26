@@ -121,6 +121,7 @@ timeline
                : Cycle 0043 - UI 3, animations, help screen, tips, clear texts - first expeditions 1 win, 3 retreats
                : Cycle 0044 - slice 24, apex tracks - first expeditions 1 win, 1 retreat, 2 stopped
                : Cycle 0045 - slice 25, go into the fog and three warnings - first expeditions 1 win, 2 retreats, 1 stopped
+               : Cycle 0046 - slice 26, march for the whole squad - first expeditions 2 wins, 1 retreat, 1 stopped
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -137,9 +138,9 @@ reached the time limit while the computer was asleep. Its real cost is not 0.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]
     y-axis "USD" 0 --> 14
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79, 13.25, 10.47, 10.09, 9.15, 0, 8.15, 9.30, 11.91, 7.40, 6.62]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79, 13.25, 10.47, 10.09, 9.15, 0, 8.15, 9.30, 11.91, 7.40, 6.62, 7.13]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -175,6 +176,7 @@ Cycle 0042 (Opus 5.6): builder 7.17 USD, cycle total 9.30 USD.
 Cycle 0043 (Opus 5.6): builder 9.75 USD, cycle total 11.91 USD. It was a larger step.
 Cycle 0044 (Opus 5.6): builder 5.41 USD, cycle total 7.40 USD.
 Cycle 0045 (Opus 5.6): builder 4.88 USD, cycle total 6.62 USD.
+Cycle 0046 (Opus 5.6): builder 5.39 USD, cycle total 7.13 USD.
 
 ## 6. Where you find the resources
 
