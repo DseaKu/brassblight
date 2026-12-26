@@ -49,6 +49,15 @@
 10. `game/render`:
     - The MUTATION OFFER block in `panel.rs` shows one heading for each unit with an offer, with the unit's name. Each line is clickable.
     - The keys Q, W and T keep choosing from the first offer shown.
+11. The HUD (`hud.rs`) is the main view of the owner. `Details` is closed at the start. The HUD now shows the buttons of `offered(&self.legal)` below the title `<active unit>: choose a bonus`. With the new legal actions, this gives up to 9 buttons with a wrong title. Change it:
+    - Show the buttons of **one** unit at a time, with the name of this unit in the title.
+    - At the start of each squad turn, show the offer of the active unit. If it has none, show the first other unit with an offer.
+    - A click on a squad card with `+ BONUS` shows the offer of this unit. The click also centers the camera on the unit, as now.
+    - After a choice, show the next open offer, if there is one.
+    - The three buttons do not cover another HUD part at 1280x720, 1920x1080 and 3024x1800 pixels.
+12. The tip `Offer` in `tips.rs` says `Do it in the turn of this unit.` Change it to the new rule. Check the help screen and `game/render/README.md` for the old rule.
+
+The UI goals of the owner still apply: XCOM from the top, the mouse alone is sufficient, few key bindings. Add no new key.
 
 ## Acceptance criteria
 - The gate passes:
@@ -74,7 +83,12 @@
 - **Headless tests:**
   - `end_turn; mutate <key> <id>` runs both actions.
   - `end_turn; mutate <key>` keeps its current behaviour.
-- **Render test:** click the offer line of a unit that is not active.
+- **Render tests:**
+  - Click the offer line of a unit that is not active in `Details`.
+  - With two open offers, the HUD shows 3 buttons, and the title has the name of their unit.
+  - A click on the squad card of the other unit changes the title and the buttons. A click on a button gives the bonus to this unit.
+  - Each legal `mutate` action is available with the mouse from the HUD, with `Details` closed.
+- **Screenshot** at 1920x1080 and 1280x720: the HUD with offers of two or more units. Look at it and report what you see.
 
 ## Out of scope
 - Balance changes of any kind.
