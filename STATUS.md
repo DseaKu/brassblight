@@ -1,20 +1,21 @@
 # Brassblight harness status
 
-_Updated 2026-12-26 10:26 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-26 11:49 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0050, weekly usage 91% >= threshold 90%; waiting until 2026-12-29 04:02 (since 10:26)
+🟡 **WAITING** for the usage limit: cycle 0051, weekly usage 92% >= threshold 90%; waiting until 2026-12-29 04:02 (since 11:49)
 
-**Next step:** Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted
+**Next step:** UI 4: the level-up window in the middle, and a bonus or `decline` before any other action
 
-**This run:** started 2026-12-26 10:03, 0 cycles finished, usage $7.54 of $40, time 24 min of 8 h.  
+**This run:** started 2026-12-26 11:49, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
 **Today:** usage $45.44.  
-**Subscription:** session 66% (resets 2026-12-26 13:00, threshold 85%), week 91% (resets 2026-12-29 04:00, threshold 90%). Measured 10:25.
+**Subscription:** session 76% (resets 2026-12-26 13:00, threshold 85%), week 92% (resets 2026-12-29 04:00, threshold 90%). Measured 11:49.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0050 | 2026-12-26 10:03 | running | … | $7.54 (1x) | $0.00 | $0.00 | **$7.54** |  |
+| 0051 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0050 | 2026-12-26 10:03 | - | … | $7.54 (1x) | $0.00 | $0.00 | **$7.54** |  |
 | 0049 | 2026-12-26 09:42 | 19 min | ok | $4.94 (1x) | $0.80 | $0.86 | **$6.60** | Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted |
 | 0048 | 2026-12-26 09:24 | 18 min | ok | $3.62 (1x) | $0.71 | $0.54 | **$4.87** | Slice 29: choose a mutation bonus when it appears |
 | 0047 | 2026-12-26 04:21 | 30 min | ok | $2.71 (1x) | $1.83 | $0.72 | **$5.26** | Slice 28: short `act` results and rejections, and four unclear lines |
@@ -25,13 +26,12 @@ _Updated 2026-12-26 10:26 (local time on the dev PC). Written by the harness; do
 | 0042 | 2026-12-25 22:30 | 30 min | ok | $7.17 (1x) | $1.48 | $0.65 | **$9.30** | UI 3: animations for moves and attacks, a help screen, tips, and four clear texts |
 | 0041 | 2026-12-25 22:04 | 26 min | ok | $6.30 (1x) | $1.33 | $0.53 | **$8.15** | UI 2: a new ship screen and market with tiles and radial menus |
 | 0040 | 2026-12-25 10:51 | - | … | $0.00 (1x) ⚠ | $0.00 | $0.00 | **$0.00** |  |
-| 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-26 | 6 | $45.44 | 2 h 54 min | 68 h 45 min |
+| 2026-12-26 | 6 | $45.44 | 2 h 54 min | 132 h 58 min |
 | 2026-12-25 | 6 | $59.07 | 3 h 40 min | 7 h 35 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
