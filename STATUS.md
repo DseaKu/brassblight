@@ -2,11 +2,11 @@
 
 _Updated 2026-12-26 10:01 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0049, commit (since 10:01, 0 min)
+🔴 **STOPPED** at 2026-12-26 10:01: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted
 
-**This run:** started 2026-12-26 09:42, 1 cycles finished, usage $6.60 of $40, time 19 min of 8 h.  
+**This run:** started 2026-12-26 09:42, 1 cycles finished, usage $6.60 of $40, time 20 min of 8 h.  
 **Today:** usage $37.89.  
 **Subscription:** session 46% (resets 2026-12-26 13:00, threshold 85%), week 89% (resets 2026-12-29 04:00, threshold 90%). Measured 10:01.
 
