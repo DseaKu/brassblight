@@ -7,7 +7,7 @@
 use crate::anim::Before;
 use crate::areas::Tile;
 use crate::help;
-use crate::input::offered;
+use crate::input::offers;
 use crate::layout::Rect;
 use crate::log_view::{event_style, log_rows, squad_names};
 use crate::paint::{Canvas, LARGE, NORMAL, Paint, SMALL, cols, place_near, row_h, style_key, wrapped};
@@ -33,7 +33,7 @@ const PANEL_MIN_H: i32 = 300;
 /// A part of the HUD that a click uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
-    /// Show this unit on the map: the camera centers on it.
+    /// Show this unit on the map: the camera centers on it. The offer of a unit with an open one shows too.
     Unit(u32),
     /// The arrow at the window edge to this enemy, which is in sight of the squad but out of the window.
     Arrow(u32),
@@ -472,7 +472,8 @@ impl Builder<'_> {
         self.canvas.rows(x, (bar.h - h) / 2, size, rows);
     }
 
-    /// The cards of the squad units, then the mutation offer of the active unit.
+    /// The cards of the squad units, then the mutation offer of one unit: the unit that the player selected
+    /// (`Session::offer_unit`), else the active unit, else the first other unit with an offer.
     fn left_column(&mut self) {
         let f = self.session.frame;
         let column = f.left_column();
@@ -502,6 +503,9 @@ impl Builder<'_> {
             // Below the sprite, so that the text has the full width of the card.
             self.canvas.text(rect.x + f.px(6), top + 3 * row, NORMAL, if danger { 'C' } else { 's' }, turns_text(&u));
             let mut tip = vec![(format!("Click to show {} at {} on the map.", u.name, u.pos), 'w')];
+            if u.has_offer() {
+                tip.push((format!("The click also shows the bonuses that {} can choose now.", u.name), 'G'));
+            }
             if let Some(n) = u.turns_in {
                 let when = if n == 0 { "in this round".to_string() } else { format!("in {}", rounds(n)) };
                 let text = format!("The blight turns {} into an enemy {when}. Each kill and each pod makes this time shorter.", u.name);
@@ -510,9 +514,10 @@ impl Builder<'_> {
             self.widget(rect, Button::Unit(u.id), tip);
         }
 
-        let offer: Vec<Action> = offered(&self.legal).cloned().collect();
-        let Some(active) = self.view.active().filter(|_| !offer.is_empty()) else { return };
-        let title = format!("{}: choose a bonus", active.name);
+        let active = self.view.active_unit.unwrap_or_default();
+        let Some((id, offer)) = offers(&self.legal, active, self.session.offer_unit).into_iter().next() else { return };
+        let Some(unit) = self.view.unit(id) else { return };
+        let title = format!("{}: choose a bonus", unit.name);
         let head = Rect { x: column.x, y, w: column.w, h: f.px(20) };
         self.parts.push(("offer title", head));
         self.canvas.fill(head, 'k', 0.95);
@@ -520,9 +525,9 @@ impl Builder<'_> {
         y += head.h + f.px(4);
         for action in offer {
             let Some(info) = self.infos.iter().find(|i| i.action == action.to_string()) else { continue };
-            // `Choose the bonus Thick Hide: +4 max HP ...`: the name, then the full effect.
-            let text = info.description.trim_start_matches("Choose the bonus ").to_string();
-            let (name, effect) = text.split_once(": ").unwrap_or((&text, ""));
+            // `Choose the bonus Thick Hide for Brask [2]: +4 max HP ...`: the title has the unit, so only the name of
+            // the bonus shows, then the full effect.
+            let (name, effect) = (radial::label(&action), info.description.split_once(": ").map_or("", |(_, effect)| effect));
             let rows = wrapped(&f, column.w - f.px(14), SMALL, &[(effect.to_string(), 'w')]);
             let h = f.px(22) + self.canvas.row_h(SMALL) * rows.len() as i32 + f.px(4);
             let rect = Rect { x: column.x, y, w: column.w, h };

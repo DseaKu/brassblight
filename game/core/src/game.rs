@@ -280,8 +280,9 @@ pub enum Action {
     /// Squad only: the unit restores up to `REPAIR_HP` HP to itself. Not at full HP, and not with an
     /// awake enemy in sight within `DISCARD_RANGE` of it.
     Repair,
-    /// Squad only: choose this bonus from the unit's open mutation offer (0 AP).
-    Mutate { bonus: Bonus },
+    /// Squad only: choose this bonus from the open mutation offer of the squad unit with the id `target`, or of the
+    /// active unit without a target (0 AP). The legal actions have a target only for the units that are not active.
+    Mutate { bonus: Bonus, target: Option<u32> },
     /// Squad only, on a landing-zone hex: the unit leaves the map for good (0 AP).
     Extract,
     /// Squad only, with the escape device (`Upgrade::Escape`): the unit leaves the map for good, from any hex.
@@ -336,7 +337,7 @@ impl Action {
     /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`, `march <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
     /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `play leap <q> <r>`, `salvage`, `search`, `absorb`, `repair`,
-    /// `mutate <key>`, `extract`, `escape` or `end_turn`.
+    /// `mutate <key>`, `mutate <key> <unit id>`, `extract`, `escape` or `end_turn`.
     /// `play jab` without a target parses; `act` rejects it with a reason.
     pub fn parse(s: &str) -> Result<Action, String> {
         let cleaned = s.replace([',', '(', ')', '[', ']'], " ");
@@ -378,13 +379,18 @@ impl Action {
             ["repair", ..] => {
                 Err(format!("'{s}': repair takes no arguments. Use 'repair': the active unit repairs only itself."))
             }
-            ["mutate", key] => Bonus::from_key(key).map(|bonus| Action::Mutate { bonus }).ok_or_else(|| {
-                format!("unknown bonus '{key}'. Valid keys: {}. Use 'mutate <key>', e.g. 'mutate hide'.", Bonus::all_keys())
-            }),
-            ["mutate", ..] => Err(format!(
-                "'{s}' needs one bonus key. Valid keys: {}. Use 'mutate <key>', e.g. 'mutate hide'.",
-                Bonus::all_keys()
-            )),
+            ["mutate"] => Err(format!("'{s}' needs one bonus key. Valid keys: {}. {MUTATE_HELP}", Bonus::all_keys())),
+            ["mutate", key, rest @ ..] => {
+                let bonus = Bonus::from_key(key).ok_or_else(|| {
+                    format!("unknown bonus '{key}'. Valid keys: {}. {MUTATE_HELP}", Bonus::all_keys())
+                })?;
+                let target = match rest {
+                    [] => None,
+                    [id] => Some(id.parse().map_err(|_| format!("bad unit id: {id}. {MUTATE_HELP}"))?),
+                    _ => return Err(format!("'{s}' has too many arguments. {MUTATE_HELP}")),
+                };
+                Ok(Action::Mutate { bonus, target })
+            }
             ["move", q, r] => Ok(Action::Move { to: coords(q, r)? }),
             ["climb", q, r] => Ok(Action::Climb { to: coords(q, r).map_err(|e| format!("{e}. {climb_help}"))? }),
             ["climb", ..] => Err(format!("'{s}' needs two coordinates. {climb_help}")),
@@ -450,7 +456,8 @@ impl fmt::Display for Action {
             Action::Search => write!(f, "search"),
             Action::Absorb => write!(f, "absorb"),
             Action::Repair => write!(f, "repair"),
-            Action::Mutate { bonus } => write!(f, "mutate {bonus}"),
+            Action::Mutate { bonus, target: Some(t) } => write!(f, "mutate {bonus} {t}"),
+            Action::Mutate { bonus, target: None } => write!(f, "mutate {bonus}"),
             Action::Extract => write!(f, "extract"),
             Action::Escape => write!(f, "escape"),
             Action::EndTurn => write!(f, "end_turn"),
@@ -476,6 +483,8 @@ const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a hex o
 pub const MARCH_ROUNDS: u32 = 3;
 const MARCH_HELP: &str = "Use 'march <q> <r>' with the absolute coordinates of a hex of the map, e.g. 'march 3 -2'. The whole \
                           squad walks there, for up to 3 rounds; it works only without an enemy in sight.";
+const MUTATE_HELP: &str = "Use 'mutate <key>' for the active unit, e.g. 'mutate hide', or 'mutate <key> <unit id>' for another \
+                           squad unit, e.g. 'mutate hide 2'.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -1591,8 +1600,12 @@ impl Game {
     pub fn turns_in(&self, e: Entity) -> Option<u32> {
         self.mutation(e)?;
         // The active unit's turn has started, so it turns in a later round.
-        let acted = self.order.iter().position(|x| *x == e).is_some_and(|i| i <= self.active);
-        Some(self.rounds_until_limit(e).max(u32::from(acted)))
+        Some(self.rounds_until_limit(e).max(u32::from(self.has_acted(e))))
+    }
+
+    /// True when the turn of `e` in this round has started already.
+    fn has_acted(&self, e: Entity) -> bool {
+        self.order.iter().position(|x| *x == e).is_some_and(|i| i <= self.active)
     }
 
     /// How much the blight rises at the start of the next round (0 or 1), as `start_round` does it.
@@ -1640,7 +1653,7 @@ impl Game {
         Some(format!("[{cause} gives {name} mutation {after}: {}]", parts.join(", ")))
     }
 
-    /// The effect of `bonus` for the active unit `e` in the action list. Regrowth shows the mutation
+    /// The effect of `bonus` for squad unit `e` in the action list. Regrowth shows the mutation
     /// of the unit now, and says when it has no effect (from `MUTATION_LIMIT` on; the mutation never falls).
     fn bonus_effect_now(&self, e: Entity, bonus: Bonus) -> String {
         let (Bonus::Regrow, Some(now)) = (bonus, self.mutation(e)) else {
@@ -1650,7 +1663,8 @@ impl Game {
         if now >= MUTATION_LIMIT {
             return format!("no effect: it works only below mutation {MUTATION_LIMIT}, and {name} has mutation {now} now");
         }
-        let next = now + self.blight_rise_next_round();
+        // The next turn of a unit that is still to act comes before the blight rises again.
+        let next = if self.has_acted(e) { now + self.blight_rise_next_round() } else { now };
         let soon = if next >= MUTATION_LIMIT {
             format!("; the blight makes it {next} before the next turn of {name}, so it will not heal")
         } else {
@@ -1685,7 +1699,8 @@ impl Game {
     /// turns at the start of its next turn, level 3)`. An unstable unit with Regrowth also gets
     /// `; Regrowth is off`. An open offer adds the number of bonuses that the unit can choose now, one
     /// after the other: `, 2 bonuses to choose`. At the top bonus level: `(level 3 of 3)`. `brief` shortens the
-    /// clock: `turns in 10 rounds at the latest`. Empty for enemies.
+    /// clock: `turns in 10 rounds at the latest`. A level that ignores carapace points of the apex adds
+    /// `  level ignores 1 apex carapace` at the end. Empty for enemies.
     fn mutation_text(&self, e: Entity, brief: bool) -> String {
         let Some(value) = self.mutation(e) else {
             return String::new();
@@ -1710,16 +1725,20 @@ impl Game {
             },
             None => String::new(),
         };
+        let ignores = match level.min(self.planet.apex().carapace) {
+            0 => String::new(),
+            points => format!("  level ignores {points} apex carapace"),
+        };
         if value < MUTATION_LIMIT {
             let next = mutation::next_level_at(value).map_or_else(
                 || format!(" of {}", MUTATION_LEVELS.len()),
                 |at| format!(", next at {at}"),
             );
-            return format!("mutation {value}/{TURN_LIMIT}, {turns} (level {level}{next}{choose})");
+            return format!("mutation {value}/{TURN_LIMIT}, {turns} (level {level}{next}{choose}){ignores}");
         }
         let off = if self.has_bonus(e, Bonus::Regrow) { format!("; {} is off", Bonus::Regrow.name()) } else { String::new() };
         let when = if value < TURN_LIMIT { TURN_LIMIT.to_string() } else { "the start of its next turn".to_string() };
-        format!("mutation {value}, {turns} (unstable, turns at {when}, level {level}{choose}{off})")
+        format!("mutation {value}, {turns} (unstable, turns at {when}, level {level}{choose}{off}){ignores}")
     }
 
     /// Raises the stored mutation level of squad unit `e` to its mutation, one level at a time. Each
@@ -1729,14 +1748,16 @@ impl Game {
         let reached = self.mutation(e).map_or(0, mutation::level_for);
         let carapace = self.planet.apex().carapace;
         let sources = self.mutation_sources(e);
+        // With the id, the actions are valid in the turn of each squad unit.
+        let id = Some(self.unit(e).id);
         while let Some(mut m) = self.world.get_mut::<Mutation>(e).filter(|m| m.level < reached) {
             m.level += 1;
             let head = format!("reaches mutation level {} {sources}{}", m.level, Self::carapace_level_note(m.level, carapace));
             let text = if m.draw_offer(&mut self.offer_rng) {
-                format!("{head}. Choose: {}.", m.offer_actions())
+                format!("{head}. Choose: {}.", m.offer_actions(id))
             } else {
                 let first = m.bonuses.len() + 1;
-                format!("{head}. Choose the bonus of level {first} first: {}.", m.offer_actions())
+                format!("{head}. Choose the bonus of level {first} first: {}.", m.offer_actions(id))
             };
             let name = self.unit(e).name.clone();
             self.log(format!("{name} {text} {}", Self::choice_note(&name)));
@@ -1757,21 +1778,21 @@ impl Game {
         )
     }
 
-    /// ` (each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)`: what the new
-    /// mutation `level` of a unit does against an apex with this `carapace`. The level gives it, not the bonus. Empty when the level ignores no more points: without a carapace, and at each level
-    /// above the carapace.
+    /// ` (level effect, not the bonus: its hits now ignore 1 carapace point of the apex)`: what the new mutation
+    /// `level` of a unit does against an apex with this `carapace`. Empty when the level ignores no more points:
+    /// without a carapace, and at each level above the carapace.
     fn carapace_level_note(level: u32, carapace: u32) -> String {
         // Each level ignores 1 point, so level `carapace` ignored the last one.
         if level > carapace {
             return String::new();
         }
         let s = if level == 1 { "" } else { "s" };
-        format!(" (each mutation level, with any bonus: its hits now ignore {level} carapace point{s} of the apex)")
+        format!(" (level effect, not the bonus: its hits now ignore {level} carapace point{s} of the apex)")
     }
 
-    /// `Brask chooses in the turn of Brask (0 AP).`, the end of each event about a mutation offer.
+    /// `Brask can choose in any squad turn (0 AP).`, the end of each event about a mutation offer.
     fn choice_note(name: &str) -> String {
-        format!("{name} chooses in the turn of {name} ({} AP).", Action::MUTATE_AP)
+        format!("{name} can choose in any squad turn ({} AP).", Action::MUTATE_AP)
     }
 
     /// `5/15`, or `15 (limit 15: Ada turns into an enemy at the start of its next turn)`: the mutation of squad
@@ -1796,11 +1817,10 @@ impl Game {
         self.update_mutation_level(e);
     }
 
-    /// The active unit takes `bonus` from its offer. Changes its stats, then opens the next offer
+    /// Squad unit `e`, active or not, takes `bonus` from its offer. Changes its stats, then opens the next offer
     /// when another level is still unused. Returns the result text.
-    fn mutate(&mut self, bonus: Bonus) -> String {
-        let e = self.active_unit();
-        let name = self.unit(e).name.clone();
+    fn mutate(&mut self, e: Entity, bonus: Bonus) -> String {
+        let (id, name) = (self.unit(e).id, self.unit(e).name.clone());
         let mut m = self.world.get_mut::<Mutation>(e).expect("a squad unit");
         m.bonuses.push(bonus);
         m.offer.clear();
@@ -1811,7 +1831,7 @@ impl Game {
                 self.world.get_mut::<Vitals>(e).expect("vitals").hp += mutation::HIDE_HP;
             }
             Bonus::Claw => s.damage += mutation::CLAW_DAMAGE,
-            // The AP of this turn and the turn order of this round stay as they are.
+            // The AP of a turn that has started and the turn order of this round stay as they are.
             Bonus::Heart => {
                 s.max_ap += mutation::HEART_AP;
                 s.speed = s.speed.saturating_sub(mutation::HEART_SPEED);
@@ -1826,7 +1846,7 @@ impl Game {
             let level = m.bonuses.len() + 1;
             let text = format!(
                 "{name} also has the bonus of mutation level {level}. Choose: {}. {}",
-                m.offer_actions(),
+                m.offer_actions(Some(id)),
                 Self::choice_note(&name)
             );
             self.log(text);
@@ -1834,14 +1854,44 @@ impl Game {
         msg
     }
 
-    /// The offer of the active unit for a rejected `mutate`: `Offer of Cog: hide, claw, eye`, or
-    /// that the unit has no bonus to choose now. Then each other unit with an open offer: `; Brask [2] has
-    /// an open offer: claw, eye, heart (Brask chooses in the turn of Brask)`. `None` when the game is over.
+    /// The squad units on the map with an open offer: the active unit first, then the others by id. Empty in the turn
+    /// of an enemy.
+    fn choosers(&self) -> Vec<Entity> {
+        let active = self.active_unit();
+        if self.unit(active).faction != Faction::Squad {
+            return Vec::new();
+        }
+        let others = self.squad().into_iter().filter(|u| *u != active);
+        std::iter::once(active).chain(others).filter(|u| !self.offer(*u).is_empty()).collect()
+    }
+
+    /// The unit id in the `mutate` action of `e`: none for the active unit.
+    fn mutate_target(&self, e: Entity) -> Option<u32> {
+        (e != self.active_unit()).then(|| self.unit(e).id)
+    }
+
+    /// `action`, but a `mutate` with the id of the active unit is the same as one without an id.
+    fn own_form(&self, action: &Action) -> Action {
+        match action {
+            Action::Mutate { bonus, target: Some(id) } if *id == self.unit(self.active_unit()).id => {
+                Action::Mutate { bonus: *bonus, target: None }
+            }
+            _ => action.clone(),
+        }
+    }
+
+    /// `offer_text` for the active unit, for a `mutate` with a wrong or missing key. `None` when the game is over.
     pub fn mutation_offer_text(&self) -> Option<String> {
         if self.outcome.is_some() {
             return None;
         }
-        let e = self.active_unit();
+        self.offer_text(self.active_unit())
+    }
+
+    /// The offer of squad unit `e` for a rejected `mutate`: `Offer of Cog: hide, claw, eye`, or
+    /// that the unit has no bonus to choose now. Then each other unit with an open offer: `; Brask [2] has
+    /// an open offer: claw, eye, heart (use 'mutate <key> 2' in any squad turn)`. `None` for an enemy.
+    fn offer_text(&self, e: Entity) -> Option<String> {
         let name = &self.unit(e).name;
         let offer = self.offer(e);
         let mut text = if offer.is_empty() {
@@ -1851,22 +1901,30 @@ impl Game {
         } else {
             format!("Offer of {name}: {}", bonus_keys(offer))
         };
-        let squad = self.units.iter().copied().filter(|u| self.unit(*u).faction == Faction::Squad);
-        for other in self.by_id(squad.filter(|u| *u != e && !self.offer(*u).is_empty()).collect()) {
-            let (who, keys) = (&self.unit(other).name, bonus_keys(self.offer(other)));
-            text += &format!("; {} has an open offer: {keys} ({who} chooses in the turn of {who})", self.label(other));
+        for other in self.choosers().into_iter().filter(|u| *u != e) {
+            let (id, keys) = (self.unit(other).id, bonus_keys(self.offer(other)));
+            text += &format!("; {} has an open offer: {keys} (use 'mutate <key> {id}' in any squad turn)", self.label(other));
         }
         Some(text)
     }
 
-    /// `MUTATION: Cog has a free bonus to choose (0 AP).`, the last line of the LEGAL ACTIONS text.
-    /// `None` when the active unit has no open offer or the game is over.
+    /// `MUTATION: free bonus to choose now (0 AP): Cog ('mutate <key>'), Brask ('mutate <key> 2').`, the last line of
+    /// the LEGAL ACTIONS text: each squad unit with an open offer, the active unit first. `None` when no unit has
+    /// an open offer or the game is over.
     pub fn mutation_note(&self) -> Option<String> {
-        if self.outcome.is_some() || self.offer(self.active_unit()).is_empty() {
+        if self.outcome.is_some() {
             return None;
         }
-        let name = &self.unit(self.active_unit()).name;
-        Some(format!("MUTATION: {name} has a free bonus to choose ({} AP).", Action::MUTATE_AP))
+        let units: Vec<String> = self
+            .choosers()
+            .into_iter()
+            .map(|u| {
+                let id = self.mutate_target(u).map(|id| format!(" {id}")).unwrap_or_default();
+                format!("{} ('mutate <key>{id}')", self.unit(u).name)
+            })
+            .collect();
+        let ap = Action::MUTATE_AP;
+        (!units.is_empty()).then(|| format!("MUTATION: free bonus to choose now ({ap} AP): {}.", units.join(", ")))
     }
 
     /// The damage of a hit of `amount` by `attacker` on `target`. Scale Plates take `PLATES_BLOCK` off
@@ -2896,16 +2954,25 @@ impl Game {
                 }
             }
             Action::Repair => reasons = self.repair_problems(e),
-            Action::Mutate { bonus } => {
+            Action::Mutate { bonus, target } => {
                 if self.unit(e).faction != Faction::Squad {
                     return format!("{name} cannot mutate");
                 }
-                if self.has_bonus(e, bonus) {
-                    reasons.push(format!("{name} already has '{bonus}' ({})", bonus.name()));
-                } else if !self.offer(e).is_empty() {
-                    reasons.push(format!("'{bonus}' is not in the offer"));
+                // An enemy gets the same text as an unknown id, so the text never tells about a hidden enemy.
+                let chooser = match target {
+                    None => Some(e),
+                    Some(id) => self.squad().into_iter().find(|u| self.unit(*u).id == id),
+                };
+                if let Some(u) = chooser {
+                    if self.has_bonus(u, bonus) {
+                        reasons.push(format!("{} already has '{bonus}' ({})", self.unit(u).name, bonus.name()));
+                    } else if !self.offer(u).is_empty() {
+                        reasons.push(format!("'{bonus}' is not in the offer"));
+                    }
+                } else if let Some(id) = target {
+                    reasons.push(format!("no squad unit on the map has id {id}"));
                 }
-                reasons.extend(self.mutation_offer_text());
+                reasons.extend(self.offer_text(chooser.unwrap_or(e)));
             }
             Action::Extract => {
                 if self.unit(e).faction != Faction::Squad {
@@ -3464,7 +3531,7 @@ impl Game {
         let legal = match action {
             Action::Go { to } => self.go_path(*to).is_ok(),
             Action::March { to } => self.march_problems(*to).is_empty(),
-            _ => self.legal_actions_raw().contains(action),
+            _ => self.legal_actions_raw().contains(&self.own_form(action)),
         };
         (!legal).then(|| self.illegal_reason(action))
     }
@@ -3666,7 +3733,7 @@ impl Game {
         }
         let foes: Vec<String> = self.enemies_in_sight().into_iter().map(|x| self.label(x)).collect();
         if !foes.is_empty() {
-            problems.push(format!("a march needs quiet ground, and an enemy is in sight: {}", foes.join(", ")));
+            problems.push(format!("a march needs quiet ground, and an enemy is in sight (a dormant one also counts): {}", foes.join(", ")));
         }
         for u in self.squad() {
             if let Some(m) = self.mutation(u).filter(|m| *m >= MUTATION_LIMIT) {
@@ -4022,7 +4089,7 @@ impl Game {
     }
 
     /// Legal actions of the active unit (squad or enemy), in this order: mutations (squad only, the
-    /// open offer), moves, climbs, mines
+    /// open offer of the active unit, then the open offers of the other squad units by id), moves, climbs, mines
     /// (squad only), flanks (squad only), attacks (by target id), card plays (aim, brace, then jab,
     /// harpoon and patch, each by target id), `salvage` (squad only, on a wreck that is not salvaged),
     /// `extract` (squad only, on the landing zone), `end_turn`. Aim needs `Deck::aim_min_ap` AP and an enemy
@@ -4045,8 +4112,12 @@ impl Game {
         let here = self.pos(e);
         let high = self.map.is_high(here);
         let free = |n: Hex| self.map.is_passable(n) && self.unit_at(n).is_none();
-        // Enemies have no mutation, so they never get mutate actions.
-        let mut out: Vec<Action> = self.offer(e).iter().map(|bonus| Action::Mutate { bonus: *bonus }).collect();
+        // Empty in the turn of an enemy.
+        let mut out: Vec<Action> = Vec::new();
+        for u in self.choosers() {
+            let target = self.mutate_target(u);
+            out.extend(self.offer(u).iter().map(|bonus| Action::Mutate { bonus: *bonus, target }));
+        }
         if ap >= Action::MOVE_AP {
             for n in here.neighbors() {
                 if free(n) && (high || !self.map.is_high(n)) {
@@ -4385,8 +4456,11 @@ impl Game {
                             "Leap to the hex {to} ({t:?}), {LEAP_DISTANCE} hexes away. The hex between does not matter."
                         )
                     }
-                    Action::Mutate { bonus } => {
-                        format!("Choose the bonus {}: {}.", bonus.name(), self.bonus_effect_now(me, *bonus))
+                    Action::Mutate { bonus, target } => {
+                        let other = target.and_then(|id| self.entity_by_id(id));
+                        let whom = other.map(|u| format!(" for {}", self.label(u))).unwrap_or_default();
+                        let effect = self.bonus_effect_now(other.unwrap_or(me), *bonus);
+                        format!("Choose the bonus {}{whom}: {effect}.", bonus.name())
                     }
                     Action::Extract => {
                         let name = &self.unit(me).name;
@@ -4651,7 +4725,7 @@ impl Game {
         let legal = match action {
             Action::Go { to } => self.go_path(*to).is_ok(),
             Action::March { to } => self.march_problems(*to).is_empty(),
-            _ => self.legal_actions_raw().contains(action),
+            _ => self.legal_actions_raw().contains(&self.own_form(action)),
         };
         if !legal {
             let reason = self.illegal_reason(action);
@@ -4954,7 +5028,10 @@ impl Game {
             Action::Search => self.search(),
             Action::Absorb => self.absorb(),
             Action::Repair => self.repair(),
-            Action::Mutate { bonus } => self.mutate(bonus),
+            Action::Mutate { bonus, target } => {
+                let unit = target.map_or(e, |id| self.entity_by_id(id).expect("the unit of a legal mutate"));
+                self.mutate(unit, bonus)
+            }
             Action::Extract => self.extract(),
             Action::Escape => self.escape(),
             Action::EndTurn => self.end_turn(),
@@ -5414,8 +5491,11 @@ impl Game {
              enemy that the unit destroyed itself (the last hit counts, also a jab), and {POD_MUTATION} more for each \
              blight pod that it absorbed. At mutation {} the unit reaches \
              a mutation level. Each level gives one bonus: the unit gets an offer of {} different bonuses, and \
-             'mutate <key>' chooses one ({} AP, only for the active unit, only a key in its offer; the offer stays \
-             until the unit chooses). Each unit can have each bonus one time. Bonuses: {}.\n",
+             you choose one of them ({} AP, only a key in the offer of the unit): 'mutate <key>' for the active unit, \
+             'mutate <key> <unit id>' for another squad unit on the map. So you can choose for each squad unit in the turn \
+             of any squad unit, also before the unit acts; the active unit and its AP do not change. The offer stays \
+             until you choose. Each level also ignores 1 point of the carapace of the apex, up to the full carapace: this \
+             is an effect of the level and not of the bonus ('level ignores N apex carapace' in UNITS). Each unit can have each bonus one time. Bonuses: {}.\n",
             MUTATION_PER_ROUND_AFTER + 1,
             MUTATION_PER_ROUND_AFTER + 1,
             MUTATION_LEVELS.map(|l| l.to_string()).join(", "),
@@ -5731,7 +5811,8 @@ impl Game {
              repair = {REPAIR_AP} AP, squad only, on any hex: the unit restores up to {REPAIR_HP} HP to itself (a pilot \
              with the trait mechanic: up to {MECHANIC_REPAIR_HP} HP), not above its max HP; not legal at full HP or when an awake enemy in sight is {DISCARD_RANGE} hexes or less from the \
              unit; a dormant enemy and a roaming apex are not awake, so they do not stop a repair; \
-             mutate = {} AP, squad only, chooses a bonus of the unit's offer (see MUTATION); \
+             mutate = {} AP, squad only, chooses a bonus of the offer of the active unit ('mutate <key>') or of another squad \
+             unit ('mutate <key> <unit id>') (see MUTATION); \
              extract = {} AP, squad only, on a landing-zone hex (L): the unit leaves the map for good; \
              escape = {} AP, only for a unit with the escape device ('escape' in its upgrades in UNITS), on any hex: the \
              unit leaves the map at once and keeps its pilot and its mech; the device works one time; an escape carries \
@@ -5842,7 +5923,9 @@ impl Game {
             }
             // The chosen bonuses and the open offer; no line when the unit has neither.
             if let Some(m) = self.world.get::<Mutation>(*e).filter(|m| !m.bonuses.is_empty() || !m.offer.is_empty()) {
-                let offer = if m.offer.is_empty() { String::new() } else { format!(" | offer: {}", m.offer_actions()) };
+                // Each action is valid now: with the id of a unit that is not active.
+                let id = (Some(*e) != active).then_some(u.id);
+                let offer = if m.offer.is_empty() { String::new() } else { format!(" | offer: {}", m.offer_actions(id)) };
                 out += &format!("      bonuses: {}{offer}\n", bonus_keys(&m.bonuses));
             }
             // The upgrades of the mech; no line without one.

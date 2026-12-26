@@ -1,7 +1,7 @@
 //! The details panel of an expedition as lines of text with a style each. It has the full state. The
 //! renderer only picks colours.
 
-use crate::input::{input_hint, offered, target_prompt};
+use crate::input::{input_hint, offers, target_prompt};
 use crate::rows::{TextArea, wrap_lines};
 use crate::session::Session;
 use crate::view::{ThreatView, UnitView, View, actions_of};
@@ -215,12 +215,12 @@ fn state_lines(session: &Session) -> Vec<Line> {
         return Vec::new();
     };
     let head = format!("BRASSBLIGHT   seed {}   expedition {}", session.seed, session.campaign.reports().len() + 1);
-    game_lines(game, &head, session.pending)
+    game_lines(game, &head, session.pending, session.offer_unit)
 }
 
-/// `state_lines` of this game. `head` is the start of the title, and `pending` the card that waits for a
-/// target.
-fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
+/// `state_lines` of this game. `head` is the start of the title, `pending` the card that waits for a
+/// target, and `selected` the unit whose mutation offer comes first (`Session::offer_unit`).
+fn game_lines(game: &Game, head: &str, pending: Option<Card>, selected: Option<u32>) -> Vec<Line> {
     let view = View::from_game(game);
     let mut out = Vec::new();
     out.push(line(format!("{head}   round {}", view.round), Style::Title));
@@ -272,13 +272,14 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
     // One time for all lines: the core needs much time for this list.
     let infos = game.legal_actions();
     let legal = actions_of(&infos);
-    if offered(&legal).next().is_some() {
-        out.push(line("MUTATION OFFER (0 AP: click the line)", Style::Heading));
-        // The offer has the same order in `offered` and in `infos`.
-        let texts = infos.iter().filter(|i| i.action.starts_with("mutate "));
-        for (action, info) in offered(&legal).zip(texts) {
-            let text = format!("[click]  {action}: {}", info.description);
-            out.push(Line { click: Some(action.clone()), ..line(text, Style::Good) });
+    for (id, actions) in offers(&legal, view.active_unit.unwrap_or_default(), selected) {
+        let name = view.unit(id).map(UnitView::label).unwrap_or_default();
+        out.push(line(format!("MUTATION OFFER of {name} ({} AP: click the line)", Action::MUTATE_AP), Style::Heading));
+        for action in actions {
+            let text = action.to_string();
+            let Some(info) = infos.iter().find(|i| i.action == text) else { continue };
+            let text = format!("[click]  {text}: {}", info.description);
+            out.push(Line { click: Some(action), ..line(text, Style::Good) });
         }
     }
     if let Some(card) = pending {
@@ -531,7 +532,7 @@ mod tests {
         // A unit that searches a perk cache has the perk in its line.
         let game = with_perk();
         let perk = View::from_game(&game).units.iter().map(UnitView::perks_text).find(|p| !p.is_empty()).unwrap();
-        let lines = game_lines(&game, "", None);
+        let lines = game_lines(&game, "", None, None);
         assert!(texts(&lines).iter().any(|l| l.ends_with(&format!("  perks: {perk}"))), "{lines:?}");
     }
 
@@ -560,7 +561,7 @@ mod tests {
             let at = game.pods()[0].pos;
             while game.outcome().is_none() {
                 if let Some(info) = game.legal_actions().into_iter().find(|i| i.action == "absorb") {
-                    let rows = wrap_lines(&game_lines(&game, "", None), area.cols());
+                    let rows = wrap_lines(&game_lines(&game, "", None, None), area.cols());
                     let row = rows.iter().find(|r| r.text.contains(" absorb (1 AP)")).expect("the absorb row");
                     assert!(row.text.starts_with(&format!("click {at}")), "{row:?}");
                     assert!(rows.iter().any(|r| r.text.starts_with("Pods (*): ")), "{rows:#?}");
@@ -647,13 +648,13 @@ mod tests {
     fn panel_shows_the_traps() {
         let mut game = with_cache(&["trap"]);
         let row = |game: &Game, start: &str| {
-            let lines = game_lines(game, "", None);
+            let lines = game_lines(game, "", None, None);
             texts(&lines).into_iter().find(|l| l.starts_with(start)).map(str::to_string)
         };
         assert!(row(&game, "Hand: ").unwrap().ends_with(&format!("trap x{ITEM_USES}")));
         assert_eq!(row(&game, "Traps (T): "), None);
         let place: Vec<Action> = legal_actions(&game).into_iter().filter(|a| matches!(a, Action::PlaceTrap { .. })).collect();
-        let lines = game_lines(&game, "", None);
+        let lines = game_lines(&game, "", None, None);
         for action in &place {
             let Action::PlaceTrap { at } = action else { unreachable!() };
             let shown = |l: &&str| l.starts_with(&format!("click {at}")) && l.contains(&format!(" {action} (1 AP)"));
@@ -662,7 +663,7 @@ mod tests {
         let Action::PlaceTrap { at } = place[0] else { unreachable!() };
         game.act(&place[0]).unwrap();
         assert_eq!(row(&game, "Traps (T): ").unwrap(), format!("Traps (T): {at}"));
-        let prompt = game_lines(&game, "", Some(Card::Trap));
+        let prompt = game_lines(&game, "", Some(Card::Trap), None);
         assert!(texts(&prompt).contains(&"Trap: click a highlighted hex (Esc cancels)."));
     }
 
@@ -678,7 +679,7 @@ mod tests {
                 let view = View::from_game(&game);
                 if let Some((t, trap)) = view.threats.iter().find_map(|t| Some((t, t.trap?))) {
                     let label = view.unit(t.enemy).unwrap().label();
-                    let lines = game_lines(&game, "", None);
+                    let lines = game_lines(&game, "", None, None);
                     let t = texts(&lines);
                     assert!(t.contains(&format!("{label}: no attack [trap at {trap} stops it]").as_str()), "{t:?}");
                     assert!(!t.iter().any(|l| l.starts_with(&format!("{label} -> "))), "{t:?}");
@@ -742,7 +743,7 @@ mod tests {
                     if game.outcome().is_some() {
                         break;
                     }
-                    let lines = game_lines(&game, "", None);
+                    let lines = game_lines(&game, "", None, None);
                     let list = lines.iter().position(|l| l.text.starts_with("LEGAL ACTIONS")).unwrap();
                     // The notes are above the list.
                     let (notes, hint) = (game.action_notes(), game.return_hint());
@@ -888,7 +889,7 @@ mod tests {
         let mut game = Game::new(1);
         let mut rounds = 0;
         while game.outcome().is_none() {
-            let lines = game_lines(&game, "", None);
+            let lines = game_lines(&game, "", None, None);
             for u in game.snapshot()["units"].as_array().unwrap().iter().filter(|u| u["faction"] == "squad") {
                 let (id, n) = (u["id"].as_u64().unwrap(), u["turns_in"].as_u64().unwrap());
                 let row = lines.iter().find(|l| l.text.starts_with(&format!("{id} "))).unwrap();
@@ -908,7 +909,7 @@ mod tests {
         let unit = view.active().unwrap();
         let item = &unit.items[0];
         let name = item.item.key();
-        let lines = game_lines(&game, "", None);
+        let lines = game_lines(&game, "", None, None);
         let t = texts(&lines);
         let hand = t.iter().find(|l| l.starts_with("Hand: ")).unwrap();
         assert!(hand.ends_with(&format!("   Items: {name} x{ITEM_USES}")), "{hand}");
@@ -1030,7 +1031,7 @@ mod tests {
     fn the_panel_shows_the_values_of_each_apex() {
         for planet in Planet::ALL {
             let kind = planet.apex();
-            let lines = game_lines(&Game::on_planet(1, planet, &Game::basic_squad()), "", None);
+            let lines = game_lines(&Game::on_planet(1, planet, &Game::basic_squad()), "", None, None);
             let t = texts(&lines);
             let expected = format!(
                 "Apex {}: HP {}, damage {}, speed {}, range {}, carapace {}",
@@ -1052,7 +1053,7 @@ mod tests {
             (Planet::Rustmoor, "play harpoon 10", "  4 damage (ignores the carapace)"),
         ] {
             let game = with_apex_target(planet, wanted);
-            let lines = game_lines(&game, "", None);
+            let lines = game_lines(&game, "", None, None);
             let row = texts(&lines).into_iter().find(|l| l.contains(&format!(" {wanted} ("))).unwrap().to_string();
             assert!(row.contains(part), "{planet}: {row}");
             // The same text as in the text mode.
@@ -1094,7 +1095,7 @@ mod tests {
             // The squad waits on the landing zone until Ada turns into an enemy.
             while game.outcome().is_none() && View::from_game(&game).unit(1).is_some_and(UnitView::is_squad) {
                 let ada = View::from_game(&game).active().is_some_and(|u| u.id == 1);
-                let rows = wrap_lines(&game_lines(&game, "", None), area.cols());
+                let rows = wrap_lines(&game_lines(&game, "", None, None), area.cols());
                 // The rows of a wrapped line start with two spaces.
                 let text = rows.iter().map(|r| r.text.trim_start()).collect::<Vec<_>>().join(" ");
                 assert_eq!(text.contains(" escape (1 AP)"), device && ada, "{text}");
@@ -1133,7 +1134,7 @@ mod tests {
                         break;
                     }
                     let head = "BRASSBLIGHT   seed 1   expedition 1";
-                    let rows = wrap_lines(&game_lines(&game, head, None), area.cols());
+                    let rows = wrap_lines(&game_lines(&game, head, None, None), area.cols());
                     let legal_at = rows.iter().position(|r| r.text.starts_with("LEGAL ACTIONS")).unwrap();
                     let above = |start: &str| rows[..legal_at].iter().filter(|r| r.text.starts_with(start)).count();
                     assert_eq!(above("Apex "), usize::from(View::from_game(&game).apex.state != "dead"));
@@ -1164,10 +1165,28 @@ mod tests {
         let lines = panel_lines(&s);
         // Also the two units that are not active.
         assert_eq!(marks(&lines), 3, "{lines:?}");
-        assert!(texts(&lines).iter().any(|l| l.starts_with("MUTATION OFFER")));
+        // One heading for each unit, the active unit first, with 3 lines below each one.
+        let headings = |lines: &[Line]| -> Vec<String> {
+            let texts = texts(lines);
+            let at: Vec<usize> = (0..texts.len()).filter(|i| texts[*i].starts_with("MUTATION OFFER")).collect();
+            for i in &at {
+                assert!(texts[i + 1..i + 4].iter().all(|l| l.starts_with("[click]  mutate ")), "{texts:?}");
+                assert!(!texts[i + 4].starts_with("[click]"), "{texts:?}");
+            }
+            at.iter().map(|i| texts[*i].to_string()).collect()
+        };
+        let heading = |unit: &str| format!("MUTATION OFFER of {unit} (0 AP: click the line)");
+        assert_eq!(headings(&lines), ["Ada [1]", "Brask [2]", "Cog [3]"].map(heading));
+        // The keys take a bonus of the first offer.
         s.key(Key::Mutate(1));
         let lines = panel_lines(&s);
         assert_eq!(marks(&lines), 2, "{lines:?}");
-        assert!(!texts(&lines).iter().any(|l| l.starts_with("MUTATION OFFER")));
+        assert_eq!(headings(&lines), ["Brask [2]", "Cog [3]"].map(heading));
+        s.key(Key::Mutate(1));
+        let lines = panel_lines(&s);
+        assert_eq!(headings(&lines), ["Cog [3]"].map(heading));
+        s.key(Key::Mutate(3));
+        assert_eq!((marks(&panel_lines(&s)), headings(&panel_lines(&s)).len()), (0, 0));
+        assert_eq!(View::from_game(s.game()).active_unit, Some(1), "it is still the turn of Ada");
     }
 }

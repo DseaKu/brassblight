@@ -394,10 +394,11 @@ fn march_rejections() {
 
     let mut g = quiet_game();
     g.test_place(4, Hex::new(-5, 0));
-    reject(&mut g, "march -9 0", "an enemy is in sight: Blightling a [4]");
+    reject(&mut g, "march -9 0", "an enemy is in sight (a dormant one also counts): Blightling a [4]");
+    assert!(g.is_dormant(g.test_entity(4)));
     let mut g = with_apex();
     g.test_place(APEX_ID, Hex::new(-5, 0));
-    reject(&mut g, "march -9 0", "an enemy is in sight: Brassback [10]");
+    reject(&mut g, "march -9 0", "an enemy is in sight (a dormant one also counts): Brassback [10]");
 
     // Another unit than the active one is unstable: 6 kills are mutation 12.
     let mut g = quiet_game();
@@ -534,7 +535,7 @@ fn slice26_measurements() {
                     break "another enemy in sight".to_string();
                 }
                 if let Some(bonus) = g.offer(g.active_unit()).first().copied() {
-                    g.act(&Action::Mutate { bonus }).unwrap();
+                    g.act(&Action::Mutate { bonus, target: None }).unwrap();
                     continue;
                 }
                 let damage = g.damage_taken;

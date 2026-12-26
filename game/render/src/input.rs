@@ -25,7 +25,7 @@ pub enum Key {
     Absorb,
     /// `F` (field repair): the active unit restores HP to itself.
     Repair,
-    /// `Q`, `W` and `T` (`MUTATE_KEYS`): bonus 1, 2 and 3 of the open mutation offer of the active unit.
+    /// `Q`, `W` and `T` (`MUTATE_KEYS`): bonus 1, 2 and 3 of the first mutation offer that shows (`offers`).
     Mutate(usize),
     /// `L`: start the next expedition (on the ship).
     Launch,
@@ -99,7 +99,8 @@ pub fn hex_of(action: &Action, units: &UnitHexes, here: Hex) -> Option<Hex> {
 /// the reason when it is not legal); a card with a target waits for a click when some target is
 /// legal. `X` extracts only when `extract` is legal, `V` escapes only when `escape` is legal, `S` salvages only when `salvage` is legal, `C`
 /// searches only when `search` is legal, `B` absorbs only when `absorb` is legal, `F`
-/// repairs only when `repair` is legal. `Q`, `W` and `T` take a bonus of the open offer (`offered`).
+/// repairs only when `repair` is legal. `Q`, `W` and `T` take a bonus of the first offer in `legal`
+/// (`offered`).
 pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
     match key {
         Key::EndTurn => KeyCommand::Act(Action::EndTurn),
@@ -132,7 +133,7 @@ pub fn key_command(key: Key, hand: &[Card], legal: &[Action]) -> KeyCommand {
             Some(action) => KeyCommand::Act(action.clone()),
             None => KeyCommand::Nothing(match offered(legal).count() {
                 0 => format!(
-                    "The active unit has no open mutation offer. A unit gets one at mutation {}.",
+                    "No squad unit has an open mutation offer. A unit gets one at mutation {}.",
                     MUTATION_LEVELS.map(|l| l.to_string()).join(", ")
                 ),
                 count => format!("The mutation offer has no bonus {n}, only {count}."),
@@ -185,9 +186,28 @@ pub fn wrong_target(card: Card, hex: Hex) -> String {
     format!("{} cannot target {hex}. Click a highlighted {}, or Esc to cancel.", card.name(), target_word(card))
 }
 
-/// The `mutate` actions of the open offer, in the order of the legal actions: `Q` is the first one.
+/// The `mutate` actions of all open offers, in the order of the legal actions: the active unit first, then the other
+/// squad units by id.
 pub fn offered(legal: &[Action]) -> impl Iterator<Item = &Action> {
     legal.iter().filter(|a| matches!(a, Action::Mutate { .. }))
+}
+
+/// The open mutation offers in the order in which the UI shows them: the id of the unit and its `mutate` actions.
+/// `active` is the active unit. The offer of the unit `selected` comes first, when it has one; the others keep the
+/// order of the legal actions.
+pub fn offers(legal: &[Action], active: u32, selected: Option<u32>) -> Vec<(u32, Vec<Action>)> {
+    let mut out: Vec<(u32, Vec<Action>)> = Vec::new();
+    for action in offered(legal) {
+        let Action::Mutate { target, .. } = action else { continue };
+        let unit = target.unwrap_or(active);
+        match out.last_mut().filter(|(id, _)| *id == unit) {
+            Some((_, actions)) => actions.push(action.clone()),
+            None => out.push((unit, vec![action.clone()])),
+        }
+    }
+    // A stable sort: only the selected unit moves.
+    out.sort_by_key(|(id, _)| selected != Some(*id));
+    out
 }
 
 /// The hand slot key (1-9) of the first card of this kind in the hand.
@@ -321,13 +341,33 @@ mod tests {
         assert_eq!(hint(Action::Play { card: Card::Brace, target: None }), "click (0, 0)");
         assert_eq!(hint(Action::Salvage), "click (0, 0)");
         assert_eq!(hint(Action::EndTurn), "button End turn");
-        assert_eq!(hint(Action::Mutate { bonus: Bonus::Claw }), "button of the offer");
+        assert_eq!(hint(Action::Mutate { bonus: Bonus::Claw, target: Some(2) }), "button of the offer");
         assert_eq!(hex_of(&Action::Attack { target: 99 }, &UNITS, h(0, 0)), None);
     }
 
     #[test]
+    fn the_offers_have_one_entry_for_each_unit_and_the_selected_unit_is_first() {
+        let a = |bonus, target| Action::Mutate { bonus, target };
+        let legal = [
+            a(Bonus::Claw, None),
+            a(Bonus::Eye, None),
+            a(Bonus::Claw, Some(1)),
+            a(Bonus::Hide, Some(3)),
+            a(Bonus::Eye, Some(3)),
+            Action::EndTurn,
+        ];
+        let ids = |selected| offers(&legal, 2, selected).iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(ids(None), [2, 1, 3]);
+        assert_eq!(ids(Some(3)), [3, 2, 1]);
+        // A unit without an offer changes nothing.
+        assert_eq!(ids(Some(7)), [2, 1, 3]);
+        assert_eq!(offers(&legal, 2, Some(3))[0].1, legal[3..5]);
+        assert!(offers(&legal[5..], 2, Some(3)).is_empty());
+    }
+
+    #[test]
     fn mutation_keys_follow_the_order_of_the_offer() {
-        let bonus = |bonus| Action::Mutate { bonus };
+        let bonus = |bonus| Action::Mutate { bonus, target: None };
         let legal = vec![bonus(Bonus::Claw), bonus(Bonus::Eye), bonus(Bonus::Regrow), Action::EndTurn];
         for (i, a) in legal[..3].iter().enumerate() {
             assert_eq!(key_command(Key::Mutate(i + 1), &[], &legal), KeyCommand::Act(a.clone()));
@@ -336,7 +376,7 @@ mod tests {
         assert_eq!(key_command(Key::Slot(1), &[], &legal), KeyCommand::Nothing("No card in hand slot 1.".into()));
         assert_eq!(
             key_command(Key::Mutate(1), &[], &[Action::EndTurn]),
-            KeyCommand::Nothing("The active unit has no open mutation offer. A unit gets one at mutation 3, 6, 9.".into())
+            KeyCommand::Nothing("No squad unit has an open mutation offer. A unit gets one at mutation 3, 6, 9.".into())
         );
     }
 }

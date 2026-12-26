@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::frame::Frame;
-use crate::input::{Key, hex_of};
+use crate::input::{Key, hex_of, offered};
 use crate::paint::Shape;
 use crate::radial::EntryAction;
 use crate::rows::CHAR_W;
@@ -206,6 +206,116 @@ fn each_legal_action_is_available_with_the_mouse_part_6() {
     check_each_legal_action(&[6], [30, 1, 1, 1]);
 }
 
+/// Clicks the squad card of the unit that gets the bonus of this `mutate` action.
+fn show_offer_of(s: &mut Session, action: &Action) {
+    let Action::Mutate { target, .. } = action else { panic!("{action}") };
+    let card = hud_card(s, target.or(view(s).active_unit).unwrap());
+    s.click_rect(card);
+}
+
+/// A session in round 8: each squad unit has an offer, and Ada is active.
+fn with_offers(frame: Frame) -> Session {
+    let mut s = Session::flying(1);
+    s.set_frame(frame);
+    while s.game().round() < 8 {
+        s.key(Key::EndTurn);
+    }
+    assert_eq!(view(&s).active_unit, Some(1));
+    s
+}
+
+/// The title above the bonuses, and the actions of the buttons below it.
+fn shown_offer(s: &Session) -> Option<(String, Vec<Action>)> {
+    let hud = build(s);
+    let (_, area) = hud.parts.iter().find(|(name, _)| *name == "offer title")?;
+    let title = hud.paints.iter().find_map(|p| match &p.shape {
+        Shape::Text { text, .. } if area.contains(&Rect { w: 1, h: 1, ..p.rect }) => Some(text.clone()),
+        _ => None,
+    });
+    let bonus = |w: &Widget| if let Button::Bonus(a) = &w.button { Some(a.clone()) } else { None };
+    Some((title.expect("a title"), hud.widgets.iter().filter_map(bonus).collect()))
+}
+
+/// The bonuses that this unit has, by key.
+fn bonuses_of(s: &Session, id: u32) -> Vec<String> {
+    let snap = s.game().snapshot();
+    let unit = snap["units"].as_array().unwrap().iter().find(|u| u["id"] == id).unwrap();
+    unit["mutations"].as_array().unwrap().iter().map(|b| b.as_str().unwrap().to_string()).collect()
+}
+
+/// The HUD shows the offer of one unit. The mouse alone selects the unit and takes the bonus.
+#[test]
+fn the_hud_shows_the_offer_of_one_unit_and_a_card_selects_it() {
+    for frame in frames() {
+        let mut s = with_offers(frame);
+        let check = |s: &Session, name: &str, target: Option<u32>| {
+            let (title, actions) = shown_offer(s).expect("an offer");
+            assert_eq!((title, actions.len()), (format!("{name}: choose a bonus"), 3), "{frame:?}");
+            assert!(actions.iter().all(|a| matches!(a, Action::Mutate { target: t, .. } if *t == target)), "{actions:?}");
+            check_places(s);
+            actions
+        };
+        check(&s, "Ada", None);
+        // A click on the card of Cog: its offer, and the camera on Cog.
+        let card = hud_card(&s, 3);
+        s.click_rect(card);
+        let mut centered = s.camera;
+        centered.center_on(view(&s).unit(3).unwrap().pos, &s.frame, false);
+        assert_eq!(s.map_layout(), centered.layout(&s.frame));
+        let actions = check(&s, "Cog", Some(3));
+        let Action::Mutate { bonus, .. } = &actions[1] else { unreachable!() };
+        s.click_button(&Button::Bonus(actions[1].clone()));
+        assert_eq!((bonuses_of(&s, 3), bonuses_of(&s, 1).len()), (vec![bonus.to_string()], 0));
+        assert_eq!(view(&s).active_unit, Some(1));
+        // Then the next open offer: the active unit, then the last one. The keys take a bonus of the shown offer.
+        let actions = check(&s, "Ada", None);
+        s.click_button(&Button::Bonus(actions[0].clone()));
+        check(&s, "Brask", Some(2));
+        s.key(Key::Mutate(2));
+        assert_eq!((bonuses_of(&s, 1).len(), bonuses_of(&s, 2).len()), (1, 1));
+        assert_eq!((shown_offer(&s), count_parts(&s, "offer")), (None, 0));
+        // A card without an offer selects nothing.
+        let card = hud_card(&s, 2);
+        s.click_rect(card);
+        assert_eq!((s.offer_unit, shown_offer(&s)), (None, None));
+    }
+}
+
+/// At the start of each squad turn the offer of the active unit shows, or else the first other one.
+#[test]
+fn a_new_turn_shows_the_offer_of_the_active_unit() {
+    let mut s = with_offers(frames()[1]);
+    let title = |s: &Session| shown_offer(s).unwrap().0;
+    let card = hud_card(&s, 2);
+    s.click_rect(card);
+    // The keys use the unit that the player selected, and the details show it first.
+    assert_eq!(title(&s), "Brask: choose a bonus");
+    let first = crate::panel::panel_lines(&s).into_iter().find(|l| l.text.starts_with("MUTATION OFFER")).unwrap();
+    assert!(first.text.contains("Brask [2]"), "{}", first.text);
+    // Also during the animations, the old state shows until the new turn starts.
+    s.animate = true;
+    s.click_button(&Button::EndTurn);
+    s.tick(60.0);
+    assert_eq!((view(&s).active_unit, title(&s).as_str()), (Some(3), "Cog: choose a bonus"));
+    // Cog has no offer in its next turn: the first other unit by id.
+    s.key(Key::Mutate(1));
+    assert_eq!((bonuses_of(&s, 3).len(), title(&s).as_str()), (1, "Ada: choose a bonus"));
+}
+
+/// The lines in `Details` work for a unit that is not active.
+#[test]
+fn a_click_on_an_offer_line_in_the_details_gives_the_bonus_to_its_unit() {
+    let mut s = with_offers(frames()[1]);
+    s.click_button(&Button::Details);
+    let panel = build(&s).panel.unwrap();
+    let to_brask = |l: &Line| matches!(l.click, Some(Action::Mutate { target: Some(2), .. }));
+    let i = panel.rows.iter().position(to_brask).expect("a line for Brask");
+    let (x, y) = panel.area.row_pos(i);
+    s.click_at(x as f32 + 5.0, y as f32 + 3.0);
+    assert_eq!([1, 2, 3].map(|id| bonuses_of(&s, id).len()), [0, 1, 0], "{}", s.message);
+    assert_eq!(view(&s).active_unit, Some(1));
+}
+
 /// `least` has the smallest number of actions by a menu, actions by a card, bonuses and `go` actions for these seeds.
 fn check_each_legal_action(seeds: &[u64], least: [usize; 4]) {
     let (mut by_menu, mut by_card, mut bonuses, mut gos) = (0, 0, 0, 0);
@@ -240,9 +350,11 @@ fn check_each_legal_action(seeds: &[u64], least: [usize; 4]) {
                 s.key(Key::Cancel);
                 assert_eq!(s.menu, None);
             }
-            let hud = build(&s);
+            // The bonuses of a unit show after a click on its card, with `Details` closed.
+            assert_eq!(s.panel, None);
             for bonus in offered(&legal) {
-                assert!(hud.widgets.iter().any(|w| w.button == Button::Bonus(bonus.clone())), "{bonus}");
+                show_offer_of(&mut s, bonus);
+                assert!(build(&s).widgets.iter().any(|w| w.button == Button::Bonus(bonus.clone())), "{bonus}");
                 bonuses += 1;
             }
 
@@ -271,7 +383,10 @@ fn check_each_legal_action(seeds: &[u64], least: [usize; 4]) {
                     }
                     by_card += 1;
                 }
-                (_, Action::Mutate { .. }) => s.click_button(&Button::Bonus(action.clone())),
+                (_, Action::Mutate { .. }) => {
+                    show_offer_of(&mut s, &action);
+                    s.click_button(&Button::Bonus(action.clone()));
+                }
                 (_, Action::EndTurn) => s.click_button(&Button::EndTurn),
                 _ => {
                     left(&mut s, place(&action).unwrap());

@@ -39,7 +39,8 @@ impl Tip {
                  squad unit is next to the target."
             ),
             Tip::Offer => format!(
-                "A unit reached mutation {} or more. Choose a bonus on the left. It costs {} AP. Do it in the turn of this unit.",
+                "A unit reached mutation {} or more. Choose a bonus on the left, in the turn of any squad unit. It costs {} \
+                 AP. A click on a squad card with + BONUS shows the bonuses of this unit.",
                 MUTATION_LEVELS[0],
                 Action::MUTATE_AP
             ),

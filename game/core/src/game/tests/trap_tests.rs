@@ -540,8 +540,8 @@ fn the_same_seed_and_actions_give_the_same_result_with_traps() {
 
 #[test]
 fn the_level_event_names_the_carapace_points() {
-    let one = " (each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)";
-    let two = " (each mutation level, with any bonus: its hits now ignore 2 carapace points of the apex)";
+    let one = " (level effect, not the bonus: its hits now ignore 1 carapace point of the apex)";
+    let two = " (level effect, not the bonus: its hits now ignore 2 carapace points of the apex)";
     for (planet, blight, notes) in [
         (Planet::Rustmoor, 6, [one, ""]),
         (Planet::Ironreach, 6, [one, two]),

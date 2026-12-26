@@ -88,7 +88,10 @@ pub fn sections() -> Vec<Section> {
                     "The blight rises by 1 each round from round {} on. The mutation of a unit is the blight, plus {KILL_MUTATION} for each own kill and {POD_MUTATION} for each blight pod.",
                     MUTATION_PER_ROUND_AFTER + 1
                 ),
-                format!("At mutation {levels} a unit gets a level: choose 1 of {OFFER_SIZE} bonuses for {} AP.", Action::MUTATE_AP),
+                format!(
+                    "At mutation {levels} a unit gets a level: choose 1 of {OFFER_SIZE} bonuses for {} AP, in the turn of any squad unit. Click a squad card with + BONUS to see them.",
+                    Action::MUTATE_AP
+                ),
                 "Each level also ignores 1 carapace point of the apex, with any bonus.".to_string(),
                 format!("From {MUTATION_LIMIT} on a unit is unstable. At {TURN_LIMIT} it turns into an enemy."),
             ],

@@ -544,7 +544,8 @@ fn script_trap_hex(g: &Game, me: Entity, legal: &[Action]) -> Option<Hex> {
 /// the apex kill, at a blight warning or from `HOME_ROUND` on, the squad goes home and extracts.
 fn apex_policy(g: &Game, script: Script) -> Action {
     let legal = g.legal_actions_raw();
-    if matches!(legal[0], Action::Mutate { .. }) {
+    // Each unit chooses in its own turn, so the numbers stay comparable with the slices before 29.
+    if matches!(legal[0], Action::Mutate { target: None, .. }) {
         return legal[0].clone();
     }
     let me = g.active_unit();

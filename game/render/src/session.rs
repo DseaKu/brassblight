@@ -8,7 +8,7 @@ use crate::areas::{Tile, ship_frame};
 use crate::camera::Camera;
 use crate::frame::Frame;
 use crate::hud::{self, Button, Hit};
-use crate::input::{Key, KeyCommand, key_command, slot_of, target_action, target_prompt, wrong_target};
+use crate::input::{Key, KeyCommand, key_command, offers, slot_of, target_action, target_prompt, wrong_target};
 use crate::layout::Layout;
 use crate::radial::{self, EntryAction};
 use crate::ship::{not_now, tile_menu, ui_message};
@@ -224,6 +224,9 @@ pub struct Session {
     pub scroll: usize,
     /// The unit that the player looks for on the map.
     pub focus: Option<u32>,
+    /// The unit whose mutation offer the player selected with a click on its card. `None`: the first offer shows
+    /// (`input::offers`). The next turn and the last choice of the unit reset it.
+    pub offer_unit: Option<u32>,
     pub system: System,
     /// The help screen is open. It takes all inputs.
     pub help: bool,
@@ -276,6 +279,7 @@ impl Session {
             panel: None,
             scroll: 0,
             focus: None,
+            offer_unit: None,
             system: System::Closed,
             help: false,
             tips: Tips::default(),
@@ -331,6 +335,13 @@ impl Session {
     /// Puts `hex` in the middle of the free part of the window.
     pub fn center_on(&mut self, hex: Hex) {
         self.change_camera(|c, frame, panel| c.center_on(hex, frame, panel));
+    }
+
+    /// The turn of the squad unit on `hex` starts for the player: the camera goes there, and the offer of the active
+    /// unit shows first again.
+    fn start_turn_at(&mut self, hex: Hex) {
+        self.center_on(hex);
+        self.offer_unit = None;
     }
 
     /// Shows the full map.
@@ -436,7 +447,7 @@ impl Session {
         let Some(playback) = self.playback.take() else { return false };
         self.dirty = true;
         if let Some(hex) = playback.center {
-            self.center_on(hex);
+            self.start_turn_at(hex);
         }
         self.update_tips();
         true
@@ -655,9 +666,12 @@ impl Session {
                     // For the player, the turn starts after the playback.
                     match &mut self.playback {
                         Some(playback) => playback.center = Some(pos),
-                        None => self.center_on(pos),
+                        None => self.start_turn_at(pos),
                     }
                 }
+                // The selected unit has no bonus to choose any more: the next open offer shows.
+                let open = |id: &u32| view.unit(*id).is_some_and(|u| u.has_offer());
+                self.offer_unit = self.offer_unit.filter(open);
             }
             None => {
                 (self.show_result, self.turn) = (was_out, None);
@@ -746,6 +760,10 @@ impl Session {
             Button::Unit(id) => {
                 self.focus = if self.focus == Some(id) { None } else { Some(id) };
                 self.center_on_unit(id);
+                let view = self.campaign.expedition().map(View::from_game);
+                if view.is_some_and(|v| v.unit(id).is_some_and(|u| u.has_offer())) {
+                    self.offer_unit = Some(id);
+                }
             }
             Button::Arrow(id) => {
                 self.focus = Some(id);
@@ -947,7 +965,13 @@ impl Session {
         let command = match self.campaign.expedition() {
             Some(game) => {
                 let view = View::from_game(game);
-                key_command(key, &view.active().map(|u| u.playable()).unwrap_or_default(), &legal_actions(game))
+                let mut legal = legal_actions(game);
+                if matches!(key, Key::Mutate(_)) {
+                    // Only the offer that the HUD shows: the first one.
+                    let shown = offers(&legal, view.active_unit.unwrap_or_default(), self.offer_unit).into_iter().next();
+                    legal = shown.map(|(_, actions)| actions).unwrap_or_default();
+                }
+                key_command(key, &view.active().map(|u| u.playable()).unwrap_or_default(), &legal)
             }
             None => match key {
                 Key::Launch => return self.ship_act(ShipAction::Launch),
@@ -1819,8 +1843,9 @@ mod tests {
         let start = with_offer();
         let id = View::from_game(start.game()).active().unwrap().id;
         let offer: Vec<_> = start.game().legal_actions().into_iter().filter(|a| a.action.starts_with("mutate ")).collect();
-        assert_eq!(offer.len(), 3);
-        for (i, info) in offer.iter().enumerate() {
+        assert_eq!(offer.len(), 9);
+        // The first three are for the active unit.
+        for (i, info) in offer.iter().take(3).enumerate() {
             let key = info.action.trim_start_matches("mutate ");
             // The panel shows the full effect.
             let line = format!("[click]  {}: {}", info.action, info.description);
@@ -1845,7 +1870,7 @@ mod tests {
         for n in 1..=3 {
             s.message.clear();
             s.key(Key::Mutate(n));
-            assert!(s.message.starts_with("The active unit has no open mutation offer."), "{}", s.message);
+            assert!(s.message.starts_with("No squad unit has an open mutation offer."), "{}", s.message);
         }
         assert_eq!(s.campaign.snapshot(), before);
     }

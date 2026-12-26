@@ -281,10 +281,10 @@ fn an_offer_event_names_the_unit_that_chooses() {
     }
     let texts = g.test_event_texts();
     for name in ["Ada", "Brask", "Cog"] {
-        let end = format!(" {name} chooses in the turn of {name} (0 AP).");
+        let end = format!(" {name} can choose in any squad turn (0 AP).");
         let start = format!(
-            "{name} reaches mutation level 1 (mutation 3 = blight 3 + 0 from kills + 0 from pods) (each mutation \
-             level, with any bonus: its hits now ignore 1 carapace point of the apex). "
+            "{name} reaches mutation level 1 (mutation 3 = blight 3 + 0 from kills + 0 from pods) (level effect, not \
+             the bonus: its hits now ignore 1 carapace point of the apex). "
         );
         assert!(texts.iter().any(|t| t.starts_with(&start) && t.ends_with(&end)), "{texts:?}");
     }
@@ -295,13 +295,13 @@ fn a_rejected_mutate_names_each_other_unit_with_an_offer() {
     let mut g = open_game();
     set_offer(&mut g, 2, &[Bonus::Claw, Bonus::Eye, Bonus::Heart]);
     let err = g.test_rejection("mutate claw");
-    let brask = "; Brask [2] has an open offer: claw, eye, heart (Brask chooses in the turn of Brask)";
+    let brask = "; Brask [2] has an open offer: claw, eye, heart (use 'mutate <key> 2' in any squad turn)";
     assert!(err.contains(&format!("Ada has no bonus to choose now (mutation 0, next at 3){brask}.")), "{err}");
     assert!(!err.contains("Cog"), "{err}");
     // Ada has an offer too, and Cog.
     set_offer(&mut g, 1, &[Bonus::Hide]);
     set_offer(&mut g, 3, &[Bonus::Regrow]);
     let err = g.test_rejection("mutate claw");
-    let cog = "; Cog [3] has an open offer: regrow (Cog chooses in the turn of Cog)";
+    let cog = "; Cog [3] has an open offer: regrow (use 'mutate <key> 3' in any squad turn)";
     assert!(err.contains(&format!("'claw' is not in the offer; Offer of Ada: hide{brask}{cog}.")), "{err}");
 }

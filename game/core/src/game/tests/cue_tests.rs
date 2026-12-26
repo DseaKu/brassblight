@@ -319,7 +319,7 @@ fn the_warning_is_true_in_seeded_games() {
 fn the_new_texts_of_the_level_the_time_and_the_route() {
     assert_eq!(
         Game::carapace_level_note(1, 1),
-        " (each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)"
+        " (level effect, not the bonus: its hits now ignore 1 carapace point of the apex)"
     );
     let mut g = plain_game();
     let text = g.render_text();

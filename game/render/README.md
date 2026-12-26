@@ -67,10 +67,10 @@ The mouse is sufficient for the full game.
 | Drag with the left or the middle button | Move the map. A drag never opens a menu and never does an action. |
 | Mouse wheel over the map | Change the scale. |
 | Mouse wheel over the log or the details | Scroll the text. |
-| Click on a squad card or on a sprite of the turn order | Center the camera on this unit and mark it. A second click removes the mark. |
+| Click on a squad card or on a sprite of the turn order | Center the camera on this unit and mark it. A second click removes the mark. If the unit has a bonus to choose (`+ BONUS`), its mutation offer shows below the cards. |
 | Click on an arrow at the window edge | Center the camera on this enemy. |
 | Click on a card or an item | Play it. A card with a target first marks its targets; a click on one of them plays the card. `Esc` or a right click cancels. |
-| Click on a bonus (left side) | Take this bonus of the mutation offer. |
+| Click on a bonus (left side) | Take this bonus for the unit in the title. This works in the turn of any squad unit and costs 0 AP. |
 | `End turn`, `Log`, `Details` | End the turn. Open or close the log or the details. Only one of the two is open at a time. |
 | `Help` | Open the help screen. |
 | `Menu` | Open a list with `Restart` and `Close`. `Restart` asks before it deletes the progress. |
@@ -137,7 +137,7 @@ map, and its box hides no squad unit and no button. The box is not there while a
 ### Optional keys
 
 The UI shows no key other than `Esc`, but these keys work: `1` - `9` (card or item), `E` (end turn), `X` (extract),
-`V` (escape), `S` (salvage), `C` (search), `B` (absorb), `F` (repair), `H` (help), `Q` / `W` / `T` (bonus 1, 2, 3), and on the ship
+`V` (escape), `S` (salvage), `C` (search), `B` (absorb), `F` (repair), `H` (help), `Q` / `W` / `T` (bonus 1, 2, 3 of the offer below the squad cards), and on the ship
 `L` (launch), `M` (market), `P` (next open planet). `R`, then `R` again, restarts the campaign. A key that does not work
 now shows the reason.
 
@@ -285,7 +285,10 @@ of the track, for example `Tracks: the Brassback went NE, 2 rounds ago`.
 - **Left side:** one card for each squad unit: sprite, name, HP, AP, mutation, and the time until the blight makes it an
   enemy, for example `blight: enemy in 19 rounds`. This number counts only the blight: each kill or pod makes the time
   shorter. From mutation 12 on, the word is `unstable`, and Regrowth stops. A unit that is not active shows
-  `AP -/3`, because its AP has no use now. The mutation offer of the active unit is below the cards.
+  `AP -/3`, because its AP has no use now. A card with
+  `+ BONUS` has a bonus to choose. Below the cards is the mutation offer of one unit, with its name in the title: at the
+  start of each squad turn the active unit, or else the first other unit with an offer. A click on a card with
+  `+ BONUS` shows the offer of this unit. After a choice, the next open offer shows.
 - **Bottom bar:** the active unit, its cards and one-use items, and the buttons `End turn`, `Log` and `Details`. A grey
   card does not work now: its tooltip and a click on it show the reason, for example `Not now: no target.`
 - **Right side:** the warnings (a `BLIGHT WARNING`, a lethal attack, the way back) and, for a short time, the last events

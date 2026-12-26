@@ -201,13 +201,13 @@ fn levels_3_6_and_9_give_an_offer_of_three_new_bonuses() {
                 assert_eq!(m.offer.len(), OFFER_SIZE);
                 assert!(m.offer.iter().enumerate().all(|(i, b)| !m.has(*b) && !m.offer[..i].contains(b)), "{m:?}");
                 let name = g.unit(g.test_entity(id)).name.clone();
-                let note = " (each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)";
+                let note = " (level effect, not the bonus: its hits now ignore 1 carapace point of the apex)";
                 let carapace = if level == 1 { note } else { "" };
                 let text = format!(
                     "{name} reaches mutation level {level} (mutation {0} = blight {0} + 0 from kills + 0 from pods){carapace}. \
-                     Choose: {1}. {name} chooses in the turn of {name} (0 AP).",
+                     Choose: {1}. {name} can choose in any squad turn (0 AP).",
                     3 * level,
-                    m.offer_actions()
+                    m.offer_actions(Some(id))
                 );
                 assert!(g.test_event_texts().contains(&text.as_str()), "{text}");
                 g.test_make_active(id);
@@ -227,8 +227,8 @@ fn two_open_levels_show_one_offer_at_a_time() {
     wait_until(&mut g, 11);
     // Level 2 is reached, and the offer of level 1 is still the same.
     assert_eq!((state(&g, 1).level, &state(&g, 1).offer), (2, &first));
-    let note = "Ada chooses in the turn of Ada (0 AP).";
-    let offer = state(&g, 1).offer_actions();
+    let note = "Ada can choose in any squad turn (0 AP).";
+    let offer = state(&g, 1).offer_actions(Some(1));
     let text = format!(
         "Ada reaches mutation level 2 (mutation 6 = blight 6 + 0 from kills + 0 from pods). Choose the bonus of level 1 \
          first: {offer}. {note}"
@@ -239,7 +239,7 @@ fn two_open_levels_show_one_offer_at_a_time() {
     let second = state(&g, 1).offer.clone();
     assert_eq!(second.len(), OFFER_SIZE);
     assert!(!second.contains(&first[0]));
-    let text = format!("Ada also has the bonus of mutation level 2. Choose: {}. {note}", state(&g, 1).offer_actions());
+    let text = format!("Ada also has the bonus of mutation level 2. Choose: {}. {note}", state(&g, 1).offer_actions(Some(1)));
     assert_eq!(*g.test_event_texts().last().unwrap(), text);
     g.test_act(&format!("mutate {}", second[2]));
     assert!(state(&g, 1).offer.is_empty());
@@ -253,7 +253,7 @@ fn same_seed_and_actions_give_the_same_offers() {
         let mut g = Game::new(seed);
         let mut offers = Vec::new();
         while g.round() < 15 && g.outcome().is_none() {
-            let action = g.legal_actions_raw().into_iter().find(|a| matches!(a, Action::Mutate { .. }));
+            let action = g.legal_actions_raw().into_iter().find(|a| matches!(a, Action::Mutate { target: None, .. }));
             if action.is_some() {
                 offers.push(g.offer(g.active_unit()).to_vec());
             }
@@ -294,10 +294,17 @@ fn offers_do_not_use_the_game_rng() {
 #[test]
 fn parse_mutate() {
     for bonus in Bonus::ALL {
-        let action = Action::Mutate { bonus };
-        assert_eq!(Action::parse(&action.to_string()), Ok(action.clone()));
-        assert_eq!(action.ap_cost(), 0);
+        for (target, text) in [(None, format!("mutate {bonus}")), (Some(2), format!("mutate {bonus} 2"))] {
+            let action = Action::Mutate { bonus, target };
+            assert_eq!((action.to_string(), action.ap_cost()), (text.clone(), 0));
+            assert_eq!(Action::parse(&text), Ok(action));
+        }
     }
+    let help = "Use 'mutate <key>' for the active unit, e.g. 'mutate hide', or 'mutate <key> <unit id>' for another squad \
+                unit, e.g. 'mutate hide 2'.";
+    assert_eq!(Action::parse("mutate claw Brask").unwrap_err(), format!("bad unit id: Brask. {help}"));
+    assert_eq!(Action::parse("mutate claw 2 3").unwrap_err(), format!("'mutate claw 2 3' has too many arguments. {help}"));
+    assert!(Action::parse("mutate wings 2").unwrap_err().ends_with(help));
     let err = Action::parse("mutate wings").unwrap_err();
     assert!(err.starts_with("unknown bonus 'wings'. Valid keys: hide, claw, eye, plates, heart, regrow."), "{err}");
     let err = Action::parse("mutate").unwrap_err();
@@ -325,7 +332,7 @@ fn mutate_outside_the_offer_is_rejected() {
     let err = g.test_rejection("mutate claw");
     assert!(err.contains(": Ada already has 'claw' (Brass Claw); Offer of Ada: hide, eye, heart."), "{err}");
     assert_eq!(g.snapshot(), before, "no AP and no other value changes");
-    // An offer of another unit does not count: only the active unit can choose.
+    // An offer of another unit does not count without its id.
     let mut m = state_mut(&mut g, 3);
     m.level = 1;
     m.offer = vec![Bonus::Plates];
@@ -347,11 +354,13 @@ fn mutate_is_listed_first_and_blocks_nothing() {
     let info = info_for(&g, "mutate hide");
     assert_eq!((info.ap_cost, info.hit_chance), (0, None));
     assert_eq!(info.description, "Choose the bonus Thick Hide: +4 max HP and +4 HP, at once.");
-    assert_eq!(g.mutation_note().unwrap(), "MUTATION: Ada has a free bonus to choose (0 AP).");
-    // The offer stays after other actions and in the next turn.
+    assert_eq!(g.mutation_note().unwrap(), "MUTATION: free bonus to choose now (0 AP): Ada ('mutate <key>').");
+    // The offer stays after other actions, in the turns of the other units and in the next turn.
     g.test_act("move -1 0");
     g.test_act("end_turn");
-    assert_eq!(g.mutation_note(), None, "Cog has no offer");
+    assert_eq!(active_name(&g), "Cog");
+    assert_eq!(g.mutation_note().unwrap(), "MUTATION: free bonus to choose now (0 AP): Ada ('mutate <key> 1').");
+    assert_eq!(action_texts(&g)[..3], ["mutate hide 1", "mutate claw 1", "mutate eye 1"]);
     wait_until(&mut g, 2);
     assert_eq!(action_texts(&g)[..3], ["mutate hide", "mutate claw", "mutate eye"]);
     // The choice costs no AP.
@@ -425,10 +434,11 @@ fn state_and_rules_show_the_mutation() {
     state_mut(&mut g, 3).kills = 2;
     let cog = g.test_entity(3);
     g.update_mutation_level(cog);
-    let text = "  mutation 5/15, turns in 10 rounds, counting only the blight: each kill or pod makes it shorter (level 1, next at 6, 1 bonus to choose)";
+    let text = "  mutation 5/15, turns in 10 rounds, counting only the blight: each kill or pod makes it shorter (level 1, next at 6, 1 bonus to choose)  level ignores 1 apex carapace";
     assert!(line(&g, 3).ends_with(text), "{}", line(&g, 3));
     let offer = state(&g, 3).offer.clone();
-    let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions());
+    // Cog is not active, so the actions have its id.
+    let shown = format!("      bonuses: none | offer: {}", state(&g, 3).offer_actions(Some(3)));
     assert!(g.render_text_compact().lines().any(|l| l == shown), "{shown}");
     let json = |g: &Game, id: u32| g.snapshot()["units"].as_array().unwrap().iter().find(|u| u["id"] == id).unwrap().clone();
     let unit = json(&g, 3);
@@ -466,6 +476,211 @@ fn state_and_rules_show_the_mutation() {
     assert!(rule.contains("At mutation 3, 6, 9 the unit reaches a mutation level."), "{rule}");
     for bonus in Bonus::ALL {
         assert!(rule.contains(&format!("{bonus} = {}: {}", bonus.name(), bonus.effect())), "{rule}");
+    }
+}
+
+// ----- Slice 29: choose for any squad unit -----
+
+/// Gives squad unit `id` the reached level `level` and this open offer.
+fn open(g: &mut Game, id: u32, level: u32, offer: &[Bonus]) {
+    let mut m = state_mut(g, id);
+    (m.level, m.offer) = (level, offer.to_vec());
+}
+
+fn stats_of(g: &Game, id: u32) -> Stats {
+    g.stats(g.test_entity(id))
+}
+
+#[test]
+fn a_unit_that_is_not_active_gets_the_bonus_at_once() {
+    let mut g = open_game();
+    open(&mut g, 2, 1, &[Bonus::Hide, Bonus::Claw, Bonus::Eye]);
+    g.test_set_hp(2, 5);
+    let (ap, order, max_hp, turn) = (g.active_ap(), g.order.clone(), stats_of(&g, 2).max_hp, g.turn_number());
+    let ada = format!("{:?}", stats_of(&g, 1));
+    let info = info_for(&g, "mutate hide 2");
+    assert_eq!((info.ap_cost, info.description.as_str()), (0, "Choose the bonus Thick Hide for Brask [2]: +4 max HP and +4 HP, at once."));
+    let msg = g.test_act("mutate hide 2");
+    assert_eq!(msg, "Brask mutates: Thick Hide (+4 max HP and +4 HP, at once).");
+    assert_eq!(g.test_event_texts().last(), Some(&msg.as_str()));
+    assert_eq!((hp(&g, 2), stats_of(&g, 2).max_hp), (9, max_hp + 4));
+    assert_eq!((state(&g, 2).bonuses.clone(), state(&g, 2).offer.len()), (vec![Bonus::Hide], 0));
+    // Ada stays active with the same AP and values.
+    assert_eq!((active_name(&g), g.active_ap(), g.order.clone(), g.turn_number()), ("Ada", ap, order, turn));
+    assert_eq!((format!("{:?}", stats_of(&g, 1)), state(&g, 1).bonuses.len()), (ada, 0));
+}
+
+#[test]
+fn heart_before_the_turn_of_the_unit_gives_the_ap_in_this_turn() {
+    let mut g = open_game();
+    open(&mut g, 3, 1, &[Bonus::Heart]);
+    let order = g.order.clone();
+    g.test_act("mutate heart 3");
+    assert_eq!((active_name(&g), g.active_ap(), g.order.clone()), ("Ada", Some((3, 3)), order.clone()));
+    g.test_act("end_turn");
+    // The same order in this round: Cog acts next, now with 4 AP.
+    assert_eq!((g.round(), active_name(&g), g.active_ap(), g.order.clone()), (1, "Cog", Some((4, 4)), order));
+    // From the next round on, Cog is slower than Brask.
+    wait_until(&mut g, 2);
+    let squad: Vec<&str> = names_in_order(&g).into_iter().filter(|n| !n.starts_with("Blightling")).collect();
+    assert_eq!(squad, ["Ada", "Brask", "Cog"]);
+}
+
+#[test]
+fn the_second_offer_comes_after_the_first_choice_for_another_unit() {
+    let mut g = open_game();
+    open(&mut g, 2, 2, &[Bonus::Hide, Bonus::Claw, Bonus::Eye]);
+    g.test_act("mutate claw 2");
+    let m = state(&g, 2).clone();
+    assert_eq!((m.bonuses.clone(), m.offer.len()), (vec![Bonus::Claw], OFFER_SIZE));
+    assert!(!m.offer.contains(&Bonus::Claw));
+    let text = format!(
+        "Brask also has the bonus of mutation level 2. Choose: {}. Brask can choose in any squad turn (0 AP).",
+        m.offer_actions(Some(2))
+    );
+    assert_eq!(g.test_event_texts().last(), Some(&text.as_str()));
+    g.test_act(&format!("mutate {} 2", m.offer[1]));
+    assert_eq!((state(&g, 2).bonuses.len(), state(&g, 2).offer.len(), active_name(&g)), (2, 0, "Ada"));
+}
+
+#[test]
+fn the_own_id_is_the_same_as_no_id() {
+    let run = |action: &str| {
+        let mut g = open_game();
+        open(&mut g, 1, 2, &[Bonus::Hide, Bonus::Claw, Bonus::Eye]);
+        assert_eq!(g.why_not(&Action::parse(action).unwrap()), None);
+        let msg = g.test_act(action);
+        (msg, g.snapshot(), g.events().to_vec())
+    };
+    assert_eq!(run("mutate claw 1"), run("mutate claw"));
+}
+
+#[test]
+fn a_wrong_mutate_for_another_unit_is_rejected_with_a_reason() {
+    let mut g = open_game();
+    open(&mut g, 2, 1, &[Bonus::Hide, Bonus::Claw, Bonus::Eye]);
+    state_mut(&mut g, 2).bonuses = vec![Bonus::Heart];
+    let before = (g.snapshot(), g.events().len());
+    let offer = "Brask [2] has an open offer: hide, claw, eye (use 'mutate <key> 2' in any squad turn)";
+    let nothing = "has no bonus to choose now (mutation 0, next at 3)";
+    for (action, reason) in [
+        ("mutate claw 99", format!("no squad unit on the map has id 99; Ada {nothing}; {offer}")),
+        // An enemy out of sight: the same words as for an unknown id.
+        ("mutate claw 4", format!("no squad unit on the map has id 4; Ada {nothing}; {offer}")),
+        ("mutate claw 3", format!("Cog {nothing}; {offer}")),
+        ("mutate claw 1", format!("Ada {nothing}; {offer}")),
+        ("mutate plates 2", "'plates' is not in the offer; Offer of Brask: hide, claw, eye".to_string()),
+        ("mutate heart 2", "Brask already has 'heart' (Steam Heart); Offer of Brask: hide, claw, eye".to_string()),
+    ] {
+        let end = "Call the actions tool for the list.";
+        assert_eq!(g.test_rejection(action), format!("'{action}' is not a legal action now: {reason}. {end}"));
+        assert_eq!((g.snapshot(), g.events().len()), before, "{action}");
+    }
+}
+
+#[test]
+fn the_active_unit_is_first_and_units_off_the_map_have_no_choice() {
+    let mut g = open_game();
+    for id in 1..=3 {
+        open(&mut g, id, 1, &[Bonus::Hide, Bonus::Claw]);
+    }
+    let choices = |g: &Game| -> Vec<String> {
+        action_texts(g).into_iter().filter(|a| a.starts_with("mutate ")).collect()
+    };
+    let all = ["mutate hide", "mutate claw", "mutate hide 2", "mutate claw 2", "mutate hide 3", "mutate claw 3"];
+    assert_eq!(choices(&g), all);
+    assert_eq!(action_texts(&g)[..6], all, "before all other actions");
+    let note = "MUTATION: free bonus to choose now (0 AP): Ada ('mutate <key>'), Brask ('mutate <key> 2'), Cog ('mutate <key> 3').";
+    assert_eq!(g.mutation_note().unwrap(), note);
+    // In the turn of Cog: Cog first, then by id.
+    g.test_act("end_turn");
+    let cog = ["mutate hide", "mutate claw", "mutate hide 1", "mutate claw 1", "mutate hide 2", "mutate claw 2"];
+    assert_eq!((active_name(&g), choices(&g)), ("Cog", cog.map(String::from).to_vec()));
+
+    // Extracted.
+    let mut extracted = open_game();
+    open(&mut extracted, 1, 1, &[Bonus::Hide]);
+    extracted.test_act("extract");
+    // Dead.
+    let mut dead = open_game();
+    open(&mut dead, 2, 1, &[Bonus::Hide]);
+    dead.test_damage(2, 99);
+    // Turned.
+    let mut turned = open_game();
+    open(&mut turned, 3, 1, &[Bonus::Hide]);
+    turned.turn_pilot(turned.test_entity(3));
+    for (mut g, id) in [(extracted, 1), (dead, 2), (turned, 3)] {
+        assert_eq!((choices(&g), g.mutation_note()), (Vec::new(), None), "{id}");
+        let err = g.test_rejection(&format!("mutate hide {id}"));
+        assert!(err.contains(&format!("no squad unit on the map has id {id}")), "{err}");
+    }
+}
+
+#[test]
+fn an_enemy_has_no_mutate_actions_in_its_turn() {
+    let mut g = open_game();
+    open(&mut g, 1, 1, &[Bonus::Hide]);
+    g.test_wake(4);
+    g.test_make_active(4);
+    assert!(!g.legal_actions_raw().iter().any(|a| matches!(a, Action::Mutate { .. })));
+}
+
+#[test]
+fn the_same_seed_and_choices_for_other_units_give_the_same_state() {
+    let run = |seed: u64| {
+        let mut g = Game::new(seed);
+        let mut others = 0;
+        while g.round() < 15 && g.outcome().is_none() {
+            // The last choice in the list: for another unit, when one has an offer.
+            let action = g.legal_actions_raw().into_iter().rfind(|a| matches!(a, Action::Mutate { .. }));
+            others += usize::from(matches!(action, Some(Action::Mutate { target: Some(_), .. })));
+            g.act(&action.unwrap_or(Action::EndTurn)).unwrap();
+        }
+        (others, g.snapshot(), g.events().to_vec())
+    };
+    for seed in 1..=3 {
+        let first = run(seed);
+        assert!(first.0 >= 6, "{}", first.0);
+        assert_eq!(first, run(seed), "seed {seed}");
+    }
+}
+
+/// Regrowth for a unit that is still to act heals in this round, before the blight rises again.
+#[test]
+fn the_regrowth_text_counts_the_next_turn_of_the_unit() {
+    let mut g = open_game();
+    (g.round, g.blight) = (16, 11);
+    for id in [1, 3] {
+        open(&mut g, id, 1, &[Bonus::Regrow]);
+    }
+    let text = |action: &str| info_for(&g, action).description;
+    assert!(text("mutate regrow").contains("the blight makes it 12 before the next turn of Ada"), "{}", text("mutate regrow"));
+    assert!(text("mutate regrow 3").ends_with("(Cog has mutation 11 now)."), "{}", text("mutate regrow 3"));
+}
+
+#[test]
+fn units_shows_the_carapace_points_that_the_level_ignores() {
+    // (planet, blight, points): the carapace is 1, 0 and 3.
+    for (planet, blight, points) in [
+        (Planet::Rustmoor, 2, 0),
+        (Planet::Rustmoor, 3, 1),
+        (Planet::Rustmoor, 9, 1),
+        (Planet::Rustmoor, 13, 1),
+        (Planet::Fumefen, 9, 0),
+        (Planet::Ironreach, 2, 0),
+        (Planet::Ironreach, 6, 2),
+        (Planet::Ironreach, 9, 3),
+    ] {
+        let mut g = Game::on_planet(1, planet, &Game::basic_squad());
+        g.test_set_blight(blight);
+        for text in [g.render_text(), g.render_text_compact()] {
+            for id in 1..=3 {
+                let start = format!("  [{id}] ");
+                let line = text.lines().find(|l| l.starts_with(&start)).expect("a line in UNITS");
+                let shown = line.contains(&format!(")  level ignores {points} apex carapace"));
+                assert_eq!((shown, line.contains("level ignores")), (points > 0, points > 0), "{planet} {blight}: {line}");
+            }
+        }
     }
 }
 
@@ -632,7 +847,8 @@ fn go_shows_the_route_only_on_a_longer_path() {
 /// on.
 fn hunt_policy(g: &Game) -> Action {
     let legal = g.legal_actions_raw();
-    if matches!(legal[0], Action::Mutate { .. }) {
+    // Each unit chooses in its own turn, so the numbers stay comparable with the slices before 29.
+    if matches!(legal[0], Action::Mutate { target: None, .. }) {
         return legal[0].clone();
     }
     let me = g.active_unit();

@@ -1,63 +1,56 @@
-# Next step: Slice 29: choose a mutation bonus when it appears
+# Next step: Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted
 
 ## Why
-- **MVP 1 to 4, UI 1 to 3 and slices 25 to 28 are complete.** `runs/cycle-0048/build-attempt-1.md` says that the gate passes.
-- **A pilot can die before they get the chance to use a mutation level.** `runs/cycle-0048/sessions/p2/log.jsonl`:
-  - Line 39: Brask reaches level 1 as round 6 starts (offer: claw, plates, heart).
-  - Ada and Cog act, then the Brassback acts before Brask.
-  - Line 43: Brask is destroyed. The offer could never be chosen.
-  - Design 3.4 says that the player selects a bonus at each level. Waiting for the unit's own turn works against this, mostly for slow units.
-- **Players try to choose for another unit and are rejected** (p1 log, `mutate plates` in Brask's turn; p2 log, `mutate claw` in Tilda's turn).
-- **The level-up text confuses 3 of 4 players** (players 1, 2 and 3). They read `(each mutation level, with any bonus: its hits now ignore 1 carapace point...)` as part of the chosen bonus. Player 3 also finds no place in UNITS that shows the effect.
-- **Player 1's `march` was refused** because of a dormant Blightling. The text says only `an enemy is in sight`.
-- **No balance change.** All 4 runs ended in RETREAT this cycle, but cycle 47 had 3 VICTORY with the same numbers (slice 28 changed text only).
+- **MVP 1 to 4, UI 1 to 3 and slices 25 to 29 are complete.** `runs/cycle-0049/build-attempt-1.md` says that the gate passes. No log of this cycle shows a rejected `mutate`.
+- **`aim` can still be wasted.** `runs/cycle-0049/sessions/p3/log.jsonl`, lines 22 to 25:
+  - Ada moves and has 2 AP. The Brassback is 6 hexes away, and Ada's range is 5.
+  - `play aim` is accepted, because Ada holds a `jab`. A jab needs an adjacent enemy.
+  - `attack 10` is rejected, and Ada mines a rock instead. The card and 1 AP are lost.
+  - Slice 27 promised that this cannot happen.
+- **The travel part is empty.** Players 1, 2 and 4 report long stretches with nothing in sight. Players 1, 3 and 4 name the fights as the interesting part. All 6 common enemies are the same melee Blightling, 8 to 10 hexes from the landing zone, on all 3 planets.
+- **Design:** 3.2 asks for other threats on the map, and pillar 2 says that the squad collects advantages before the hunt. A nearer, ranged enemy gives earlier fights, earlier mutation and a reason to use cover.
+- **Not confirmed, so no task:**
+  - Player 1's long `go` route: the straight distance was 9 hexes, not 5 (p1 log, line 54).
+  - Player 3's "distance penalty is in no help text": it is in the rules text of `observe`.
 
 ## Tasks
 
 `game/core/src/game.rs` is too large to read at once, so search it first.
 
-### A. Choose for any squad unit (`game/core`)
-1. `Action::Mutate` gets an optional target unit id.
-   - `mutate <key>` means the active unit, as now.
-   - `mutate <key> <id>` means that squad unit. With the active unit's own id, it is the same as `mutate <key>`.
-   - Change the parser, `Display` and the error texts for wrong forms.
-2. In any squad unit's turn, the legal actions hold the offer of **each squad unit on the map**:
-   - First the active unit's choices, written `mutate <key>` as now.
-   - Then the other units by id, written `mutate <key> <id>`.
-   - Dead, turned and extracted units have no choices.
-3. `mutate` applies everything to the target unit: stats, Thick Hide HP, the next offer of a higher level, the events and the action description (`bonus_effect_now`). The descriptions for other units name the unit.
-   - It costs 0 AP and does not change the active unit, its AP or the turn order of this round.
-   - Steam Heart on a unit that has not acted yet in this round gives the extra AP in that turn.
-4. Update every text that says that only the active unit can choose:
-   - `choice_note`, for example `Brask can choose in any squad turn (0 AP).`
-   - The offer actions in the level-up events. They show the id form (`mutate claw 2`), which is valid in every squad turn.
-   - `mutation_offer_text`, used for a rejected `mutate`.
-   - `mutation_note`: it names every unit with an open offer, also when the active unit has none.
-   - The MUTATION rules in `observe`, and the action help line `mutate = ...`.
-5. `march` keeps its current rule for open offers.
+### A. `play aim` only with a target now (`game/core`)
+1. `play aim` is legal only if the unit is not aimed yet and at least one of these is true **from its current hex**:
+   - AP ≥ 3 and an enemy is a legal target of `attack`.
+   - The hand holds `jab`, AP ≥ 2 and an enemy is a legal target of the jab.
+   - The hand holds `harpoon`, AP ≥ 2 and an enemy is a legal target of the harpoon.
+2. A player who wants to move first can move and then play `aim` for the same AP. Say this in the rejection reason, for example `aim needs a target now: move into range first, then play aim`. Keep the clear reasons for "no enemy in sight" and "not enough AP".
+3. Remove the warnings that are now impossible (`[no target in range now: aim ...]` and the AP warning of `later_attack_warning`), unless another card still needs them. Update `Card::Aim.rules_text`, the NOTE and HAND NOTE lines, `tips.rs`, the help screen and `game/render/README.md` where they state the old rule.
 
-### B. Say where the carapace effect comes from (`game/core`)
-6. Change `carapace_level_note` to say that this is a level effect and not part of the bonus, for example `(level effect, not the bonus: its hits now ignore 1 carapace point of the apex)`.
-7. In UNITS, in both the full and the brief mode, a squad unit whose level ignores carapace shows it next to the mutation clock, for example `level ignores 1 apex carapace`. The value is the smaller of the level and the carapace. Show nothing at level 0 or against an apex without carapace.
-8. The `march` refusal says `an enemy is in sight (a dormant one also counts): ...`.
+### B. The Spitter (`game/core`)
+4. Add 2 enemies on every planet:
+
+   | Name | Id | Glyph | HP | Damage | Range | Speed | AP |
+   |---|---|---|---|---|---|---|---|
+   | Spitter s | 11 | `s` | 8 | 3 | 3 | 4 | 3 |
+   | Spitter t | 12 | `t` | 8 | 3 | 3 | 3 | 3 |
+
+   Put the values in named constants. The 6 Blightlings and the apex do not change.
+5. Spawn:
+   - Use their own rng, after wrecks, caches and pods. A seed then keeps its map and the positions of everything that exists now.
+   - The hex is passable and reachable, with no unit, wreck, cache or pod.
+   - It is at most 7 hexes from (0, 0) and **at least 6 hexes from each squad start hex**, so no Spitter is in sight at the start.
+   - Keep `ENEMY_SPACING` to the other enemies.
+   - If there is no candidate, drop the spacing first and then the upper bound. Never drop the minimum distance.
+6. They follow the current enemy rules: dormant at the start, the same wake rules, the existing AI, THREATS, SIGNS, discard, `repair`, `march`, traps, and 1 bio and the same mutation for a kill. Check each of these for code that assumes ids 4 to 9, a range of 1 or the name "Blightling". The comment in `ai.rs` is one example.
+7. Texts: the rules in `observe` describe the Spitter in one or two sentences (range, damage, HP, and that cover and distance lower its hit chance). The ENEMIES count includes them. No fixed text may show the position or state of a hidden Spitter.
 
 ### C. Text mode and render
-9. `game/headless/src/main.rs`:
-   - Update `INSTRUCTIONS`, the tool descriptions and the batch comment.
-   - A batch still stops before a `mutate <key>` after a turn ended by itself.
-   - A `mutate <key> <id>` names its unit, so it still runs.
-10. `game/render`:
-    - The MUTATION OFFER block in `panel.rs` shows one heading for each unit with an offer, with the unit's name. Each line is clickable.
-    - The keys Q, W and T keep choosing from the first offer shown.
-11. The HUD (`hud.rs`) is the main view of the owner. `Details` is closed at the start. The HUD now shows the buttons of `offered(&self.legal)` below the title `<active unit>: choose a bonus`. With the new legal actions, this gives up to 9 buttons with a wrong title. Change it:
-    - Show the buttons of **one** unit at a time, with the name of this unit in the title.
-    - At the start of each squad turn, show the offer of the active unit. If it has none, show the first other unit with an offer.
-    - A click on a squad card with `+ BONUS` shows the offer of this unit. The click also centers the camera on the unit, as now.
-    - After a choice, show the next open offer, if there is one.
-    - The three buttons do not cover another HUD part at 1280x720, 1920x1080 and 3024x1800 pixels.
-12. The tip `Offer` in `tips.rs` says `Do it in the turn of this unit.` Change it to the new rule. Check the help screen and `game/render/README.md` for the old rule.
+8. `game/headless/src/main.rs`: update `INSTRUCTIONS` and the tool descriptions where they name the enemies.
+9. `game/sprites`: add an original sprite `spitter` (new module `sprites/spitter.rs`, registered like `blightling`). It must be easy to tell apart from the Blightling at 1280x720.
+10. `game/render`: `sprite_id` returns `spitter` for them, and the glyph is `s` or `t`. Check the hover tip, threat lines, log view and animations for a ranged common enemy.
 
-The UI goals of the owner still apply: XCOM from the top, the mouse alone is sufficient, few key bindings. Add no new key.
+### D. Tests and balance
+11. Existing tests of single rules must stay about their rule. Make `test_without_apex` and the other quiet test setups also remove ids 11 and 12, or move them far away.
+12. The measurement and balance tests keep the Spitters. Report the results before and after in your summary. If an assertion fails, you may lower only the Spitter values (HP not below 6, damage not below 2). If it still fails, say so clearly. Do not change other numbers.
 
 ## Acceptance criteria
 - The gate passes:
@@ -67,34 +60,25 @@ The UI goals of the owner still apply: XCOM from the top, the mouse alone is suf
 - Do not run `cargo fmt`.
 - Update the tests that search many seeds for a changed text before the first full test run. They do not fail quickly.
 - The tool names stay `observe`, `actions`, `act`, `log`.
-- **Core tests:**
-  - In Ada's turn, `mutate <key> <Brask's id>` gives Brask the bonus. Ada stays active with the same AP.
-  - Thick Hide on a unit that is not active raises its HP and max HP at once.
-  - Steam Heart before the unit's turn gives the extra AP in that turn, and the turn order of this round does not change.
-  - A unit with two reached levels gets the second offer after the first choice.
-  - `mutate <key> <own id>` works.
-  - A wrong id, an enemy id, a unit without an offer and a key outside the offer are rejected with a clear reason, and the state does not change.
-  - Dead, turned and extracted units are not in the legal actions.
+- **Aim tests:**
+  - The p3 case (`jab` in hand, 2 AP, the only enemy in sight 6 hexes away): `play aim` is not listed, `act` gives the reason, and hand and AP do not change.
+  - It is legal for each of the three follow-ups in task 1.
+  - After the unit moves into range, it becomes legal.
+- **Spitter tests:**
+  - For seeds 1 to 200 on all 3 planets: both Spitters spawn, the distance rules hold, and no Spitter is in sight at the start.
+  - For the same seeds, the Blightlings, apex, wrecks, caches and pods are on the same hexes as without the Spitters.
+  - An awake Spitter attacks a squad unit 3 hexes away, and THREATS says so before the attack. It does not attack from 4 hexes.
+  - Cover lowers the hit chance of its attack.
+  - A dormant Spitter wakes like a Blightling, and a kill gives 1 bio and the mutation of a kill.
+  - A turned pilot and the apex keep their ids and glyphs.
   - The same seed and actions give the same state.
-- **Text tests:**
-  - The MUTATION note names another unit's offer when the active unit has none.
-  - The carapace text in UNITS at level 0, at level 1 and above the carapace value.
-  - The new `march` refusal with a dormant enemy in sight.
-- **Headless tests:**
-  - `end_turn; mutate <key> <id>` runs both actions.
-  - `end_turn; mutate <key>` keeps its current behaviour.
-- **Render tests:**
-  - Click the offer line of a unit that is not active in `Details`.
-  - With two open offers, the HUD shows 3 buttons, and the title has the name of their unit.
-  - A click on the squad card of the other unit changes the title and the buttons. A click on a button gives the bonus to this unit.
-  - Each legal `mutate` action is available with the mouse from the HUD, with `Details` closed.
-- **Screenshot** at 1920x1080 and 1280x720: the HUD with offers of two or more units. Look at it and report what you see.
+- **Render tests:** the sprite id and glyph of a Spitter, and the sprite list in `game/sprites` includes `spitter`.
+- **Screenshot** at 1920x1080 and 1280x720 with a Spitter and a Blightling in sight, if a short action file can reach such a state. Look at it and report what you see. If none can, say so.
 
 ## Out of scope
-- Balance changes of any kind.
-- Changes to mutation levels, bonuses, offer size, offer randomness or the turning rule.
-- Choosing a bonus during an enemy turn, or choosing automatically.
-- Changes to the hand, discard, `march` or `go` rules, hit chances or the apex.
+- Changes to the values of the squad, Blightlings, apex, cards, mutation, blight or research.
+- Changes to the AI rules (no keeping distance and no retreat).
+- More enemy types, or different enemies for each planet.
+- Changes to mutation choice, `march`, `go` or discard rules.
 - Changes to the JSONL log format or the `log` tool.
-- New features, research, cards or enemy types.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

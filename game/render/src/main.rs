@@ -768,7 +768,7 @@ mod tests {
     use brassblight_render::input::{MUTATE_KEYS, offered};
     use brassblight_render::view::legal_actions;
 
-    /// The first game (from seed 1 on) in which the active unit has a mutation offer. The squad only
+    /// The first game (from seed 1 on) in which a squad unit has a mutation offer. The squad only
     /// attacks, moves away from the start and ends its turns.
     fn with_offer() -> Session {
         for seed in 1..=40 {
@@ -777,7 +777,7 @@ mod tests {
             for _ in 0..300 {
                 let Some(game) = s.campaign.expedition() else { break };
                 let legal = legal_actions(game);
-                if offered(&legal).count() == 3 {
+                if offered(&legal).count() >= 3 {
                     return s;
                 }
                 let start = brassblight_core::Hex::new(0, 0);

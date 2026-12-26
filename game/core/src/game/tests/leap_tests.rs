@@ -326,7 +326,7 @@ fn a_level_above_the_carapace_has_no_carapace_note() {
     g.update_mutation_level(g.test_entity(1));
     let texts = g.test_event_texts();
     let event = |start: &str| *texts.iter().find(|t| t.starts_with(start)).unwrap_or_else(|| panic!("{texts:?}"));
-    let note = "(each mutation level, with any bonus: its hits now ignore 1 carapace point of the apex)";
+    let note = "(level effect, not the bonus: its hits now ignore 1 carapace point of the apex)";
     assert!(event("Ada reaches mutation level 1").contains(note));
     assert!(!event("Ada reaches mutation level 2").contains("carapace"));
 }

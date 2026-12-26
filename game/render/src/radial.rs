@@ -88,7 +88,7 @@ pub fn label(action: &Action) -> String {
         Action::Search => "Search",
         Action::Absorb => "Absorb",
         Action::Repair => "Repair",
-        Action::Mutate { bonus } => bonus.name(),
+        Action::Mutate { bonus, .. } => bonus.name(),
         Action::Extract => "Extract",
         Action::Escape => "Escape",
         Action::EndTurn => "End turn",

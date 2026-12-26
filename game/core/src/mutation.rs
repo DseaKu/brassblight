@@ -2,13 +2,14 @@
 //!
 //! The mutation of a squad unit is the shared blight level plus `KILL_MUTATION` for each of its own
 //! kills and `POD_MUTATION` for each blight pod that it absorbed (see `pod`). At each value in `MUTATION_LEVELS` the unit reaches a mutation level and gets an offer of
-//! `OFFER_SIZE` different bonuses that it does not have. It picks one with `mutate <key>` (0 AP).
+//! `OFFER_SIZE` different bonuses that it does not have. The player picks one with `mutate <key>`, or in the turn of
+//! another squad unit with `mutate <key> <unit id>` (0 AP).
 //! From `MUTATION_LIMIT` (see `game`) on the unit is unstable, and at `TURN_LIMIT` it turns into an
 //! enemy at the start of its turn.
 //!
 //! This module has the bonuses, the levels and the offer draw. `Game` applies them.
 
-use crate::game::MUTATION_LIMIT;
+use crate::game::{Action, MUTATION_LIMIT};
 use crate::pod::POD_MUTATION;
 use crate::rng::Rng;
 use bevy_ecs::prelude::Component;
@@ -187,9 +188,11 @@ impl Mutation {
         !self.offer.is_empty()
     }
 
-    /// `mutate hide, mutate claw, mutate eye`: the actions of the open offer.
-    pub fn offer_actions(&self) -> String {
-        self.offer.iter().map(|b| format!("mutate {b}")).collect::<Vec<_>>().join(", ")
+    /// `mutate hide, mutate claw, mutate eye`: the actions of the open offer. With the unit id `target`:
+    /// `mutate hide 2, mutate claw 2, mutate eye 2`, which is valid in the turn of each squad unit.
+    pub fn offer_actions(&self, target: Option<u32>) -> String {
+        let actions = self.offer.iter().map(|b| Action::Mutate { bonus: *b, target }.to_string());
+        actions.collect::<Vec<_>>().join(", ")
     }
 }
 
