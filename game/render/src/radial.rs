@@ -1,5 +1,6 @@
 //! The radial menu of a hex: all actions that the active unit can do now for this hex, in a ring around it. The
-//! entries come from the legal actions of the core, and `go` from `Game::go_preview`. No game rules here.
+//! entries come from the legal actions of the core, `go` from `Game::go_preview` and `march` from `Game::why_not`. No
+//! game rules here.
 //! The tiles of the ship use the same ring; `ship::tile_menu` makes their entries.
 
 use crate::frame::Frame;
@@ -8,6 +9,7 @@ use crate::layout::Rect;
 use crate::paint::{Canvas, LARGE, NORMAL, SMALL, place_near, row_h, wrapped};
 use crate::ship::not_now;
 use crate::view::{View, legal_actions};
+use brassblight_core::game::MARCH_ROUNDS;
 use brassblight_core::{Action, ActionInfo, Game, GoPreview, Hex, ShipAction};
 use std::fmt;
 
@@ -74,6 +76,7 @@ pub fn label(action: &Action) -> String {
     let name = match action {
         Action::Move { .. } => "Move",
         Action::Go { .. } => "Go",
+        Action::March { .. } => "March",
         Action::Climb { .. } => "Climb",
         Action::Mine { .. } => "Mine",
         Action::Flank { .. } => "Flank",
@@ -179,6 +182,20 @@ fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
     Some(Entry { label: "Go".to_string(), cost, action, detail, warning: go.warning, locked: None })
 }
 
+/// `march` of the whole squad to `hex`, when the core accepts it.
+fn march_entry(game: &Game, hex: Hex) -> Option<Entry> {
+    let action = Action::March { to: hex };
+    if game.why_not(&action).is_some() {
+        return None;
+    }
+    let detail = format!(
+        "March: whole squad, up to {MARCH_ROUNDS} rounds. Each unit walks toward {hex} in its turn. It costs rounds, and so \
+         it costs mutation time. The march stops when an enemy comes into sight or when something else happens."
+    );
+    let cost = format!("up to {MARCH_ROUNDS} rounds");
+    Some(Entry { label: label(&action), cost, action: EntryAction::Game(action), detail, warning: None, locked: None })
+}
+
 /// The short form of a reason of the core.
 fn short_reason(text: &str) -> &'static str {
     [
@@ -224,6 +241,10 @@ pub fn menu(game: &Game, view: &View, hex: Hex) -> Menu {
         let legal = legal_actions(game).into_iter().zip(game.legal_actions());
         let on_hex = legal.filter(|(a, _)| hex_of(a, &units, here) == Some(hex));
         entries.extend(on_hex.map(|(a, info)| entry(a, &info)));
+    }
+    // Next to `Go` or `Move`.
+    if let Some(march) = march_entry(game, hex) {
+        entries.insert(entries.len().min(1), march);
     }
     let reason = entries.is_empty().then(|| reason(game, view, hex));
     Menu { title: None, entries, reason, note: view.track_text(hex).or_else(|| unseen_go_text(game, view, hex)) }
@@ -559,19 +580,51 @@ mod tests {
                 continue;
             }
             let go = game.go_preview(hex).unwrap();
-            assert!(go.through_unseen && labels(&m) == ["Go"] && m.reason.is_none(), "{m:?}");
+            assert!(go.through_unseen && labels(&m) == ["Go", "March"] && m.reason.is_none(), "{m:?}");
             assert_eq!(m.default_entry().unwrap().action, EntryAction::Game(Action::Go { to: hex }));
             assert!(m.entries[0].detail.contains("unseen ground"), "{m:?}");
             assert_eq!(m.note, Some(format!("Go: {} steps, into unseen ground", go.steps)));
             // The text hides neither the hex nor the entry, with the mouse on the entry and without it.
             let ring = m.ring(&frame, l.sprite_box(hex), frame.middle());
-            for entry in [None, m.entries.first()] {
+            for entry in [None, m.entries.first(), m.entries.get(1)] {
                 let (place, _) = detail_box(&frame, m.note.as_deref(), entry, ring.with_middle()).unwrap();
                 assert!(!place.overlaps(&ring.middle) && !place.overlaps(&ring.bounds), "{hex}: {place:?} {ring:?}");
             }
             unseen += 1;
         }
         assert!(unseen > 100 && seen > 30, "{unseen} {seen}");
+    }
+
+    /// `March` is in the menu of each hex for which the core accepts it. With an enemy in sight no hex has it.
+    #[test]
+    fn march_is_in_the_menu_only_without_an_enemy_in_sight() {
+        let mut game = Game::new(1);
+        let view = View::from_game(&game);
+        assert!(view.units.iter().all(|u| u.is_squad()));
+        let mut found = 0;
+        for hex in view.tiles.iter().map(|t| t.hex()) {
+            let m = at(&game, hex);
+            let march = m.entries.iter().find(|e| e.label == "March");
+            assert_eq!(march.is_some(), game.why_not(&Action::March { to: hex }).is_none(), "{hex}");
+            let Some(march) = march else { continue };
+            assert_eq!((march.action.to_string(), march.cost.as_str()), (format!("march {} {}", hex.q, hex.r), "up to 3 rounds"));
+            assert!(march.detail.starts_with("March: whole squad, up to 3 rounds."), "{march:?}");
+            // A right click still walks with one unit.
+            assert_ne!(m.default_entry(), Some(march));
+            found += 1;
+        }
+        assert!(found > 100, "{found}");
+        // Marches to the other side of the map until an enemy is in sight.
+        let enemy = |game: &Game| View::from_game(game).units.iter().any(|u| !u.is_squad());
+        for to in [Hex::new(10, 0), Hex::new(-10, 0)].into_iter().cycle().take(40) {
+            if enemy(&game) || game.act(&Action::March { to }).is_err() && game.act(&Action::EndTurn).is_err() {
+                break;
+            }
+        }
+        assert!(enemy(&game) && game.outcome().is_none());
+        for hex in View::from_game(&game).tiles.iter().map(|t| t.hex()) {
+            assert!(!labels(&at(&game, hex)).contains(&"March"), "{hex}");
+        }
     }
 
     #[test]

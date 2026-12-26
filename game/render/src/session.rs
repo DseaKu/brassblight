@@ -1934,7 +1934,7 @@ mod tests {
         let (x, y) = s.point_of(s.map_layout().sprite_box(to));
         s.click_at(x, y);
         let menu = s.menu_now().expect("a menu");
-        assert_eq!((s.menu, menu.entries.len(), menu.entries[0].label.as_str()), (Some(to), 1, "Go"));
+        assert_eq!((s.menu, menu.entries.len(), menu.entries[0].label.as_str()), (Some(to), 2, "Go"));
         let (_, ring) = hud::open_menu(&s).unwrap();
         s.click_rect(ring.boxes[0]);
         assert!(s.message.starts_with(&format!("Ada goes toward {to}: ")), "{}", s.message);

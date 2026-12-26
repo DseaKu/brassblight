@@ -10,8 +10,8 @@ use crate::session::Session;
 use brassblight_core::campaign::Analysis;
 use brassblight_core::cards::CARD_AP;
 use brassblight_core::game::{
-    BASE_HIT, COVER_SCRUB, DISTANCE_PENALTY, FLANK_BONUS, HEIGHT_BONUS, MAX_HIT, MIN_HIT, MUTATION_LIMIT, MUTATION_PER_ROUND_AFTER,
-    REPAIR_AP, REPAIR_HP, TURN_LIMIT,
+    BASE_HIT, COVER_SCRUB, DISTANCE_PENALTY, FLANK_BONUS, HEIGHT_BONUS, MARCH_ROUNDS, MAX_HIT, MIN_HIT, MUTATION_LIMIT,
+    MUTATION_PER_ROUND_AFTER, REPAIR_AP, REPAIR_HP, TURN_LIMIT,
 };
 use brassblight_core::gear::SLOTS;
 use brassblight_core::mutation::{KILL_MUTATION, MUTATION_LEVELS, OFFER_SIZE};
@@ -52,6 +52,7 @@ pub fn sections() -> Vec<Section> {
             &[
                 "Left click on a hex: a radial menu with all actions for this hex. A click outside closes it.".to_string(),
                 "Right click on a hex: attack an enemy, or walk there, also into unseen ground. An action with a warning opens the menu first.".to_string(),
+                format!("March in the menu: the whole squad walks there for up to {MARCH_ROUNDS} rounds, only without an enemy in sight. It costs mutation time."),
                 "Drag moves the map. The mouse wheel changes the scale. The mouse on a hex shows its values.".to_string(),
                 "During an animation, a click only skips it.".to_string(),
             ],

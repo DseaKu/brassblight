@@ -471,6 +471,29 @@ fn the_last_events_show_for_a_short_time() {
     assert_eq!(count_parts(&s, "last events"), 1);
 }
 
+/// The mouse alone marches: a click on a hex, a click on `March`. After the animation the last events show the reasons.
+#[test]
+fn a_click_on_march_moves_the_squad_and_shows_the_stop_reasons() {
+    for frame in frames() {
+        let mut s = Session::flying(1);
+        s.set_frame(frame);
+        s.animate = true;
+        let to = Hex::new(5, -4);
+        left(&mut s, to);
+        s.click_entry("march 5 -4");
+        assert!(s.playback.is_some() && s.menu.is_none());
+        s.tick(60.0);
+        let (_, reasons) = s.message.split_once(" stopped: ").expect("a summary");
+        let reasons = reasons.split_once(". ").unwrap().0;
+        let shown = message_rows(&s).join(" ");
+        assert!(shown.contains(&format!("March toward {to} stopped: {reasons}")), "{shown}");
+        // The same as the text mode.
+        let mut text = Session::flying(1);
+        text.apply_all(&["march 5 -4".to_string()]).unwrap();
+        assert_eq!((&s.message, s.campaign.snapshot()), (&text.message, text.campaign.snapshot()));
+    }
+}
+
 /// The rows of the box with the last events and the note.
 fn message_rows(s: &Session) -> Vec<String> {
     let hud = build(s);

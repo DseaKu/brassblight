@@ -291,6 +291,10 @@ pub enum Action {
     /// free, and new ground on the way can change the path), up to the unit's AP (`MOVE_AP`
     /// per step). Never listed in the legal actions; see `Game::act`.
     Go { to: Hex },
+    /// Squad only: a short form for the `move` and `end_turn` actions of the whole squad, turn after turn: each unit
+    /// walks toward the hex, for up to `MARCH_ROUNDS` rounds or until something happens. Never listed in the legal
+    /// actions; see `Game::march`.
+    March { to: Hex },
 }
 
 impl Action {
@@ -324,12 +328,12 @@ impl Action {
             Action::Extract => Self::EXTRACT_AP,
             Action::Escape => Self::ESCAPE_AP,
             Action::EndTurn => 0,
-            // Per step; a go takes as many steps as the AP allow.
-            Action::Go { .. } => Self::MOVE_AP,
+            // Per step; a go takes as many steps as the AP allow, a march the steps of several turns.
+            Action::Go { .. } | Action::March { .. } => Self::MOVE_AP,
         }
     }
 
-    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`,
+    /// Text form: `move <q> <r>`, `climb <q> <r>`, `mine <q> <r>`, `flank <q> <r>`, `go <q> <r>`, `march <q> <r>`,
     /// `attack <unit id>`, `play aim`, `play brace`, `play jab <unit id>`, `play harpoon <unit id>`,
     /// `play patch <unit id>`, `play surge`, `play trap <q> <r>`, `play leap <q> <r>`, `salvage`, `search`, `absorb`, `repair`,
     /// `mutate <key>`, `extract`, `escape` or `end_turn`.
@@ -390,6 +394,8 @@ impl Action {
             ["flank", ..] => Err(format!("'{s}' needs two coordinates. {flank_help}")),
             ["go", q, r] => Ok(Action::Go { to: coords(q, r).map_err(|e| format!("{e}. {GO_HELP}"))? }),
             ["go", ..] => Err(format!("'{s}' needs two coordinates. {GO_HELP}")),
+            ["march", q, r] => Ok(Action::March { to: coords(q, r).map_err(|e| format!("{e}. {MARCH_HELP}"))? }),
+            ["march", ..] => Err(format!("'{s}' needs two coordinates. {MARCH_HELP}")),
             ["attack", id] => {
                 let target = id
                     .parse()
@@ -418,11 +424,11 @@ impl Action {
             }
             ["play"] => Err(format!("'play' needs a card. Valid cards: {}. {play_help}", Card::all_keys())),
             _ => Err(format!(
-                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, absorb, repair, \
+                "unknown action '{s}'. Valid verbs: move, climb, mine, flank, go, march, attack, play, salvage, search, absorb, repair, \
                  mutate, extract, escape, end_turn. Use the exact text from the actions tool, e.g. 'move 1 0', 'climb 1 -1', \
                  'mine 1 -1', 'flank 2 -1', 'attack 4', 'play aim', 'play jab 4', 'salvage', 'search', 'absorb', 'repair', \
                  'mutate hide', 'extract', 'escape' or 'end_turn', or 'go 3 -2' to walk toward a known hex, a wreck, a supply \
-                 cache or a full pod."
+                 cache or a full pod, or 'march 3 -2' to walk there with the whole squad."
             )),
         }
     }
@@ -449,6 +455,7 @@ impl fmt::Display for Action {
             Action::Escape => write!(f, "escape"),
             Action::EndTurn => write!(f, "end_turn"),
             Action::Go { to } => write!(f, "go {} {}", to.q, to.r),
+            Action::March { to } => write!(f, "march {} {}", to.q, to.r),
         }
     }
 }
@@ -464,6 +471,11 @@ pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 A
 pub const GO_RULE: &str = "go q r = repeated move toward a hex, seen or unseen, up to your AP";
 const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a hex of the map, e.g. 'go 3 -2'. The hex can be \
                        unseen, for example in the direction of the APEX SIGN; the walk stops when an enemy comes into sight.";
+
+/// How many rounds one `march` covers: the current round and the next ones. It stops at the first squad turn after them.
+pub const MARCH_ROUNDS: u32 = 3;
+const MARCH_HELP: &str = "Use 'march <q> <r>' with the absolute coordinates of a hex of the map, e.g. 'march 3 -2'. The whole \
+                          squad walks there, for up to 3 rounds; it works only without an enemy in sight.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -530,6 +542,19 @@ pub struct BatchWatch {
     kills: u32,
     /// True when the apex hunts. The squad always knows this (`Game::apex_state`).
     apex_hunting: bool,
+}
+
+/// The state before one action of a `march`, to find out whether the march must stop (`Game::march_stops`).
+struct MarchWatch {
+    batch: BatchWatch,
+    /// The HP that each squad unit lost so far (`Game::damage_taken`): a healing in the same action does not hide a loss.
+    damage_taken: [u32; 3],
+    /// Ids of the squad units that are not unstable.
+    stable: Vec<u32>,
+    /// The order of the newest known track of the apex (`Tracks::newest_known`).
+    newest_track: u32,
+    /// The number of cues so far.
+    cues: usize,
 }
 
 /// The strength of an attack, jab or harpoon before the target takes something off.
@@ -2879,6 +2904,7 @@ impl Game {
                     return why;
                 }
             }
+            Action::March { to } => reasons = self.march_problems(to),
         }
         if reasons.is_empty() {
             return "it does not fit the current state".to_string();
@@ -3355,9 +3381,17 @@ impl Game {
             return Err(format!("{to} is occupied by {}", self.label(other)));
         }
         let any = self.map.bfs(here, |h| self.go_open(e, h));
-        let Some(&(steps, _)) = any.get(&to) else {
+        if !any.contains_key(&to) {
             return Err(self.go_blocked_reason(to));
-        };
+        }
+        Ok(self.go_way(e, to, any))
+    }
+
+    /// The path of unit `e` to `to`, a reached hex of `any` (the search over the hexes of `go_open`). A way over seen
+    /// hexes only wins against another way of the same length.
+    fn go_way(&self, e: Entity, to: Hex, any: std::collections::BTreeMap<Hex, (u32, Hex)>) -> Vec<Hex> {
+        let here = self.pos(e);
+        let steps = any[&to].0;
         let known = self.go_search(e);
         let reached = if known.get(&to).is_some_and(|(n, _)| *n == steps) { known } else { any };
         let mut path = vec![to];
@@ -3367,7 +3401,7 @@ impl Game {
             path.push(at);
         }
         path.reverse();
-        Ok(path)
+        path
     }
 
     /// What a `go` of the active unit to `to` costs, or the reason why it is not possible. Changes nothing. For the
@@ -3395,6 +3429,7 @@ impl Game {
         }
         let legal = match action {
             Action::Go { to } => self.go_path(*to).is_ok(),
+            Action::March { to } => self.march_problems(*to).is_empty(),
             _ => self.legal_actions_raw().contains(action),
         };
         (!legal).then(|| self.illegal_reason(action))
@@ -3540,6 +3575,215 @@ impl Game {
             self.vitals(e).ap,
             stops.join("; ")
         );
+        self.log(msg.clone());
+        msg
+    }
+
+    /// The squad units on the map, by id.
+    fn squad(&self) -> Vec<Entity> {
+        self.by_id(self.units.iter().copied().filter(|e| self.unit(*e).faction == Faction::Squad).collect())
+    }
+
+    /// True when a squad unit stands on `to` and each other one stands next to it.
+    fn gathered_at(&self, to: Hex) -> bool {
+        let far: Vec<i32> = self.squad().into_iter().map(|e| self.pos(e).distance(to)).collect();
+        far.contains(&0) && far.iter().all(|d| *d <= 1)
+    }
+
+    /// `(3, -2) is rock` or `(3, -2) is a ridge: march does not climb`, when the squad knows it.
+    fn known_block(&self, to: Hex) -> Option<String> {
+        if self.fog.sight(to) == Sight::Unseen {
+            None
+        } else if !self.map.is_passable(to) {
+            Some(format!("{to} is rock"))
+        } else {
+            self.map.is_high(to).then(|| format!("{to} is a ridge: march does not climb"))
+        }
+    }
+
+    /// Why a `march` to `to` is not possible now, one text for each failed check. Empty when it is possible. It reads
+    /// no unseen terrain and no unit out of sight.
+    fn march_problems(&self, to: Hex) -> Vec<String> {
+        let e = self.active_unit();
+        let name = &self.unit(e).name;
+        if self.map.get(to).is_none() {
+            return vec![format!("{to} is off the map")];
+        }
+        if self.unit(e).faction != Faction::Squad {
+            return vec![format!("{name} cannot march")];
+        }
+        let mut problems: Vec<String> = self.known_block(to).into_iter().collect();
+        let foes: Vec<String> = self.enemies_in_sight().into_iter().map(|x| self.label(x)).collect();
+        if !foes.is_empty() {
+            problems.push(format!("a march needs quiet ground, and an enemy is in sight: {}", foes.join(", ")));
+        }
+        for u in self.squad() {
+            if let Some(m) = self.mutation(u).filter(|m| *m >= MUTATION_LIMIT) {
+                problems.push(format!("{} is unstable (mutation {m})", self.label(u)));
+            }
+        }
+        if !self.offer(e).is_empty() {
+            problems.push(format!("{name} has an open mutation offer: choose a bonus first with 'mutate <key>'"));
+        }
+        if self.gathered_at(to) {
+            problems.push(format!("the squad has already arrived at {to}"));
+        }
+        problems
+    }
+
+    /// The next step of the active unit in a `march` to `to`, with the path rules of `go`: toward `to` itself while no
+    /// squad unit stands on it, else toward the nearest free hex next to it (tie: lowest hex). `None` when the unit has
+    /// no AP or cannot get closer.
+    fn march_step(&self, to: Hex) -> Option<Action> {
+        let e = self.active_unit();
+        let here = self.pos(e);
+        if self.vitals(e).ap < Action::MOVE_AP || here == to {
+            return None;
+        }
+        let taken = self.squad().into_iter().any(|u| self.pos(u) == to);
+        if taken && here.distance(to) == 1 {
+            return None;
+        }
+        let any = self.map.bfs(here, |h| self.go_open(e, h));
+        let goals = if taken { to.neighbors().to_vec() } else { vec![to] };
+        let (_, goal) = goals.into_iter().filter_map(|h| Some((any.get(&h)?.0, h))).min()?;
+        let step = Action::Move { to: *self.go_way(e, goal, any).first()? };
+        self.legal_actions_raw().contains(&step).then_some(step)
+    }
+
+    fn march_watch(&self) -> MarchWatch {
+        let stable = |e: &Entity| self.mutation(*e).is_some_and(|m| m < MUTATION_LIMIT);
+        MarchWatch {
+            batch: self.batch_watch(),
+            damage_taken: self.damage_taken,
+            stable: self.squad().into_iter().filter(stable).map(|e| self.unit(e).id).collect(),
+            newest_track: self.tracks.newest_known(),
+            cues: self.cues.len(),
+        }
+    }
+
+    /// The events since `before` that stop a `march` to `to`. No enemy was in sight then. An enemy that came into sight
+    /// and left it again in one enemy turn counts too, and so does a loss of HP that a healing hides.
+    fn march_stops(&self, to: Hex, before: &MarchWatch) -> Vec<String> {
+        // These have the awake enemies and the apex that are in sight now.
+        let mut why = self.watch_reasons(&before.batch);
+        let now = self.batch_watch();
+        let dormant: Vec<String> = now
+            .dormant_in_sight
+            .iter()
+            .filter(|id| **id != APEX_ID)
+            .filter_map(|id| Some(self.label(self.entity_by_id(*id)?)))
+            .collect();
+        if !dormant.is_empty() {
+            why.push(format!("dormant enemy came into sight: {}", dormant.join(", ")));
+        }
+        let known = |id: u32| {
+            now.awake_in_sight.contains(&id)
+                || now.dormant_in_sight.contains(&id)
+                || before.batch.squad_hp.iter().any(|(x, _, _)| *x == id)
+        };
+        let mut gone: Vec<String> = Vec::new();
+        for cue in &self.cues[before.cues..] {
+            let seen = match cue {
+                Cue::Step { unit, .. } | Cue::Seen { unit, .. } | Cue::Trap { unit, hex: Some(_), .. } => unit,
+                Cue::Attack { from: None, target, .. } => {
+                    why.push(format!("an enemy out of sight attacked {}", target.name));
+                    continue;
+                }
+                _ => continue,
+            };
+            let text = format!("{} [{}]", seen.name, seen.id);
+            if !known(seen.id) && !gone.contains(&text) {
+                gone.push(text);
+            }
+        }
+        if !gone.is_empty() {
+            why.push(format!("enemy came into sight for a moment: {}", gone.join(", ")));
+        }
+        for e in self.squad() {
+            let Unit { id, name, .. } = self.unit(e);
+            let lost = self.damage_taken[*id as usize - 1] - before.damage_taken[*id as usize - 1];
+            let hp_fell = before.batch.squad_hp.iter().any(|(x, _, hp)| x == id && self.vitals(e).hp < *hp);
+            if lost > 0 && !hp_fell {
+                why.push(format!("{name} lost {lost} HP"));
+            }
+            if before.stable.contains(id) && self.mutation(e).is_some_and(|m| m >= MUTATION_LIMIT) {
+                why.push(format!("{name} is unstable now"));
+            }
+        }
+        // The same rule as the event in `learn_tracks`.
+        if self.apex_alive && !self.apex_in_sight() && self.tracks.newest_known() > before.newest_track {
+            why.push(format!("the squad found newer tracks of the {}", self.apex_name()));
+        }
+        why.extend(self.known_block(to));
+        if self.gathered_at(to) {
+            why.push("the squad has arrived".to_string());
+        }
+        why
+    }
+
+    /// Does a `march` to `to` (checked by `act`): from the active unit on, each squad unit walks toward `to` in its own
+    /// turn (`march_step`), and then its turn ends. Each step is a normal `move` and each end a normal `end_turn`, with
+    /// the enemy turns after it (`perform`). It stops at each reason of `march_stops`, at the turn of a unit with an open
+    /// mutation offer, after `MARCH_ROUNDS` rounds, after a round in which no unit can get closer, and, when `to` is in
+    /// the landing zone, when a unit there has 0 AP and an open turn for `extract`. Logs and returns the summary: the
+    /// reasons come first, because the window cuts a long text.
+    fn march(&mut self, to: Hex) -> String {
+        let (first_round, blight) = (self.round, self.blight);
+        // The turns in a row that ended because their unit could not get closer.
+        let mut stuck = 0;
+        let stops = loop {
+            let before = self.march_watch();
+            let (turn, step) = (self.turn, self.march_step(to));
+            match &step {
+                Some(_) => stuck = 0,
+                // A unit without AP is not stuck.
+                None => stuck += usize::from(self.vitals(self.active_unit()).ap > 0),
+            }
+            self.perform(step.as_ref().unwrap_or(&Action::EndTurn));
+            let mut stops = self.march_stops(to, &before);
+            if self.outcome.is_some() {
+                break stops;
+            }
+            let e = self.active_unit();
+            let name = &self.unit(e).name;
+            if self.turn == turn {
+                if self.is_landing(to) && self.vitals(e).ap == 0 {
+                    stops.push(format!("{name} has 0 AP on the landing zone and can extract"));
+                }
+            } else {
+                if !self.offer(e).is_empty() {
+                    stops.push(format!("{name} has an open mutation offer"));
+                }
+                if self.round >= first_round + MARCH_ROUNDS {
+                    stops.push(format!("the {MARCH_ROUNDS} rounds of the order are over"));
+                }
+                if stuck >= self.squad().len() {
+                    stops.push("no unit can get closer".to_string());
+                }
+            }
+            if !stops.is_empty() {
+                break stops;
+            }
+        };
+        let rounds = self.round - first_round;
+        let s = if rounds == 1 { "" } else { "s" };
+        let mut msg = format!("March toward {to} stopped: {}. {rounds} round{s} passed", stops.join("; "));
+        if self.blight != blight {
+            msg += &format!(", BLIGHT {blight} -> {}", self.blight);
+        }
+        let place = |e: Entity| {
+            let at = self.pos(e);
+            format!("{} {at} distance {}", self.unit(e).name, at.distance(to))
+        };
+        let places: Vec<String> = self.squad().into_iter().map(place).collect();
+        if !places.is_empty() {
+            msg += &format!(". {}", places.join(", "));
+        }
+        if let (Some(name), Some((ap, max_ap))) = (self.active_name(), self.active_ap()) {
+            msg += &format!(". Now: {name}, AP {ap}/{max_ap}");
+        }
+        msg += ".";
         self.log(msg.clone());
         msg
     }
@@ -4127,7 +4371,7 @@ impl Game {
                         }
                     }
                     // Never in the legal list (see `act`).
-                    Action::Go { .. } => GO_RULE.to_string(),
+                    Action::Go { .. } | Action::March { .. } => GO_RULE.to_string(),
                 };
                 // Moves into the alert range of a dormant enemy in sight say so (go never: its
                 // result already names the enemy that woke).
@@ -4331,15 +4575,25 @@ impl Game {
         if let Some(outcome) = self.outcome {
             return Err(format!("The game is over: {outcome}."));
         }
-        // `go` is never listed (it would make the list too long): it is legal when it has a path.
+        // `go` and `march` are never listed (they would make the list too long): `go` is legal when it has a path.
         let legal = match action {
             Action::Go { to } => self.go_path(*to).is_ok(),
+            Action::March { to } => self.march_problems(*to).is_empty(),
             _ => self.legal_actions_raw().contains(action),
         };
         if !legal {
             let reason = self.illegal_reason(action);
             return Err(format!("'{action}' is not a legal action now: {reason}. Call the actions tool for the list."));
         }
+        Ok(match action {
+            Action::March { to } => self.march(*to),
+            _ => self.perform(action),
+        })
+    }
+
+    /// The part of `act` after the checks, for a legal `action` other than `march`: the action, the automatic end of
+    /// the turn at 0 AP and the enemy turns. A `march` uses it for each of its steps and turn ends.
+    fn perform(&mut self, action: &Action) -> String {
         let msg = self.apply(action);
         // A squad unit cannot die in its own turn (only enemies trigger traps), so the active unit is still
         // the unit that acted (an extraction or an escape already passed the turn on).
@@ -4351,7 +4605,7 @@ impl Game {
             self.end_turn();
         }
         self.run_enemy_turns();
-        Ok(msg)
+        msg
     }
 
     /// True when the turn of the active squad unit does not end by itself at 0 AP: the unit stands on
@@ -4410,6 +4664,12 @@ impl Game {
     /// alone does not stop it).
     /// Never tells about a hidden enemy, except that the apex hunts (this is always logged).
     pub fn batch_stop_reason(&self, before: &BatchWatch) -> Option<String> {
+        let why = self.watch_reasons(before);
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+
+    /// The single reasons of `batch_stop_reason`.
+    fn watch_reasons(&self, before: &BatchWatch) -> Vec<String> {
         let apex_name = self.apex_name();
         let now = self.batch_watch();
         let mut why: Vec<String> = Vec::new();
@@ -4463,7 +4723,7 @@ impl Game {
                 why.push(format!("{} reached mutation level {level}", name(*id)));
             }
         }
-        (!why.is_empty()).then(|| why.join("; "))
+        why
     }
 
     /// Does a legal action for the active unit and logs it, then updates the fog and wakes
@@ -4627,6 +4887,7 @@ impl Game {
             Action::Escape => self.escape(),
             Action::EndTurn => self.end_turn(),
             Action::Go { to } => self.go(to),
+            Action::March { .. } => unreachable!("a march does its own moves and turn ends (`Game::march`)"),
         }
     }
 
@@ -5359,6 +5620,15 @@ impl Game {
              action; it stops early when an enemy comes \
              into sight or wakes, when the {apex_name} starts hunting (also out of sight), or when the target turns out to \
              be rock or a ridge; not in the actions list; it never plays a leap); \
+             march q r = go for the whole squad, turn after turn, for up to {MARCH_ROUNDS} rounds (each unit walks in its \
+             own turn with the path rules of go, then its turn ends and the enemies act as always; one unit walks onto the \
+             hex and the others next to it, also when a squad unit stands on it already; a march costs rounds, and so it \
+             costs mutation time; it needs no enemy in sight, no unstable unit and no open offer of the active unit; it \
+             stops when an enemy comes into sight, when the {apex_name} starts hunting, when a unit loses HP, gets a \
+             mutation level or becomes unstable, when the squad finds newer tracks or arrives, when the target turns out \
+             to be rock or a ridge, at the turn of a unit with an open offer, when no unit can get closer, and at 0 AP on \
+             the landing zone when the target is there; it never attacks, plays, searches or extracts; not in the actions \
+             list); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -6006,6 +6276,9 @@ mod tests {
 
     /// Slice 24: the tracks of the apex.
     mod track_tests;
+
+    /// Slice 26: `march`, the travel order for the whole squad.
+    mod march_tests;
 
     /// Slice 25: `go` into unseen ground, the warnings of aim and salvage, the FAR SIGN text.
     mod go_tests;
@@ -7355,7 +7628,7 @@ mod tests {
             let err = Action::parse(s).unwrap_err();
             assert!(
                 err.contains(
-                    "move, climb, mine, flank, go, attack, play, salvage, search, absorb, repair, mutate, extract, escape, \
+                    "move, climb, mine, flank, go, march, attack, play, salvage, search, absorb, repair, mutate, extract, escape, \
                      end_turn"
                 ),
                 "{err}"
@@ -8102,7 +8375,7 @@ mod tests {
             Action::Escape | Action::Extract => 8,
             Action::EndTurn => 9,
             Action::Mutate { .. } => unreachable!("no unit has an offer in round 1"),
-            Action::Go { .. } => unreachable!("go is never listed"),
+            Action::Go { .. } | Action::March { .. } => unreachable!("go and march are never listed"),
         };
         let ranks: Vec<u8> = g.legal_actions_raw().iter().map(rank).collect();
         assert!(ranks.is_sorted(), "{texts:?}");
@@ -9109,7 +9382,7 @@ mod tests {
         // The unknown-action message names the verb and an example.
         let err = Action::parse("fly 1 2").unwrap_err();
         let verbs =
-            "Valid verbs: move, climb, mine, flank, go, attack, play, salvage, search, absorb, repair, mutate, extract, escape, \
+            "Valid verbs: move, climb, mine, flank, go, march, attack, play, salvage, search, absorb, repair, mutate, extract, escape, \
              end_turn.";
         assert!(err.contains(verbs), "{err}");
         assert!(err.contains("'mine 1 -1', 'flank 2 -1', 'attack 4'"), "{err}");

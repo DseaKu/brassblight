@@ -85,9 +85,8 @@ pub fn target_action(legal: &[Action], units: &UnitHexes, hex: Hex, card: Card) 
 pub fn hex_of(action: &Action, units: &UnitHexes, here: Hex) -> Option<Hex> {
     let unit = |id: u32| units.iter().find(|(x, _)| *x == id).map(|(_, h)| *h);
     match action {
-        Action::Move { to } | Action::Climb { to } | Action::Flank { to } | Action::Leap { to } | Action::Go { to } => {
-            Some(*to)
-        }
+        Action::Move { to } | Action::Climb { to } | Action::Flank { to } | Action::Leap { to } => Some(*to),
+        Action::Go { to } | Action::March { to } => Some(*to),
         Action::Mine { at } | Action::PlaceTrap { at } => Some(*at),
         Action::Attack { target } | Action::Play { target: Some(target), .. } => unit(*target),
         Action::Mutate { .. } => None,

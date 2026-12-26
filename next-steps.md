@@ -1,68 +1,49 @@
-# Next step: Slice 26: `march`, a travel order for the whole squad through quiet ground
+# Next step: Slice 27: `march` passes old tracks, `aim` cannot be wasted, discards say why
 
 ## Why
-- **MVP 1 to 4, UI 1 to 3 and slice 25 are complete.** `runs/cycle-0045/build-attempt-1.md` says that build, clippy and tests pass.
-- **`go` into the fog works.** `p4/log.jsonl` line 9 shows a new route in the same action. The logs show no `go` that failed because of hidden ground. The next travel problem is that each unit needs its own orders, round after round.
-- **Quiet rounds are empty work.** `end_turn` is 47 of 291 actions, and `go` plus `move` are 75.
-  - `p1/log.jsonl` lines 66 and 73: Cog and Brask end their turns with 3 and 4 unused AP, with no enemy in sight.
-  - `p2/log.jsonl` line 53: Ada ends a turn with 3 unused AP.
-  - Players 1, 3 and 4 call the walking slow or boring.
-- **Playtests run short.** Player 1 stopped with the apex at full HP. The second expeditions of players 2 and 4 are also unfinished.
-- **Pillar 2 needs travel.** The squad must cross the map to collect advantages before the hunt. That travel must not cost most of the player's actions.
-- **No real bug was found.** These report claims are intended rules:
-  - "Ada never reshuffled" (player 4): Ada kept a full hand, so Ada drew nothing.
-  - "Boiler speed" (player 1): the perk text says that speed changes at once and the turn order changes later.
-  - "Jab does 1 damage" (player 1): this is the rule of the card.
-- **No balance change.** This cycle has 1 VICTORY and 2 RETREAT, and the other runs are unfinished. This is not enough evidence.
+- **MVP 1 to 4, UI 1 to 3, slice 25 and slice 26 are complete.** `runs/cycle-0046/build-attempt-1.md` says that build, clippy and tests pass.
+- **`march` stops too often.**
+  - The builder measured the "newer tracks" stop in 116 of 167 marches. No march reached the round limit.
+  - The old trail counts as newer at almost every step toward the apex.
+  - `p1/log.jsonl` line 20 and `p4/log.jsonl` lines 12, 33 and 36 show this stop.
+  - Player 4 used many calls on it and reached the call budget before the apex.
+- **`aim` can be a trap.** In `p1/log.jsonl` lines 22 and 23, Ada had 2 AP and played `aim`. The `attack` was then rejected with 1 AP left, and the card was lost.
+- **Discards look random to players.** Players 1, 2 and 4 could not tell why a hand was discarded.
+  - In `p2/log.jsonl` line 25, Brask walked 3 hexes toward a hunting Blightling and then lost `jab, jab`.
+  - The keep line gives its reason. The discard line gives none.
+- **No balance change.** This cycle has 2 VICTORY, 1 RETREAT and 1 unfinished run.
 
 ## Tasks
 
-Do the parts in the order A, B, C.
+Do the parts in the order A, B, C. `game/core/src/game.rs` is too large to read at once, so search it first.
 
-### A. The `march <q> <r>` action (`game/core`)
-`march` is a short form for normal actions in turn order. It is not a new mode. Each step and each turn end uses the same code and rules as `move` and `end_turn`. It never attacks, plays a card, searches or extracts.
+### A. `march`: stop only for fresh track news (`game/core`)
+1. In `march_stops`, stop for tracks only when the squad learns a track that is newer than all tracks it knew (as now), and one of these is true:
+   - the squad knew no track before
+   - the new track is from round 1 or later, and the newest track known before was from before the landing
+   - the new track is from round 1 or later, and the newest track known before was `TRACK_COLD_ROUNDS = 3` or more rounds old
+2. So the old trail never stops a march of a squad that already knows a track. A fresh trail stops it once, not at every hex.
+3. `MarchWatch` needs the round of the newest known track. Add a small accessor in `track.rs`.
+4. When a march saw newer tracks and did not stop for them, add one short part at the end of the result line, for example `Newest track: (2, 3) going E, before the landing.`
+5. Keep the reason text `the squad found newer tracks of the <apex>`. Do not change the `learn_tracks` event or the TRACKS line.
+6. Reject a `march` when the squad knows that no unit can reach the target or a hex next to it. Use only known terrain; unseen hexes are open. Give the reason `no known way leads to (q, r)`. Today such an order costs a whole round.
+7. Update the march rules text and every other text that says when a march stops.
 
-1. **What it does.** Starting with the active unit, each squad unit walks toward the target in its own turn, with the path rules of `go` (unseen hexes are open, new path when new ground blocks). Then its turn ends and the next turn runs. This repeats until a stop reason.
-2. **Gathering.** If no squad unit stands on the target, a unit walks onto it. The other units walk to a free hex next to it. A unit that cannot get closer ends its turn. The target can be the hex of a squad unit, so that a split squad can gather.
-3. **Rejections**, each with its reason:
-   - off the map, or a known rock or ridge
-   - an enemy or the apex is in sight
-   - a squad unit is unstable (mutation 12 or more)
-   - the active unit has an open mutation offer
-   - the squad has already arrived
-4. **Stop at once**, before any further step, when:
-   - an enemy or the apex comes into sight
-   - an enemy in sight wakes, or the apex starts to hunt
-   - a squad unit loses HP, dies or turns
-   - a squad unit gets a new mutation level or becomes unstable
-   - the squad finds tracks
-   - the squad has arrived
-   - the target turns out to be rock or a ridge
-   - a whole round passes in which no unit can get closer
-   - the game or the expedition ends
-5. **Stop at the start of a turn** when that unit has an open mutation offer.
-6. **Time limit.** Add `MARCH_ROUNDS = 3`. One order covers the current round and the next 2. It stops at the first squad turn after them.
-7. **Landing zone.** When the target is a landing-zone hex, a unit with 0 AP there keeps its open turn for `extract`, and the march stops. In all other cases the march ends the turn itself.
-8. **Unused AP.** When the march stops because of an event, the active unit keeps its turn and its remaining AP.
-9. **Result line.** Keep it short:
-   - rounds passed
-   - BLIGHT before and after, when it changed
-   - for each unit, its new hex and its distance to the target
-   - all stop reasons
-   - whose turn it is now, with AP
-10. **Fog safety.** Acceptance, rejection and the chosen paths never read unseen terrain or unseen units.
-11. Add the rule to the action list (as for `go`, not one entry per hex), the rules text, `INSTRUCTIONS` and the tool descriptions. Say that `march` costs rounds, and so it costs mutation time.
+### B. `aim` only with AP for a follow-up (`game/core`)
+8. `play aim` is legal only when the existing checks pass (not aimed yet, enemy in sight) and one of these is true:
+   - AP is at least the `aim` cost plus `Action::ATTACK_AP` (3 AP)
+   - AP is at least 2 and the unit holds a `jab` or `harpoon`
+9. Put this rule in one function. Use it for:
+   - the legal actions
+   - the rejection reason, for example `Ada has 2 AP: aim and an attack need 3, and Ada holds no jab or harpoon`
+   - the NOTE and HAND NOTE lines that now use `AIM_MIN_AP`
+10. Keep the existing notes about targets out of range. Keep the `[AP after this card: 1; attack costs 2]` warning for the `jab` and `harpoon` case.
+11. Update the card rules text. Check the help screen and `game/render/README.md` for the old "2 AP" rule.
 
-### B. Headless (`game/headless`)
-12. A batch always stops after a `march`, so that the player reads why it stopped. The `BATCH STOPPED` line says so.
-13. `march` counts as one action toward the session limit. The log line of the call keeps all events.
-
-### C. Window mode (`game/render`)
-14. The radial menu on a hex offers `March` next to `Go` when the core accepts it. The mouse alone must be sufficient. Add no key.
-15. The hover or menu text says what it does, for example `March: whole squad, up to 3 rounds`. It must not cover the target hex.
-16. The stop reason shows in the window where other results show.
-17. Do not add a path search to `hex_tip`, which the render tests call for every tile. Do this work only for the hovered or clicked hex.
-18. Update the help screen and `game/render/README.md`.
+### C. The discard line names its reason
+12. In `end_turn`, the discard event names the nearest awake enemy in sight and its distance (tie: lowest id). Example: `Ada discards the unplayed hand (Blightling c [6] is awake, 4 hexes away): aim.`
+13. The HAND NOTE that warns about a discard names the same enemy and distance.
+14. The discard rule itself does not change.
 
 ## Acceptance criteria
 - The gate passes:
@@ -72,36 +53,27 @@ Do the parts in the order A, B, C.
 - Do not run `cargo fmt`.
 - The tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- **Core tests to add:**
-  - On a quiet map, `march` moves all three units toward the target over more than one turn and gathers them.
-  - **Same rules:** a march gives the same state and events (except the summary line) as the matching `move` and `end_turn` actions done one at a time.
-  - It stops when an enemy comes into sight. The active unit keeps its remaining AP.
-  - It stops when the apex starts to hunt, and when a unit loses HP.
-  - It stops at a new mutation level, and before the turn of a unit with an open offer.
-  - It stops after `MARCH_ROUNDS`.
-  - Each rejection of task 3.
-  - A march to the landing zone leaves the turn open for `extract`.
-  - **Fog safety:** two games that differ only in unseen terrain give the same acceptance and the same first step.
-  - Two runs with the same seed and actions give the same result.
-- **Headless tests to add:**
-  - `act` with `march` shows the walk and the stop reason.
-  - `march 3 -2; end_turn` stops after the march and does not run `end_turn`.
-- **Render tests to add** (no window):
-  - The radial menu has `March` on a quiet map and does not have it with an enemy in sight.
-- **Screenshot** at 1280x720 of the menu with `March`. Look at it and report what you see.
-- **Measure** seeds 1 to 20 on all planets. Repeat `march` toward the apex spawn hex until the apex comes into sight or the run ends. When a different enemy stops the march, stop the run and count it. Report:
-  - `march` actions for each run
-  - rounds used
-  - how often each stop reason occurs
-  - how often a squad unit lost HP during a march
-
-  This is a report, not a test with ranges.
+- **March tests to add or update** (`march_tests.rs`):
+  - A march along the old trail, with one trail track already known, does not stop for tracks. The result line has the newest track.
+  - A squad that knows no track stops at the first one.
+  - A first track from round 1 or later stops the march.
+  - A second fresh track, learned while the known one is less than 3 rounds old, does not stop it.
+  - A fresh track after a cold trail stops it.
+  - A target enclosed by known rock is rejected. The same target with unseen ground in the ring is accepted.
+  - The fog-safety and "same rules as single moves" tests still pass.
+- **Aim tests:**
+  - 2 AP without `jab` or `harpoon`: `play aim` is not listed, and `act` gives the new reason. The hand and AP do not change.
+  - 2 AP with `jab`, and 2 AP with `harpoon`: legal.
+  - 3 AP with neither: legal.
+- **Discard tests:**
+  - The event and the HAND NOTE name the nearest awake enemy and its distance.
+  - A dormant enemy or an enemy out of sight is never named.
+- **Measure** again as in cycle 46: seeds 1 to 20 on all planets, `march` toward the apex spawn hex. Report marches per run, the count of each stop reason, rounds used, and marches with HP lost. Compare with the cycle 46 values (57, 60 and 50 marches; 40, 47 and 29 track stops). This is a report, not a test with ranges.
 
 ## Out of scope
-- Balance changes of any kind: squad, enemies, apex, cards, AP costs, blight, mutation, market.
-- Standing orders that are saved between actions, or orders that the player gives to each unit separately.
-- Automatic attacks, cards, searches, mining, climbing or extraction.
-- Changes to `go`, `move`, the vision range, signs, tracks or the apex AI.
-- Changes to the batch stop rules for other actions, or to the size of the state output.
-- New research, cards, enemy types, saved games, animations and sound.
+- Balance changes: squad, enemies, apex, card damage or bonuses, AP costs, blight, mutation, market.
+- Changes to the other march stop reasons, to `MARCH_ROUNDS`, or to `go` and `move`.
+- Changes to when a hand is discarded or kept.
+- Changes to the apex AI, to how tracks are laid or learned, or to signs.
+- A shorter state output. New research, cards or enemy types.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

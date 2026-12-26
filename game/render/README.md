@@ -248,6 +248,7 @@ same menu as on the ship.
 
 The menu has all actions that the active unit can do now for the hex:
 
+- a hex to which the whole squad can walk, also the hex of a squad unit: `March`;
 - a free hex: `Move`, `Go`, `Climb`, `Flank`, `Mine`, `Leap`, `Trap`;
 - an enemy: `Attack` and each card with this enemy as a target, with the hit chance and the damage;
 - another squad unit: each card or item with this unit as a target;
@@ -258,6 +259,12 @@ The menu has all actions that the active unit can do now for the hex:
 finds a new way when new ground blocks the old one, and it stops when an enemy comes into sight or when the hex is rock
 or a ridge. When the way crosses unseen ground, the menu and the tooltip of the hex show for example
 `Go: 6 steps, into unseen ground`. A known rock or ridge has no `Go`.
+
+`March` is next to `Go`. The whole squad walks toward the hex, each unit in its own turn, for up to 3 rounds: one unit onto
+the hex and the others next to it. It costs rounds, and so it costs mutation time. The menu has it only when no enemy is in
+sight, no unit is unstable, the active unit has no open mutation offer and the squad is not there already. It stops when
+something important happens, for example when an enemy comes into sight or when the squad finds newer tracks. The last
+events and the log then show `March toward (3, -2) stopped:` with the reasons. A right click never marches.
 
 Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
 example `3 AP lost` or `wakes an enemy`. `no extract after` means that the action uses the last AP and ends the turn on

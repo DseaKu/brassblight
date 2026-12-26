@@ -99,7 +99,7 @@ impl Tracks {
     /// The squad learns the tracks on the visible hexes. Returns the newest of them when it is newer than all tracks
     /// that the squad knew before.
     pub fn learn(&mut self, visible: impl Fn(Hex) -> bool) -> Option<Track> {
-        let newest_before = self.known.values().map(|t| t.order).max().unwrap_or(0);
+        let newest_before = self.newest_known();
         for (h, track) in self.real.iter().filter(|(h, _)| visible(**h)) {
             self.known.insert(*h, *track);
         }
@@ -111,6 +111,11 @@ impl Tracks {
         let mut out: Vec<Track> = self.known.values().copied().collect();
         out.sort_by_key(|t| Reverse(t.order));
         out
+    }
+
+    /// The order of the newest known track. 0 without a known track.
+    pub fn newest_known(&self) -> u32 {
+        self.known.values().map(|t| t.order).max().unwrap_or(0)
     }
 
     /// True when the squad knows a track on `h`.
