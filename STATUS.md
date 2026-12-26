@@ -1,19 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-26 10:01 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-26 10:26 (local time on the dev PC). Written by the harness; do not edit._
 
-🔴 **STOPPED** at 2026-12-26 10:01: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+🟡 **WAITING** for the usage limit: cycle 0050, weekly usage 91% >= threshold 90%; waiting until 2026-12-29 04:02 (since 10:26)
 
 **Next step:** Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted
 
-**This run:** started 2026-12-26 09:42, 1 cycles finished, usage $6.60 of $40, time 20 min of 8 h.  
-**Today:** usage $37.89.  
-**Subscription:** session 46% (resets 2026-12-26 13:00, threshold 85%), week 89% (resets 2026-12-29 04:00, threshold 90%). Measured 10:01.
+**This run:** started 2026-12-26 10:03, 0 cycles finished, usage $7.54 of $40, time 24 min of 8 h.  
+**Today:** usage $45.44.  
+**Subscription:** session 66% (resets 2026-12-26 13:00, threshold 85%), week 91% (resets 2026-12-29 04:00, threshold 90%). Measured 10:25.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
+| 0050 | 2026-12-26 10:03 | running | … | $7.54 (1x) | $0.00 | $0.00 | **$7.54** |  |
 | 0049 | 2026-12-26 09:42 | 19 min | ok | $4.94 (1x) | $0.80 | $0.86 | **$6.60** | Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted |
 | 0048 | 2026-12-26 09:24 | 18 min | ok | $3.62 (1x) | $0.71 | $0.54 | **$4.87** | Slice 29: choose a mutation bonus when it appears |
 | 0047 | 2026-12-26 04:21 | 30 min | ok | $2.71 (1x) | $1.83 | $0.72 | **$5.26** | Slice 28: short `act` results and rejections, and four unclear lines |
@@ -25,13 +26,12 @@ _Updated 2026-12-26 10:01 (local time on the dev PC). Written by the harness; do
 | 0041 | 2026-12-25 22:04 | 26 min | ok | $6.30 (1x) | $1.33 | $0.53 | **$8.15** | UI 2: a new ship screen and market with tiles and radial menus |
 | 0040 | 2026-12-25 10:51 | - | … | $0.00 (1x) ⚠ | $0.00 | $0.00 | **$0.00** |  |
 | 0039 | 2026-12-25 08:52 | 25 min | ok | $7.50 (1x) | $1.04 | $0.61 | **$9.15** | Slice 24: add apex tracks, and make three texts clear |
-| 0038 | 2026-12-25 04:17 | 26 min | ok | $8.45 (1x) | $1.09 | $0.55 | **$10.09** | Slice 23: add blight pods as a chosen source of mutation, and fix four small problems |
 
 ## Usage by day
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
-| 2026-12-26 | 6 | $37.89 | 2 h 32 min | 3 h 10 min |
+| 2026-12-26 | 6 | $45.44 | 2 h 54 min | 68 h 45 min |
 | 2026-12-25 | 6 | $59.07 | 3 h 40 min | 7 h 35 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
@@ -45,13 +45,13 @@ _Updated 2026-12-26 10:01 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 28 | $175.10 | 62% | 18 min |
-| builder | not recorded (before the ledger) | 3 | $21.75 | 8% | 16 min |
+| builder | claude-opus-5-6 / medium | 29 | $182.64 | 63% | 18 min |
+| builder | not recorded (before the ledger) | 3 | $21.75 | 7% | 16 min |
 | builder | opus / medium | 3 | $13.83 | 5% | 11 min |
 | logic-lead | claude-sonnet-5-6 / high | 28 | $17.45 | 6% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 5% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 0% | 2 min |
-| player | haiku / low | 124 | $36.26 | 13% | 2 min |
+| player | haiku / low | 124 | $36.26 | 12% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 1% | 1 min |
 
 ---

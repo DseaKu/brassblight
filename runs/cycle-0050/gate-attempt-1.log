@@ -1,0 +1,81 @@
+cargo test --workspace failed:
+test game::tests::wreck_tests::patch_heals_this_unit_or_an_adjacent_one ... ok
+test game::tests::wreck_tests::patch_rejections ... ok
+test game::tests::wreck_tests::salvage_gives_two_cards_and_discards_the_hand ... ok
+test game::tests::wreck_tests::salvage_needs_a_wreck_and_ap ... ok
+test game::tests::wreck_tests::the_state_shows_the_wrecks_from_the_start ... ok
+test game::tests::wreck_tests::wrecks_do_not_change_the_apex ... ok
+test game::tests::turned_tests::same_seed_and_actions_give_the_same_game_with_turned_pilots ... ok
+test gear::tests::pay_takes_the_cost_or_nothing ... ok
+test gear::tests::texts_and_keys ... ok
+test hex::tests::distance_is_symmetric ... ok
+test hex::tests::neighbors_are_distance_one ... ok
+test map::tests::a_roll_gives_the_terrain_of_the_planet ... ok
+test map::tests::bfs_goes_around_rock_and_stays_on_map ... ok
+test map::tests::keep_reachable_turns_islands_to_rock ... ok
+test map::tests::ridge_terrain ... ok
+test map::tests::sight_blockers_and_fog_glyphs ... ok
+test market::tests::the_models_are_the_table ... ok
+test market::tests::the_pilots_are_the_table ... ok
+test mission::tests::keys_names_and_levels ... ok
+test mission::tests::terrain_and_rewards_are_the_table ... ok
+test mutation::tests::keys_and_levels ... ok
+test mutation::tests::offers_have_three_different_new_bonuses ... ok
+test rng::tests::same_seed_same_values ... ok
+test rng::tests::shuffle_is_a_seeded_permutation ... ok
+test spitter::tests::the_spacing_goes_first_and_then_the_upper_bound ... ok
+test track::tests::a_trail_prefers_a_visible_start_and_needs_a_start ... ok
+test track::tests::ages ... ok
+test track::tests::fresh_news_is_a_first_track_or_a_fresh_one_after_an_old_or_cold_one ... ok
+test track::tests::known_tracks_keep_their_data_until_the_hex_is_visible_again ... ok
+test vision::tests::directions_follow_the_text_map ... ok
+test vision::tests::far_bands_start_beyond_the_sense_range ... ok
+test vision::tests::fog_remembers_seen_hexes ... ok
+test vision::tests::hex_lines_are_connected_and_deterministic ... ok
+test vision::tests::rock_and_ridge_block_the_line ... ok
+test vision::tests::sees_in_the_open_within_range ... ok
+test wreck::tests::a_small_map_uses_the_farthest_hexes ... ok
+test wreck::tests::spacing_is_ignored_only_without_a_spaced_hex ... ok
+test game::tests::slice6_far_sign_measurements ... ok
+test game::tests::wreck_tests::wrecks_obey_the_placement_rules ... ok
+test game::tests::trap_tests::the_threat_and_the_turn_of_the_enemy_agree ... ok
+test game::tests::track_tests::the_same_seed_and_actions_give_the_same_tracks ... ok
+test game::tests::trap_tests::the_same_seed_and_actions_give_the_same_result_with_traps ... ok
+test game::tests::wake_tag_matches_the_wake_for_seeds_1_to_20 ... ok
+test game::tests::spitter_tests::spitters_spawn_by_the_distance_rules_and_move_nothing_else ... ok
+test game::tests::march_tests::march_never_tells_about_unseen_terrain ... ok
+test game::tests::go_tests::go_never_tells_about_unseen_terrain ... ok
+test game::tests::apex_tests::slice15_measurements ... FAILED
+test game::tests::apex_tests::slice11_measurements_rush_and_grow has been running for over 60 seconds
+test game::tests::apex_tests::slice11_measurements_rush_and_grow ... FAILED
+
+failures:
+
+---- game::tests::apex_tests::slice15_measurements stdout ----
+rustmoor, Start squad, grow, blight after round 5, repair 4 HP, apex HP 28, damage 6, seeds 1-20: 3 victories, 5 retreats, 12 defeats, 47 squad deaths, 4 turned pilots, 21 repairs, 0 traps placed, 0 traps triggered, median end round 12
+fumefen, Start squad, grow, blight after round 5, repair 4 HP, apex HP 34, damage 4, seeds 1-20: 7 victories, 4 retreats, 9 defeats, 36 squad deaths, 6 turned pilots, 29 repairs, 0 traps placed, 0 traps triggered, median end round 15
+fumefen, Upgraded squad, grow, blight after round 5, repair 4 HP, apex HP 34, damage 4, seeds 1-20: 10 victories, 4 retreats, 6 defeats, 20 squad deaths, 11 turned pilots, 38 repairs, 0 traps placed, 0 traps triggered, median end round 14
+ironreach, Start squad, grow, blight after round 5, repair 4 HP, apex HP 34, damage 7, seeds 1-20: 0 victories, 9 retreats, 11 defeats, 43 squad deaths, 6 turned pilots, 24 repairs, 0 traps placed, 0 traps triggered, median end round 12
+ironreach, Upgraded squad, grow, blight after round 5, repair 4 HP, apex HP 34, damage 7, seeds 1-20: 2 victories, 7 retreats, 11 defeats, 43 squad deaths, 5 turned pilots, 27 repairs, 0 traps placed, 0 traps triggered, median end round 13
+
+thread 'game::tests::apex_tests::slice15_measurements' (191474) panicked at game/core/src/game/tests/apex_tests.rs:902:5:
+fumefen, Start squad, grow, blight after round 5, repair 4 HP, apex HP 34, damage 4, seeds 1-20: 7 victories, 4 retreats, 9 defeats, 36 squad deaths, 6 turned pilots, 29 repairs, 0 traps placed, 0 traps triggered, median end round 15
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- game::tests::apex_tests::slice11_measurements_rush_and_grow stdout ----
+rustmoor, Start squad, rush, blight after round 5, repair 4 HP, apex HP 28, damage 6, seeds 1-100: 8 victories, 4 retreats, 88 defeats, 279 squad deaths, 3 turned pilots, 16 repairs, 0 traps placed, 0 traps triggered, median end round 7
+rustmoor, Start squad, grow, blight after round 5, repair 4 HP, apex HP 28, damage 6, seeds 1-100: 12 victories, 13 retreats, 75 defeats, 254 squad deaths, 14 turned pilots, 89 repairs, 0 traps placed, 0 traps triggered, median end round 10
+
+thread 'game::tests::apex_tests::slice11_measurements_rush_and_grow' (191472) panicked at game/core/src/game/tests/apex_tests.rs:732:5:
+rustmoor, Start squad, grow, blight after round 5, repair 4 HP, apex HP 28, damage 6, seeds 1-100: 12 victories, 13 retreats, 75 defeats, 254 squad deaths, 14 turned pilots, 89 repairs, 0 traps placed, 0 traps triggered, median end round 10
+
+
+failures:
+    game::tests::apex_tests::slice11_measurements_rush_and_grow
+    game::tests::apex_tests::slice15_measurements
+
+test result: FAILED. 509 passed; 2 failed; 12 ignored; 0 measured; 0 filtered out; finished in 63.53s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running unittests src/lib.rs (target/debug/deps/brassblight_core-20fb3f1277cc0d82)
+error: test failed, to rerun pass `-p brassblight-core --lib`
