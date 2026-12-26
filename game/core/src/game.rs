@@ -287,8 +287,8 @@ pub enum Action {
     /// Squad only, with the escape device (`Upgrade::Escape`): the unit leaves the map for good, from any hex.
     Escape,
     EndTurn,
-    /// Squad only: repeated `move` along the shortest known free path toward a known hex, or toward
-    /// an open wreck, supply cache or full pod (then unseen hexes count as free), up to the unit's AP (`MOVE_AP`
+    /// Squad only: repeated `move` along the shortest free path toward a hex, seen or unseen (unseen hexes count as
+    /// free, and new ground on the way can change the path), up to the unit's AP (`MOVE_AP`
     /// per step). Never listed in the legal actions; see `Game::act`.
     Go { to: Hex },
 }
@@ -461,9 +461,9 @@ pub const SPEED_RULE: &str = "speed only sets the turn order; every unit has 3 A
                               with Steam Heart or boiler: 1 more for each)";
 
 /// How `go` works, for the rules text, the parse errors and the MCP instructions.
-pub const GO_RULE: &str = "go q r = repeated move toward a known hex, up to your AP";
-const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a known (visible or remembered) hex or of a \
-                       wreck, a supply cache, a full pod or the seismograph hex of the apex, e.g. 'go 3 -2'.";
+pub const GO_RULE: &str = "go q r = repeated move toward a hex, seen or unseen, up to your AP";
+const GO_HELP: &str = "Use 'go <q> <r>' with the absolute coordinates of a hex of the map, e.g. 'go 3 -2'. The hex can be \
+                       unseen, for example in the direction of the APEX SIGN; the walk stops when an enemy comes into sight.";
 
 /// One sign of hidden enemies (the SIGNS line): the nearest squad unit senses movement in a
 /// direction and a distance band. Hidden enemies with the same unit, direction and band share one
@@ -621,6 +621,8 @@ pub struct GoPreview {
     pub steps: u32,
     /// The AP that the unit uses in this turn: the whole way, or as many steps as its AP allow.
     pub ap_cost: u32,
+    /// The way crosses ground that the squad has not seen (or ends on it), so the real way can be longer.
+    pub through_unseen: bool,
     /// The warning when the walk ends the turn on the landing zone (`Game::no_extract_warning`).
     pub warning: Option<String>,
 }
@@ -638,7 +640,8 @@ pub struct ActionInfo {
     #[serde(skip)]
     pub damage: Option<String>,
     /// The warning in `description`, word for word: the mutation after a kill or an `absorb`, `[wakes ...]`, an Aim
-    /// without a later attack, the end of the turn on the landing zone (`Game::no_extract_warning`), the hand that `salvage` discards, what an `escape` loses, and the AP and cards
+    /// without a later attack, the end of the turn on the landing zone (`Game::no_extract_warning`), the hand that `salvage` discards
+    /// (or its new cards that the end of the turn discards), what an `escape` loses, and the AP and cards
     /// that `end_turn` loses.
     /// `None` without a warning. For the render mode, like `damage`.
     #[serde(skip)]
@@ -1286,11 +1289,6 @@ impl Game {
             blocked: from.distance(at) <= VISION_RANGE,
             pos: self.ship_upgrades.contains(&ShipUpgrade::Seismograph).then_some(at),
         })
-    }
-
-    /// The hex that the seismograph shows now (`ApexSign::pos`).
-    fn seismograph_hex(&self) -> Option<Hex> {
-        self.apex_sign()?.pos
     }
 
     /// `APEX SIGN: the Brassback is to the NE of Cog [3], 10-12 hexes away` with a newline, or an
@@ -3223,12 +3221,6 @@ impl Game {
         msg
     }
 
-    /// True for a hex that `go` accepts also when it is unseen: an open wreck, an open supply cache, a full pod,
-    /// or the hex of the apex that the seismograph shows.
-    fn is_open_site(&self, h: Hex) -> bool {
-        self.is_open_wreck(h) || self.is_open_cache(h) || self.is_full_pod(h) || self.seismograph_hex() == Some(h)
-    }
-
     /// The active squad unit searches the supply cache under it. It gets the uses of a one-use item (the piles
     /// of its deck do not change) or a perk, and up to `cache::SEARCH_HP` HP (`search_gain`). A perk changes the
     /// stats of the unit. No randomness.
@@ -3317,54 +3309,24 @@ impl Game {
     }
 
     /// The hexes a `go` of the active squad unit to `to` steps on, in order (`to` last), or why
-    /// there is no such walk. The path is the shortest one found by a breadth-first search in
-    /// `Hex::neighbors` order (ties are deterministic) over known hexes (visible or remembered)
-    /// that are passable, not a ridge, and not taken by a unit in sight. When `to` is an open wreck,
-    /// an open supply cache, a full pod or the seismograph hex, it may be unseen, and the search treats every unseen hex as
-    /// open (it never reads the terrain of an unseen hex). Only known things are named in the reason.
+    /// there is no such walk. `to` can be any hex of the map, seen or unseen. The path is the one of `go_route`.
     fn go_path(&self, to: Hex) -> Result<Vec<Hex>, String> {
         let e = self.active_unit();
         let name = &self.unit(e).name;
-        let here = self.pos(e);
         let ap = self.vitals(e).ap;
-        let Some(terrain) = self.map.get(to) else {
+        if self.map.get(to).is_none() {
             return Err(format!("{to} is off the map"));
-        };
+        }
         if self.unit(e).faction != Faction::Squad {
             return Err(format!("{name} cannot go"));
         }
-        let site = self.is_open_site(to);
-        let unseen = self.fog.sight(to) == Sight::Unseen;
-        if unseen && !site {
-            return Err(format!("{to} has not been seen yet: go walks only toward a known (visible or remembered) hex"));
-        }
-        if to == here {
+        if to == self.pos(e) {
             return Err(format!("{name} already stands on {to}"));
         }
         if ap < Action::MOVE_AP {
             return Err(format!("{name} has {ap} AP, each step of a go needs {}", Action::MOVE_AP));
         }
-        // The terrain of a known hex is known (remembered hexes keep the terrain last seen).
-        if !unseen && !terrain.passable() {
-            return Err(format!("{to} is rock"));
-        }
-        if !unseen && terrain.is_high() {
-            return Err(format!("{to} is a ridge: go does not climb; walk next to it, then 'climb {} {}'", to.q, to.r));
-        }
-        if let Some(other) = self.unit_at(to).filter(|u| *u != e && self.in_sight(*u)) {
-            return Err(format!("{to} is occupied by {}", self.label(other)));
-        }
-        let reached = self.go_search_with(e, site);
-        if !reached.contains_key(&to) {
-            return Err(self.go_blocked_reason(to));
-        }
-        let mut path = vec![to];
-        let mut at = to;
-        while reached[&at].1 != here {
-            at = reached[&at].1;
-            path.push(at);
-        }
-        path.reverse();
+        let path = self.go_route(to)?;
         let first = Action::Move { to: path[0] };
         if !self.legal_actions_raw().contains(&first) {
             return Err(format!("the first step, '{first}', is not possible: {}", self.illegal_reason(&first)));
@@ -3372,9 +3334,45 @@ impl Game {
         Ok(path)
     }
 
+    /// The way of the active unit to `to`, another hex of the map, with what the squad knows now: the shortest path
+    /// found by a breadth-first search in `Hex::neighbors` order (ties are deterministic) over the hexes of `go_open`.
+    /// A way over seen hexes only wins against another way of the same length. `Err` when `to` is known rock, a known
+    /// ridge or taken by a unit in sight, or when there is no way. It never reads the terrain of an unseen hex or a
+    /// unit on it, and the reason names only known things.
+    fn go_route(&self, to: Hex) -> Result<Vec<Hex>, String> {
+        let e = self.active_unit();
+        let here = self.pos(e);
+        if self.fog.sight(to) != Sight::Unseen {
+            // The terrain of a known hex is known (remembered hexes keep the terrain last seen).
+            if !self.map.is_passable(to) {
+                return Err(format!("{to} is rock"));
+            }
+            if self.map.is_high(to) {
+                return Err(format!("{to} is a ridge: go does not climb; walk next to it, then 'climb {} {}'", to.q, to.r));
+            }
+        }
+        if let Some(other) = self.unit_at(to).filter(|u| *u != e && self.in_sight(*u)) {
+            return Err(format!("{to} is occupied by {}", self.label(other)));
+        }
+        let any = self.map.bfs(here, |h| self.go_open(e, h));
+        let Some(&(steps, _)) = any.get(&to) else {
+            return Err(self.go_blocked_reason(to));
+        };
+        let known = self.go_search(e);
+        let reached = if known.get(&to).is_some_and(|(n, _)| *n == steps) { known } else { any };
+        let mut path = vec![to];
+        let mut at = to;
+        while reached[&at].1 != here {
+            at = reached[&at].1;
+            path.push(at);
+        }
+        path.reverse();
+        Ok(path)
+    }
+
     /// What a `go` of the active unit to `to` costs, or the reason why it is not possible. Changes nothing. For the
     /// render mode: `go` is not in `legal_actions`. The walk can stop earlier, for example when an enemy comes into
-    /// sight.
+    /// sight, and it can become longer when new ground comes into sight.
     pub fn go_preview(&self, to: Hex) -> Result<GoPreview, String> {
         if let Some(outcome) = self.outcome {
             return Err(format!("the game is over: {outcome}"));
@@ -3385,7 +3383,8 @@ impl Game {
         // `go_path` accepts only a unit with the AP for a step.
         let end = path[(ap_cost / Action::MOVE_AP) as usize - 1];
         let warning = if ap_cost == ap { self.no_extract_warning(end, false) } else { None };
-        Ok(GoPreview { steps: path.len() as u32, ap_cost, warning })
+        let through_unseen = path.iter().any(|h| self.fog.sight(*h) == Sight::Unseen);
+        Ok(GoPreview { steps: path.len() as u32, ap_cost, through_unseen, warning })
     }
 
     /// Why `action` is not legal now, with the text of a rejection in `act`. `None` for a legal action. Changes
@@ -3401,60 +3400,49 @@ impl Game {
         (!legal).then(|| self.illegal_reason(action))
     }
 
-    /// Why `go` finds no path to the free hex `to` (known, or an open wreck, cache or pod: then unseen hexes are open).
+    /// Why `go` finds no path to the hex `to`, which is not known to be blocked itself. Unseen hexes are open.
     /// Each check lifts one kind of block of the `go` search; the first check that opens a path gives the reason: units in sight,
-    /// ridges, hexes not seen yet, then rock. With no single reason the general text.
+    /// ridges, then rock. With no single reason the general text.
     /// Uses only what the squad knows (known terrain, units in sight). One short sentence.
     fn go_blocked_reason(&self, to: Hex) -> String {
         let e = self.active_unit();
-        let site = self.is_open_site(to);
         let seen = |h: Hex| self.fog.sight(h) != Sight::Unseen;
-        let known = |h: Hex| site || seen(h);
         // The terrain checks pass on unseen hexes, so they never read hidden terrain.
         let no_rock = |h: Hex| !seen(h) || self.map.is_passable(h);
         let no_ridge = |h: Hex| !seen(h) || !self.map.is_high(h);
         let no_unit = |h: Hex| self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none();
         let reaches = |open: &dyn Fn(Hex) -> bool| self.map.bfs(self.pos(e), open).contains_key(&to);
-        if reaches(&|h| known(h) && no_rock(h) && no_ridge(h)) {
+        if reaches(&|h| no_rock(h) && no_ridge(h)) {
             format!("units in sight block every known route to {to}")
-        } else if reaches(&|h| known(h) && no_rock(h) && no_unit(h)) {
+        } else if reaches(&|h| no_rock(h) && no_unit(h)) {
             format!("ridges block every known route to {to}; go does not climb")
-        } else if reaches(&|h| no_rock(h) && no_ridge(h) && no_unit(h)) {
-            format!("no known route to {to}: the way passes hexes not seen yet; scout first")
-        } else if reaches(&|h| known(h) && no_ridge(h) && no_unit(h)) {
+        } else if reaches(&|h| no_ridge(h) && no_unit(h)) {
             format!("rock blocks every known route to {to}; mine a rock or pick another hex")
         } else {
-            format!(
-                "no known free path to {to} (go walks only over seen hexes without rock or ridge, around units in sight)"
-            )
+            format!("no free path to {to} (go does not cross known rock, known ridges and units in sight)")
         }
     }
 
-    /// The breadth-first search of `go` from the active unit (`HexMap::bfs`): it steps only onto
-    /// known hexes (visible or remembered) that are passable, not a ridge, and not taken by a unit
-    /// in sight. For each reached hex: the number of steps and the hex it was reached from.
+    /// `go_search` from the active unit.
     #[cfg(test)]
     fn go_reachable(&self) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
         self.go_search(self.active_unit())
     }
 
-    /// The `go` search over known hexes from unit `e`, whether it is active or not.
+    /// The breadth-first search (`HexMap::bfs`) from unit `e`, active or not, over the known hexes (visible or
+    /// remembered) of `go_open`. For each reached hex: the number of steps and the hex it was reached from. The
+    /// warnings about the way back use it, so they never count on an unseen hex.
     fn go_search(&self, e: Entity) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
-        self.go_search_with(e, false)
+        self.map.bfs(self.pos(e), |h| self.fog.sight(h) != Sight::Unseen && self.go_open(e, h))
     }
 
-    /// The `go` search from unit `e`. With `through_unseen` (the way to a wreck, a cache or a pod) every unseen hex is
-    /// open, whatever its terrain is: the terrain of an unseen hex is never read.
-    fn go_search_with(&self, e: Entity, through_unseen: bool) -> std::collections::BTreeMap<Hex, (u32, Hex)> {
-        let open = |h: Hex| match self.fog.sight(h) {
-            Sight::Unseen => through_unseen,
-            _ => {
-                self.map.is_passable(h)
-                    && !self.map.is_high(h)
-                    && self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none()
-            }
-        };
-        self.map.bfs(self.pos(e), open)
+    /// True when a `go` of unit `e` can plan a step onto `h`: each unseen hex, whatever its terrain is (its terrain and
+    /// its units are never read), and each known hex without rock, ridge or another unit in sight.
+    fn go_open(&self, e: Entity, h: Hex) -> bool {
+        self.fog.sight(h) == Sight::Unseen
+            || (self.map.is_passable(h)
+                && !self.map.is_high(h)
+                && self.unit_at(h).filter(|u| *u != e && self.in_sight(*u)).is_none())
     }
 
     /// Living enemies in sight, sorted by id.
@@ -3467,18 +3455,21 @@ impl Game {
     /// Does a `go` of the active squad unit to `to` (checked by `act`): one normal `move` per
     /// path step, each with its own event, fog update and wake-ups. Stops when the unit reaches
     /// `to`, has no AP left, a hostile that was not in sight before the step is in sight, an
-    /// enemy in sight woke, the apex starts to hunt (in sight or not), or the next step is not
-    /// possible. Logs and returns a summary that
-    /// names every reason for the stop. When the whole path is longer than the hex distance, the
-    /// summary has `Whole route: 7 steps, 3 done (straight distance 4).` before the reasons.
+    /// enemy in sight woke, or the apex starts to hunt (in sight or not). When a step shows that a later
+    /// step is blocked, the walk goes on along a new path; it stops when `to` itself is blocked or when there is
+    /// no path (`go_route`). Logs and returns a summary that
+    /// names every reason for the stop. After a new path the summary has `The route changed: new ground came
+    /// into sight.` When the whole path (the steps done and the newest path) is longer than the hex distance, it
+    /// has `Whole route: 7 steps, 3 done (straight distance 4).` before the reasons.
     fn go(&mut self, to: Hex) -> String {
         let e = self.active_unit();
         let name = self.unit(e).name.clone();
-        let path = self.go_path(to).expect("act checks the go path");
-        let (total, straight) = (path.len(), self.pos(e).distance(to));
-        let mut steps = 0;
+        // The steps still to do on the newest path. `None`: there is no way any more.
+        let mut rest = Some(std::collections::VecDeque::from(self.go_path(to).expect("act checks the go path")));
+        let straight = self.pos(e).distance(to);
+        let (mut steps, mut changed) = (0, "");
         let mut stops: Vec<String> = Vec::new();
-        for step in path {
+        while let Some(step) = rest.as_mut().and_then(|path| path.pop_front()) {
             let mv = Action::Move { to: step };
             if !self.legal_actions_raw().contains(&mv) {
                 stops.push(format!("the next step to {step} is not possible ({})", self.illegal_reason(&mv)));
@@ -3517,15 +3508,31 @@ impl Game {
             if self.vitals(e).ap == 0 {
                 stops.push("out of AP".to_string());
             }
+            // An enemy that comes into sight on the target is a reason of its own (see above).
+            let taken = self.unit_at(to).is_some_and(|x| self.in_sight(x));
+            let blocked = |h: &Hex| !self.go_open(e, *h);
+            if !taken && rest.as_ref().is_some_and(|path| path.iter().any(blocked)) {
+                match self.go_route(to) {
+                    Ok(path) => {
+                        rest = Some(path.into());
+                        changed = " The route changed: new ground came into sight.";
+                    }
+                    Err(why) => {
+                        rest = None;
+                        stops.push(why);
+                    }
+                }
+            }
             if !stops.is_empty() {
                 break;
             }
         }
         let s = if steps == 1 { "" } else { "s" };
-        let route = if total > straight as usize {
-            format!(" Whole route: {total} steps, {steps} done (straight distance {straight}).")
-        } else {
-            String::new()
+        let route = match rest.map(|path| steps + path.len()) {
+            Some(total) if total > straight as usize => {
+                format!("{changed} Whole route: {total} steps, {steps} done (straight distance {straight}).")
+            }
+            _ => changed.to_string(),
         };
         let msg = format!(
             "{name} goes toward {to}: {steps} step{s}, now at {}, AP left: {}.{route} Stopped: {}.",
@@ -3612,12 +3619,13 @@ impl Game {
         })
     }
 
-    /// `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away` (without a newline). `None` when
-    /// there is no far sign.
+    /// `FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away (not the Brassback)` (without a newline).
+    /// The part in parentheses shows only while the apex lives. `None` when there is no far sign.
     pub fn far_sign_line(&self) -> Option<String> {
         let s = self.far_sign()?;
         let who = self.entity_by_id(s.unit).map(|u| self.label(u)).unwrap_or_default();
-        Some(format!("FAR SIGN: {who} senses a trace to the {}, {} hexes away", s.direction, s.band))
+        let not = if self.apex_alive { format!(" (not the {})", self.apex_name()) } else { String::new() };
+        Some(format!("FAR SIGN: {who} senses a trace to the {}, {} hexes away{not}", s.direction, s.band))
     }
 
     /// Ids of living units of the other faction at hex distance `1..=range` of `e`, sorted. For a
@@ -3861,25 +3869,45 @@ impl Game {
         (text, hit, damage, self.kill_warning(me, t, dmg))
     }
 
-    /// The warning of a card for a later attack (aim) of `me`: the AP after it cannot pay for an attack, else
-    /// no enemy is in attack range from here. No warning with a harpoon in the hand that has a target.
+    /// The warning of a card for a later attack (aim) of `me`: no enemy in sight is in attack range from here, else
+    /// the AP after it cannot pay for an attack. No warning with a harpoon in the hand that has a target. Without an
+    /// enemy in range it names the move into range only when the AP can pay for the card, the move and a hit.
     fn later_attack_warning(&self, me: Entity, card: Card) -> Option<String> {
         if !card.needs_later_attack() {
             return None;
         }
-        let harpoon = self.deck(me).is_some_and(|d| d.hand.contains(&Card::Harpoon))
-            && !self.foes_in_range(me, HARPOON_RANGE).is_empty();
-        if harpoon {
+        let holds = |c: Card| self.deck(me).is_some_and(|d| d.hand.contains(&c));
+        if holds(Card::Harpoon) && !self.foes_in_range(me, HARPOON_RANGE).is_empty() {
             return None;
         }
         let after = self.vitals(me).ap.saturating_sub(card.ap_cost());
-        if after < Action::ATTACK_AP {
+        let range = self.stats(me).range;
+        if self.foes_in_range(me, range).is_empty() {
+            let near = self.enemies_in_sight().into_iter().map(|t| self.pos(me).distance(self.pos(t)) as u32).min();
+            // The least AP for the moves to `reach` hexes from the nearest enemy, and for the hit.
+            let pays = |reach: u32, cost: u32| {
+                near.is_some_and(|d| after >= d.saturating_sub(reach) * Action::MOVE_AP + cost)
+            };
+            let can_move = pays(range, Action::ATTACK_AP)
+                || (holds(Card::Jab) && pays(Self::JAB_RANGE, Card::Jab.ap_cost()))
+                || (holds(Card::Harpoon) && pays(HARPOON_RANGE, Card::Harpoon.ap_cost()));
+            let hint = if can_move { ", so move into range first" } else { "; too few AP to move into range and attack" };
+            Some(format!("[no target in range now: {card} ends with this turn{hint}]"))
+        } else if after < Action::ATTACK_AP {
             Some(format!("[AP after this card: {after}; attack costs {}]", Action::ATTACK_AP))
-        } else if self.foes_in_range(me, self.stats(me).range).is_empty() {
-            Some(format!("[no target in range now: {card} ends with this turn]"))
         } else {
             None
         }
+    }
+
+    /// The warning of a legal `salvage` of `me` that gives cards of the kind `card`: the AP left after it cannot pay for
+    /// one of them, and the end of this turn discards the hand (`hand_fate`, the rule of `end_turn`).
+    fn salvage_warning(&self, me: Entity, card: Card) -> Option<String> {
+        let after = self.vitals(me).ap.saturating_sub(Action::SALVAGE_AP);
+        (after < card.ap_cost() && self.hand_fate(after) == HandFate::Discard).then(|| {
+            let new = card_keys(&[card; SALVAGE_CARDS]);
+            format!("[AP after the salvage: {after}; the end of this turn discards the new cards: {new}]")
+        })
     }
 
     /// `[wakes Blightling f]` when a squad unit on `to` would wake a dormant or roaming enemy in
@@ -3988,6 +4016,7 @@ impl Game {
                     }
                     Action::Salvage => {
                         let content = self.wreck_at(self.pos(me)).expect("a legal salvage has a wreck").content;
+                        mark = self.salvage_warning(me, content);
                         let hand = self.deck(me).map(|d| d.hand.as_slice()).unwrap_or_default();
                         inner = (!hand.is_empty()).then(|| format!("discard the hand ({})", card_keys(hand)));
                         let old = inner.as_ref().map(|text| format!("{text}, then ")).unwrap_or_default();
@@ -4883,7 +4912,7 @@ impl Game {
              the next sector counter-clockwise (E, NE, NW, W, SW, SE, E); hidden enemies with the same unit, direction and band \
              share one sign, and '(N hidden)' at its end gives their number when N is 2 or more; no SIGNS line \
              means no hidden enemy within {SENSE_RANGE} hexes. If no sign shows, a far sign \
-             shows the nearest hidden enemy. These signs never show the {apex_name}: it has its own APEX SIGN line.\n",
+             shows the nearest hidden enemy. These signs never show the {apex_name} (the FAR SIGN line says so): it has its own APEX SIGN line.\n",
             Self::ALERT_RANGE
         )
     }
@@ -4939,7 +4968,7 @@ impl Game {
              as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. ', hidden by \
              rock or ridge' in this line: the apex is at most {VISION_RANGE} hexes from this unit, but the terrain \
              blocks the line of sight. With the ship upgrade {} this line also gives the exact hex, for example 'seismograph: at (5, -4)', and 'go q r' \
-             accepts this hex, also when it is unseen. The {apex_name} leaves a track on each hex that it leaves, and an old \
+             walks toward it. The {apex_name} leaves a track on each hex that it leaves, and an old \
              trail leads from the area of the landing zone to the place where it was at the landing. The squad learns a track \
              when it sees the hex, and remembers the last data that it saw. The TRACKS line gives the newest known tracks: \
              where the {apex_name} went from the hex, the hex and the age. On the map '{TRACK_GLYPH}' marks a known track on \
@@ -4963,9 +4992,8 @@ impl Game {
         format!(
             "WRECK SALVAGE: {} crashed mechs of an earlier expedition lie {} to {} hexes from (0, 0) (map \
              '{WRECK_GLYPH}'); the squad knows the crash sites. The WRECKS line shows each one from the start: its hex, \
-             its content, and the distance and direction from the nearest squad unit. 'go q r' accepts the hex of a \
-             wreck that is not salvaged, also when the hex is unseen: the walk then treats unseen hexes \
-             as free and stops when the next step is not possible (then send it again: it finds a new way). On the \
+             its content, and the distance and direction from the nearest squad unit. 'go q r' walks toward a wreck, \
+             also when its hex is unseen. On the \
              wreck, 'salvage' ({} AP, squad only, one time for each wreck): the unit discards its hand and takes {SALVAGE_CARDS} new cards of the content into its hand; they \
              stay in its deck for the run; the squad also gets {:+} minerals. harpoon = {HARPOON_DAMAGE} damage within {HARPOON_RANGE} hexes{pierce}; \
              patch = {PATCH_HP:+} HP.\n",
@@ -4984,7 +5012,7 @@ impl Game {
         format!(
             "SUPPLY CACHES: {} supply caches lie {} to {} hexes from (0, 0) (map '{CACHE_GLYPH}'). The CACHES line shows \
              each one from the start: its hex, its content, and the distance and direction from the nearest squad unit. \
-             'go q r' accepts the hex of a cache that is not searched, like a wreck. On the cache, 'search' ({} AP, squad \
+             'go q r' walks toward a cache, also when its hex is unseen. On the cache, 'search' ({} AP, squad \
              only, one time for each cache) also gives the unit {:+} HP, up to its max HP. 2 caches hold a one-use item (surge and trap, see CARDS): the unit that searches gets \
              {} uses, and only this unit can play them. Items ('items' in UNITS) are not cards: they are not in the hand, \
              they do not count for the hand limit, and no rule discards them; each 'play surge' or 'play trap <q> <r>' removes 1 \
@@ -5016,7 +5044,7 @@ impl Game {
         format!(
             "BLIGHT PODS: {} blight pods grow {} to {} hexes from (0, 0) (map '{POD_GLYPH}'). The PODS line shows each \
              one from the start: its hex, its state (full or empty), and the distance and direction from the nearest \
-             squad unit. 'go q r' accepts the hex of a full pod, like a wreck. On a full pod, 'absorb' ({} AP, squad only, \
+             squad unit. 'go q r' walks toward a pod, also when its hex is unseen. On a full pod, 'absorb' ({} AP, squad only, \
              one time for each pod) gives the unit {POD_MUTATION:+} mutation for this expedition and the squad \
              {POD_BIO:+} bio material. This is a choice: absorb gives power and costs time. The unit reaches its next \
              mutation level earlier, but it also turns into an enemy earlier. A pod does not block movement, and \
@@ -5326,9 +5354,11 @@ impl Game {
         let mut out = String::new();
         out += &format!(
             "RULES: move = {} AP to an adjacent passable free hex; {GO_RULE} (one move per step along the shortest \
-             path over seen hexes without rock or ridge, around units in sight; it stops early when an enemy comes \
-             into sight or wakes, or when the {apex_name} starts hunting (also out of sight); not in the actions list; it also accepts a wreck, see WRECK SALVAGE, a \
-             supply cache, see SUPPLY CACHES, a full pod, see BLIGHT PODS, and the seismograph hex, see APEX; it never plays a leap); \
+             path around known rock, known ridges and units in sight; it can walk into unseen ground, for example toward the \
+             APEX SIGN: it treats unseen hexes as free, and when new ground blocks the way it takes a new path in the same \
+             action; it stops early when an enemy comes \
+             into sight or wakes, when the {apex_name} starts hunting (also out of sight), or when the target turns out to \
+             be rock or a ridge; not in the actions list; it never plays a leap); \
              climb = {} AP onto an adjacent free ridge ({}); \
              moving along or down a ridge is a normal move; mine = {} AP, squad only, turns an adjacent rock ({}) \
              into scrub ({}) and gives the squad {} mineral; flank = {} AP, squad only, dash exactly {FLANK_DISTANCE} \
@@ -5976,6 +6006,9 @@ mod tests {
 
     /// Slice 24: the tracks of the apex.
     mod track_tests;
+
+    /// Slice 25: `go` into unseen ground, the warnings of aim and salvage, the FAR SIGN text.
+    mod go_tests;
 
     /// UI 3: the cues, the warning about the last AP on the landing zone, the route text.
     mod cue_tests;
@@ -9777,7 +9810,9 @@ mod tests {
             g.test_place(5, far);
             g.map.set(far, t);
             assert_eq!(g.sight(far), Sight::Unseen);
-            for verb in ["move", "climb", "mine", "flank", "go"] {
+            // `go` accepts the hex with each terrain (see `go_tests`).
+            assert_eq!(g.why_not(&Action::Go { to: far }), None);
+            for verb in ["move", "climb", "mine", "flank"] {
                 let err = g.test_rejection(&format!("{verb} -7 0"));
                 assert!(err.contains("(-7, 0) has not been seen yet"), "{t:?}: {err}");
                 assert_no_terrain_words(&err);
@@ -9842,7 +9877,8 @@ mod tests {
         // go is never in the legal list, but it is in the rules.
         assert!(!action_texts(&g).iter().any(|a| a.starts_with("go")));
         let rules = g.render_text().lines().find(|l| l.starts_with("RULES: ")).unwrap().to_string();
-        assert!(rules.contains("go q r = repeated move toward a known hex, up to your AP"), "{rules}");
+        assert!(rules.contains("go q r = repeated move toward a hex, seen or unseen, up to your AP"), "{rules}");
+        assert!(rules.contains("it can walk into unseen ground, for example toward the APEX SIGN"), "{rules}");
     }
 
     /// The preview of a `go` has the steps and the AP of the real walk, or the reason of the rejection, and it changes
@@ -9931,7 +9967,7 @@ mod tests {
     }
 
     #[test]
-    fn go_avoids_blocked_and_unknown_hexes() {
+    fn go_avoids_blocked_hexes() {
         // (-2, 0) is 2 steps west of Ada; the only 2-step way passes (-1, 0). Each blocker forces
         // a 3-step detour.
         let mid = Hex::new(-1, 0);
@@ -9940,7 +9976,11 @@ mod tests {
             ("rock", |g| g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock)),
             ("ridge", |g| g.test_set_terrain(Hex::new(-1, 0), Terrain::Ridge)),
             ("unit", |g| g.test_place(3, Hex::new(-1, 0))),
-            ("unseen", |g| g.fog.test_forget(Hex::new(-1, 0))),
+            ("rock next to unseen ground", |g| {
+                g.test_set_terrain(Hex::new(-1, 0), Terrain::Rock);
+                g.fog.test_forget(Hex::new(0, -1));
+                g.fog.test_forget(Hex::new(-1, 1));
+            }),
         ];
         for (what, block) in blockers {
             let mut g = open_game();
@@ -9967,10 +10007,6 @@ mod tests {
             assert!(err.starts_with(&format!("'{action}' is not a legal action now: ")), "{err}");
             err
         };
-        // An unseen target: far away, or forgotten.
-        assert!(reject(&mut g, "go -9 0").contains("(-9, 0) has not been seen yet"));
-        g.fog.test_forget(Hex::new(-3, 0));
-        assert!(reject(&mut g, "go -3 0").contains("(-3, 0) has not been seen yet"));
         // A known hex walled in by rock: rock blocks the route.
         g.test_place(1, ORIGIN);
         let walled = Hex::new(-3, 0);
@@ -11060,15 +11096,12 @@ mod tests {
             let prefix = format!("'{action}' is not a legal action now: ");
             err.strip_prefix(&prefix).unwrap().strip_suffix(". Call the actions tool for the list.").unwrap().to_string()
         };
-        // Rock on the target, a unit on the target, a hex not seen yet: three different reasons.
+        // Rock on the target, a unit on the target: two different reasons.
         g.test_set_terrain(Hex::new(-2, 0), Terrain::Rock);
         let rock = reason(&mut g, "go -2 0");
         let unit = reason(&mut g, "go 1 0");
-        let unknown = reason(&mut g, "go -9 0");
         assert_eq!(rock, "(-2, 0) is rock");
         assert_eq!(unit, "(1, 0) is occupied by Brask [2]");
-        assert!(unknown.starts_with("(-9, 0) has not been seen yet"), "{unknown}");
-        assert!(rock != unit && unit != unknown && rock != unknown);
 
         // A known hex walled in: the reason names what blocks it.
         let walled = Hex::new(-3, 0);
@@ -11088,7 +11121,7 @@ mod tests {
         g.test_place(2, Hex::new(-2, 0));
         assert_eq!(reason(&mut g, "go -3 0"), "units in sight block every known route to (-3, 0)");
         // Every reason is one short sentence.
-        for r in [&rock, &unit, &unknown, &rock_wall, &ridge_wall] {
+        for r in [&rock, &unit, &rock_wall, &ridge_wall] {
             assert!(r.split_whitespace().count() <= 25, "{r}");
         }
         // Measured number 3: the length of the reason for the rock wall, before and after.
@@ -11285,20 +11318,22 @@ mod tests {
         g.test_place(5, Hex::new(-8, 0));
         assert_eq!(g.kills(), 0);
         assert_eq!(g.far_sign(), Some(FarSign { unit: 1, direction: "W", band: "7-9" }));
-        assert_eq!(lines_with(&g, "FAR SIGN"), ["FAR SIGN: Ada [1] senses a trace to the W, 7-9 hexes away"]);
+        let line = "FAR SIGN: Ada [1] senses a trace to the W, 7-9 hexes away (not the Brassback)";
+        assert_eq!(lines_with(&g, "FAR SIGN"), [line]);
 
         // One kill: the nearest hidden enemy. Blightling b is 8 hexes west of Ada (9 from Cog).
         let mut g = open_game_after_a_kill();
         g.test_place(5, Hex::new(-8, 0));
         assert_eq!(g.far_sign(), Some(FarSign { unit: 1, direction: "W", band: "7-9" }));
-        assert_eq!(lines_with(&g, "FAR SIGN"), ["FAR SIGN: Ada [1] senses a trace to the W, 7-9 hexes away"]);
+        assert_eq!(lines_with(&g, "FAR SIGN"), [line]);
         assert_eq!(g.snapshot()["far_sign"], serde_json::json!({ "unit": 1, "direction": "W", "band": "7-9" }));
         assert_eq!(g.snapshot()["signs"], serde_json::json!([]));
         // Cog is nearest to another enemy, 10 hexes to the SW.
         g.test_remove(5);
         g.test_place(3, Hex::new(-2, 2));
         g.test_place(6, Hex::new(-12, 12));
-        assert_eq!(lines_with(&g, "FAR SIGN"), ["FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away"]);
+        let line = "FAR SIGN: Cog [3] senses a trace to the SW, 10-12 hexes away (not the Brassback)";
+        assert_eq!(lines_with(&g, "FAR SIGN"), [line]);
 
         // A normal sign for any unit: no far sign.
         g.test_place(7, Hex::new(6, -6));
@@ -11338,6 +11373,7 @@ mod tests {
         let mut g = open_game_after_a_kill();
         g.test_place(5, Hex::new(-8, 0));
         let line = lines_with(&g, "FAR SIGN").remove(0);
+        let line = line.strip_suffix(" (not the Brassback)").expect("the apex lives");
         let json = g.snapshot()["far_sign"].to_string();
         for leak in ["(", "-8", "Blightling", "[5]", "dormant", "pos", "\"q\""] {
             assert!(!line.contains(leak) && !json.contains(leak), "{leak}: {line} {json}");
@@ -11504,7 +11540,7 @@ mod tests {
 
     #[test]
     fn aim_notes_a_missing_target() {
-        let note = " [no target in range now: aim ends with this turn]";
+        let note = " [no target in range now: aim ends with this turn; too few AP to move into range and attack]";
         let aim = |g: &Game| info_for(g, "play aim").description;
         let mut g = open_game();
         g.test_set_hand(1, &[Card::Aim, Card::Brace]);
@@ -11519,11 +11555,28 @@ mod tests {
         assert!(!g.is_dormant(g.test_entity(4)) && !aim(&g).contains('['), "{}", aim(&g));
         g.test_set_dormant(4);
         assert!(!aim(&g).contains('['), "{}", aim(&g));
-        // 1 AP left after the card and no target: the AP warning only.
+        // 1 AP left after the card and no target: the range warning only.
         g.test_place(4, Hex::new(-5, 0));
         g.test_set_ap(1, 2);
-        assert!(aim(&g).ends_with("[AP after this card: 1; attack costs 2]"), "{}", aim(&g));
-        assert!(!aim(&g).contains("[no target"));
+        assert!(aim(&g).ends_with(note) && !aim(&g).contains("[AP after"), "{}", aim(&g));
+        // 4 AP pay for aim, one step and an attack: the warning names the move. Aim stays legal.
+        g.test_set_ap(1, 4);
+        let first = " [no target in range now: aim ends with this turn, so move into range first]";
+        assert!(aim(&g).ends_with(first), "{}", aim(&g));
+        g.test_act("play aim");
+        // Brask (range 1) and an enemy 2 hexes away: a step and a jab fit in 3 AP, a step and an attack do not.
+        let brask = |hand: &[Card]| {
+            let mut g = open_game();
+            for _ in 0..2 {
+                g.test_act("end_turn");
+            }
+            assert_eq!(active_name(&g), "Brask");
+            g.test_place(4, Hex::new(3, 0));
+            g.test_set_hand(2, hand);
+            aim(&g)
+        };
+        assert!(brask(&[Card::Aim, Card::Jab]).ends_with(first), "{}", brask(&[Card::Aim, Card::Jab]));
+        assert!(brask(&[Card::Aim, Card::Brace]).ends_with(note), "{}", brask(&[Card::Aim, Card::Brace]));
     }
 
     #[test]

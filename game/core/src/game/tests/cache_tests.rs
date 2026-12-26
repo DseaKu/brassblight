@@ -145,14 +145,14 @@ fn the_state_shows_the_caches_from_the_start() {
 }
 
 #[test]
-fn go_walks_to_an_unseen_cache_until_it_is_searched() {
+fn go_walks_to_an_unseen_cache_searched_or_not() {
     let mut g = cache_game(WEST, CacheContent::Item(Card::Surge));
     assert_eq!(g.sight(WEST), Sight::Unseen);
     let msg = g.test_act("go -6 0");
     assert!(msg.starts_with("Ada goes toward (-6, 0): 3 steps, now at (-3, 0), AP left: 0."), "{msg}");
     let mut g = cache_game(WEST, CacheContent::Item(Card::Surge));
     g.caches[0].searched = true;
-    assert!(g.test_rejection("go -6 0").contains("(-6, 0) has not been seen yet"));
+    assert_eq!(g.test_act("go -6 0"), msg);
 }
 
 // ----- search -----

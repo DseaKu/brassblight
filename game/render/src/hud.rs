@@ -244,6 +244,15 @@ fn terrain_text(view: &View, hex: Hex, mined: bool) -> String {
     }
 }
 
+/// The tooltip of the hex under the mouse: `hex_tip`, and the text of a `go` into unseen ground.
+fn hover_tip(session: &Session, view: &View, hex: Hex) -> Vec<(String, char)> {
+    let mut out = hex_tip(session, view, hex);
+    // While a card waits for a target, a click does not walk.
+    let game = session.campaign.expedition().filter(|_| session.pending.is_none());
+    out.extend(game.and_then(|game| radial::unseen_go_text(game, view, hex)).map(|text| (text, 'T')));
+    out
+}
+
 /// The tooltip of a hex: the terrain, the content and the unit with its values. For an enemy also its next attack.
 pub fn hex_tip(session: &Session, view: &View, hex: Hex) -> Vec<(String, char)> {
     let mined = session.known_rocks.contains(&hex);
@@ -894,7 +903,7 @@ pub fn overlay(session: &Session) -> Vec<Paint> {
         radial::paint(&mut canvas, &menu, middle, area, hovered);
     } else if session.system == System::Closed {
         match (&session.hit, &view) {
-            (Hit::Map(hex), Some(view)) => tooltip(&mut canvas, layout.sprite_box(*hex), &hex_tip(session, view, *hex)),
+            (Hit::Map(hex), Some(view)) => tooltip(&mut canvas, layout.sprite_box(*hex), &hover_tip(session, view, *hex)),
             (Hit::Button(b), _) => {
                 if let Some(w) = hud.widgets.iter().find(|w| w.button == *b && mouse_on(session, &w.rect)) {
                     tooltip(&mut canvas, w.rect, &w.tip);

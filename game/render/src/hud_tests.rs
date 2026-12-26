@@ -787,7 +787,7 @@ fn hud_card(s: &Session, id: u32) -> Rect {
 #[test]
 fn the_tooltip_has_the_terrain_the_content_and_the_values_of_the_unit() {
     fn tip(s: &Session, hex: Hex) -> String {
-        hex_tip(s, &view(s), hex).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n")
+        hover_tip(s, &view(s), hex).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n")
     }
     let s = Session::flying(1);
     let v = view(&s);
@@ -801,7 +801,9 @@ fn the_tooltip_has_the_terrain_the_content_and_the_values_of_the_unit() {
     let scrub = v.tiles.iter().find(|t| v.terrain(t.hex()) == Some("scrub")).unwrap().hex();
     assert!(tip(&s, scrub).contains("Scrub: cover, "), "{}", tip(&s, scrub));
     let unseen = v.tiles.iter().find(|t| t.visibility == "unseen").unwrap().hex();
-    assert!(tip(&s, unseen).contains("Not seen yet"));
+    let steps = s.game().go_preview(unseen).unwrap().steps;
+    let text = tip(&s, unseen);
+    assert!(text.contains("Not seen yet") && text.contains(&format!("Go: {steps} steps, into unseen ground")), "{text}");
     // An enemy with its next attack.
     let mut rng = Rng::new(1);
     for seed in 1..=20 {

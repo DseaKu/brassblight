@@ -285,10 +285,10 @@ fn go_accepts_the_seismograph_hex() {
         let at = g.apex_sign().unwrap().pos.unwrap();
         assert_eq!(g.sight(at), Sight::Unseen);
         let go = format!("go {} {}", at.q, at.r);
-        // Without the upgrade, the hex is a normal unseen hex.
-        assert!(Game::new(seed).test_rejection(&go).contains("has not been seen yet"));
         let start = g.pos(g.test_entity(1));
         let msg = g.test_act(&go);
+        // Without the upgrade, the hex is a normal unseen hex: the same walk, so `go` does not tell where the apex is.
+        assert_eq!(Game::new(seed).test_act(&go), msg);
         assert!(msg.starts_with(&format!("Ada goes toward {at}: ")), "{msg}");
         assert_ne!(g.pos(g.test_entity(1)), start);
     }

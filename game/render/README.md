@@ -254,10 +254,17 @@ The menu has all actions that the active unit can do now for the hex:
 - the active unit: `Search`, `Salvage`, `Absorb`, `Repair`, `Extract`, `Escape`, the cards and items without a target,
   and `End turn`.
 
+`Go` works on each hex 2 or more hexes away, also on a hex that the squad has never seen: the unit walks into the fog. It
+finds a new way when new ground blocks the old one, and it stops when an enemy comes into sight or when the hex is rock
+or a ridge. When the way crosses unseen ground, the menu and the tooltip of the hex show for example
+`Go: 6 steps, into unseen ground`. A known rock or ridge has no `Go`.
+
 Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
 example `3 AP lost` or `wakes an enemy`. `no extract after` means that the action uses the last AP and ends the turn on
-the landing zone, so the unit cannot extract in this turn. The mouse on an entry shows the full description and the full warning. A hex
-without an action shows the reason, for example `Out of range`. The menu of a hex with a known track also shows the line
+the landing zone, so the unit cannot extract in this turn. `no target in range` on `Aim` means that no enemy is in range
+now, and Aim ends with this turn. `new cards lost` on `Salvage` means that no AP are left for the new cards and that the
+end of this turn discards them. The mouse on an entry shows the full description and the full warning. A hex
+without an action shows the reason, for example `Out of range`. The menu of a hex with a known track shows the line
 of the track, for example `Tracks: the Brassback went NE, 2 rounds ago`.
 
 ### The HUD

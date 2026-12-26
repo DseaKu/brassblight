@@ -8,7 +8,7 @@ use crate::layout::Rect;
 use crate::paint::{Canvas, LARGE, NORMAL, SMALL, place_near, row_h, wrapped};
 use crate::ship::not_now;
 use crate::view::{View, legal_actions};
-use brassblight_core::{Action, ActionInfo, Game, Hex, ShipAction};
+use brassblight_core::{Action, ActionInfo, Game, GoPreview, Hex, ShipAction};
 use std::fmt;
 
 /// The size of one entry, in points.
@@ -64,7 +64,8 @@ pub struct Menu {
     pub entries: Vec<Entry>,
     /// Only without entries: a short reason, for example `Out of range`, and the full text of the core.
     pub reason: Option<(String, String)>,
-    /// The known track of the apex on this hex, for example `Tracks: the Brassback went NE, 2 rounds ago`.
+    /// The known track of the apex on this hex, for example `Tracks: the Brassback went NE, 2 rounds ago`. Without a
+    /// track: `unseen_go_text`.
     pub note: Option<String>,
 }
 
@@ -136,6 +137,7 @@ fn short_warning(text: &str) -> String {
         ("unstable", "becomes unstable"),
         ("[AP after this card", "no AP to attack"),
         ("no target in range", "no target in range"),
+        ("discards the new cards", "new cards lost"),
         ("discard the hand", "discards the hand"),
         ("carries no materials", "loses materials"),
     ]
@@ -145,19 +147,33 @@ fn short_warning(text: &str) -> String {
     .to_string()
 }
 
-/// `go` to a hex that is 2 or more hexes away.
-fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
+/// The preview of a `go` to a hex that is 2 or more hexes away.
+fn far_go(game: &Game, view: &View, hex: Hex) -> Option<GoPreview> {
     let here = view.active()?.pos;
     if here.distance(hex) < 2 {
         return None;
     }
-    let go = game.go_preview(hex).ok()?;
+    game.go_preview(hex).ok()
+}
+
+/// `Go: 6 steps, into unseen ground`: only for a `go` whose way crosses ground that the squad has not seen.
+pub fn unseen_go_text(game: &Game, view: &View, hex: Hex) -> Option<String> {
+    let go = far_go(game, view, hex).filter(|go| go.through_unseen)?;
+    Some(format!("Go: {} steps, into unseen ground", go.steps))
+}
+
+/// `go` to a hex that is 2 or more hexes away.
+fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
+    let go = far_go(game, view, hex)?;
     let now = go.ap_cost / Action::MOVE_AP;
-    let detail = if now < go.steps {
+    let mut detail = if now < go.steps {
         format!("Walk toward {hex}: {} steps, {now} of them in this turn. The walk stops when an enemy comes into sight.", go.steps)
     } else {
         format!("Walk to {hex}: {} steps. The walk stops when an enemy comes into sight.", go.steps)
     };
+    if go.through_unseen {
+        detail += " The way crosses unseen ground, so it can become longer.";
+    }
     let cost = format!("{} AP  {} steps", go.ap_cost, go.steps);
     let action = EntryAction::Game(Action::Go { to: hex });
     Some(Entry { label: "Go".to_string(), cost, action, detail, warning: go.warning, locked: None })
@@ -166,7 +182,6 @@ fn go_entry(game: &Game, view: &View, hex: Hex) -> Option<Entry> {
 /// The short form of a reason of the core.
 fn short_reason(text: &str) -> &'static str {
     [
-        ("not been seen yet", "Not seen yet"),
         ("out of range", "Out of range"),
         ("not adjacent", "Out of range"),
         (" AP, ", "Not enough AP"),
@@ -211,7 +226,7 @@ pub fn menu(game: &Game, view: &View, hex: Hex) -> Menu {
         entries.extend(on_hex.map(|(a, info)| entry(a, &info)));
     }
     let reason = entries.is_empty().then(|| reason(game, view, hex));
-    Menu { title: None, entries, reason, note: view.track_text(hex) }
+    Menu { title: None, entries, reason, note: view.track_text(hex).or_else(|| unseen_go_text(game, view, hex)) }
 }
 
 impl Menu {
@@ -305,7 +320,12 @@ fn ring(frame: &Frame, hex: Rect, count: usize, entry: (i32, i32), area: Rect) -
 /// a text.
 fn detail_box(frame: &Frame, note: Option<&str>, entry: Option<&Entry>, bounds: Rect) -> Option<(Rect, Vec<(String, char)>)> {
     let pad = frame.px(8);
-    let w = frame.px(DETAIL_W);
+    // Only a note: the box is as narrow as its text, so that it hides less.
+    let note_w = |text: &str| Canvas::new(*frame).text_w(text, NORMAL) + frame.px(4) + 2 * pad;
+    let w = match (entry, note) {
+        (None, Some(text)) => note_w(text).min(frame.px(DETAIL_W)),
+        _ => frame.px(DETAIL_W),
+    };
     let mut lines: Vec<(String, char)> = note.map(|text| (text.to_string(), 'H')).into_iter().collect();
     if let Some(entry) = entry {
         lines.push((entry.detail.clone(), 'w'));
@@ -455,7 +475,9 @@ mod tests {
             ("[a kill gives Ada mutation 12: unstable, Regrowth stops]", "becomes unstable"),
             ("[this pod gives Ada mutation 15: Ada turns at the start of its next turn, before it can act]", "turns into enemy"),
             ("[AP after this card: 1; attack costs 2]", "no AP to attack"),
-            ("[no target in range now: aim ends with this turn]", "no target in range"),
+            ("[no target in range now: aim ends with this turn, so move into range first]", "no target in range"),
+            ("[no target in range now: aim ends with this turn; too few AP to move into range and attack]", "no target in range"),
+            ("[AP after the salvage: 0; the end of this turn discards the new cards: patch, patch]", "new cards lost"),
             ("[ends the turn: no extract in this turn]", "no extract after"),
             ("[wakes Blightling a] [ends the turn: no extract in this turn]", "no extract after"),
         ] {
@@ -507,14 +529,49 @@ mod tests {
         let game = Game::new(1);
         let view = View::from_game(&game);
         let sites: Vec<Hex> = [view.wreck_marks(), view.cache_marks(), view.pod_marks()].concat();
-        let unseen = view.tiles.iter().find(|t| t.visibility == "unseen" && !sites.contains(&t.hex())).unwrap().hex();
-        let m = at(&game, unseen);
+        let here = view.active().unwrap().pos;
+        let blocked = |h: &Hex| here.distance(*h) >= 2 && ["rock", "ridge"].map(Some).contains(&view.terrain(*h));
+        let known = view.tiles.iter().map(|t| t.hex()).find(|h| blocked(h) && !sites.contains(h)).unwrap();
+        let m = at(&game, known);
         let (short, text) = m.reason.clone().unwrap();
         assert!(m.entries.is_empty() && m.default_entry().is_none());
-        assert_eq!((short.as_str(), text), ("Not seen yet", game.why_not(&Action::Go { to: unseen }).unwrap()));
+        assert!(["Rock blocks this hex", "Ridge: climb from the next hex"].contains(&short.as_str()), "{short}");
+        assert_eq!(text, game.why_not(&Action::Go { to: known }).unwrap());
         // Another squad unit without a card for it.
         let m = at(&game, view.unit(2).unwrap().pos);
         assert!(m.reason.unwrap().1.contains("Brask"));
+    }
+
+    #[test]
+    fn an_unseen_hex_has_go_and_the_text_names_the_unseen_ground() {
+        let game = Game::new(1);
+        let view = View::from_game(&game);
+        let frame = Frame::new(1280, 720, 1.0);
+        let l = frame.map_layout();
+        let (mut unseen, mut seen) = (0, 0);
+        for tile in &view.tiles {
+            let hex = tile.hex();
+            let m = at(&game, hex);
+            if tile.visibility != "unseen" {
+                let go = game.go_preview(hex).ok().filter(|_| labels(&m).contains(&"Go"));
+                assert_eq!(unseen_go_text(&game, &view, hex).is_some(), go.is_some_and(|go| go.through_unseen), "{hex}");
+                seen += 1;
+                continue;
+            }
+            let go = game.go_preview(hex).unwrap();
+            assert!(go.through_unseen && labels(&m) == ["Go"] && m.reason.is_none(), "{m:?}");
+            assert_eq!(m.default_entry().unwrap().action, EntryAction::Game(Action::Go { to: hex }));
+            assert!(m.entries[0].detail.contains("unseen ground"), "{m:?}");
+            assert_eq!(m.note, Some(format!("Go: {} steps, into unseen ground", go.steps)));
+            // The text hides neither the hex nor the entry, with the mouse on the entry and without it.
+            let ring = m.ring(&frame, l.sprite_box(hex), frame.middle());
+            for entry in [None, m.entries.first()] {
+                let (place, _) = detail_box(&frame, m.note.as_deref(), entry, ring.with_middle()).unwrap();
+                assert!(!place.overlaps(&ring.middle) && !place.overlaps(&ring.bounds), "{hex}: {place:?} {ring:?}");
+            }
+            unseen += 1;
+        }
+        assert!(unseen > 100 && seen > 30, "{unseen} {seen}");
     }
 
     #[test]

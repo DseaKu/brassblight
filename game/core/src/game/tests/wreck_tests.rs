@@ -111,22 +111,19 @@ fn the_state_shows_the_wrecks_from_the_start() {
 // ----- go -----
 
 #[test]
-fn go_walks_to_an_unseen_wreck_only() {
+fn go_walks_to_an_unseen_wreck() {
     let mut g = wreck_game(WEST);
     assert_eq!(g.sight(WEST), Sight::Unseen);
-    let other = Hex::new(-6, 1);
-    assert_eq!(g.sight(other), Sight::Unseen);
-    assert!(g.test_rejection("go -6 1").contains("(-6, 1) has not been seen yet"));
     let msg = g.test_act("go -6 0");
     assert!(msg.starts_with("Ada goes toward (-6, 0): 3 steps, now at (-3, 0), AP left: 0."), "{msg}");
     // The blight warnings still use only known hexes.
     let g = wreck_game(WEST);
     assert!(!g.go_reachable().contains_key(&WEST));
 
-    // A salvaged wreck is a normal hex.
+    // A salvaged wreck is a normal unseen hex: the same walk.
     let mut g = wreck_game(WEST);
     g.wrecks[0].salvaged = true;
-    assert!(g.test_rejection("go -6 0").contains("(-6, 0) has not been seen yet"));
+    assert_eq!(g.test_act("go -6 0"), msg);
 }
 
 #[test]
@@ -153,7 +150,7 @@ fn hidden_terrain_does_not_change_the_way_to_a_wreck() {
 }
 
 #[test]
-fn a_walk_to_a_wreck_stops_at_a_rock_that_comes_into_sight() {
+fn a_walk_to_a_wreck_does_not_enter_a_rock_that_comes_into_sight() {
     // A wall of rock on q = -6 between Ada at (-4, 0) and the wreck. The squad has not seen it yet.
     let at = Hex::new(-8, 0);
     let mut g = wreck_game(at);
@@ -165,10 +162,11 @@ fn a_walk_to_a_wreck_stops_at_a_rock_that_comes_into_sight() {
     g.fog = Fog::default();
     let path = g.go_path(at).expect("a path through the unseen wall");
     assert!(path.iter().any(|h| h.q == -6), "{path:?}");
-    // The first step shows the wall: the walk stops there, and the unit does not enter the rock.
+    // The first step shows the wall: the walk goes on along it, and the unit does not enter the rock.
     let msg = g.test_act("go -8 0");
-    assert!(msg.contains("the next step to ") && msg.contains("is not possible") && msg.contains("is rock"), "{msg}");
-    assert_eq!(g.pos(g.test_entity(1)).q, -5);
+    assert!(msg.contains("3 steps, ") && msg.contains(" The route changed: new ground came into sight. Whole route: "), "{msg}");
+    assert!(msg.ends_with(" Stopped: out of AP."), "{msg}");
+    assert!(g.pos(g.test_entity(1)).q > -6);
 }
 
 // ----- salvage -----

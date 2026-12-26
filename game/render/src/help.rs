@@ -51,7 +51,7 @@ pub fn sections() -> Vec<Section> {
             "MOUSE AND RADIAL MENU",
             &[
                 "Left click on a hex: a radial menu with all actions for this hex. A click outside closes it.".to_string(),
-                "Right click on a hex: attack an enemy, or walk there. An action with a warning opens the menu first.".to_string(),
+                "Right click on a hex: attack an enemy, or walk there, also into unseen ground. An action with a warning opens the menu first.".to_string(),
                 "Drag moves the map. The mouse wheel changes the scale. The mouse on a hex shows its values.".to_string(),
                 "During an animation, a click only skips it.".to_string(),
             ],

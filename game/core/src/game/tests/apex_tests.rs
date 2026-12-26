@@ -388,7 +388,7 @@ fn the_apex_sign_shows_direction_and_band() {
         assert!(json["hp"].is_null(), "{json}");
         // Not in the signs of the Blightlings.
         assert!(g.signs().is_empty(), "{at}: {:?}", g.signs());
-        assert!(!lines_with(&g, "FAR SIGN").iter().any(|l| l.contains("Brassback")));
+        assert!(lines_with(&g, "FAR SIGN").iter().all(|l| l.ends_with(" hexes away (not the Brassback)")));
     }
     // More than 12 hexes away.
     let mut g = open_game_with_apex(Hex::new(12, 0));

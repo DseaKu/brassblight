@@ -170,13 +170,12 @@ fn go_to_an_unseen_full_pod_is_legal() {
         .map(Game::new)
         .find_map(|g| unseen(&g).map(|at| (g, at)))
         .expect("a pod on an unseen hex");
-    // The same hex without a full pod is not a target.
     let mut empty = Game::new(g.seed());
     empty.pods.clear();
-    let why = empty.test_rejection(&format!("go {} {}", at.q, at.r));
-    assert!(why.contains("has not been seen yet"), "{why}");
     let text = g.test_act(&format!("go {} {}", at.q, at.r));
     assert!(text.contains(&format!("goes toward {at}")), "{text}");
+    // The same hex without a pod gives the same walk.
+    assert_eq!(empty.test_act(&format!("go {} {}", at.q, at.r)), text);
 }
 
 #[test]

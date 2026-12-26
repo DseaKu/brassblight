@@ -1902,12 +1902,12 @@ mod tests {
         // A hex that go does not accept: the menu has the reason, and nothing changes.
         let mut s = Session::flying(1);
         let view = View::from_game(s.game());
-        let sites: Vec<Hex> = [view.wreck_marks(), view.cache_marks(), view.pod_marks()].concat();
-        let unseen = view.tiles.iter().find(|t| t.visibility == "unseen" && !sites.contains(&t.hex())).unwrap().hex();
+        let far = |h: &Hex| h.distance(Hex::new(0, 0)) >= 2 && view.terrain(*h) == Some("rock");
+        let rock = view.tiles.iter().map(|t| t.hex()).find(far).unwrap();
         let before = s.campaign.snapshot();
-        s.right_click(unseen);
+        s.right_click(rock);
         let (_, why) = s.menu_now().and_then(|m| m.reason).expect("a reason");
-        assert!(why.contains(&format!("{unseen} has not been seen yet")), "{why}");
+        assert!(why.contains(&format!("{rock} is rock")), "{why}");
         assert_eq!(s.campaign.snapshot(), before);
         s.key(Key::Cancel);
         assert_eq!(s.menu, None);
@@ -1916,6 +1916,31 @@ mod tests {
         s.click(to);
         assert!(s.message.starts_with(&format!("Jab cannot target {to}")), "{}", s.message);
         assert_eq!(s.campaign.snapshot(), before);
+    }
+
+    /// The mouse alone walks into the fog: a left click opens the menu with `Go`, and a click on the entry walks. A
+    /// right click walks at once.
+    #[test]
+    fn a_click_on_an_unseen_hex_walks_toward_it() {
+        let to = Hex::new(-5, -4);
+        let fresh = || {
+            let mut s = Session::flying(1);
+            s.center_on(to);
+            s
+        };
+        let mut s = fresh();
+        let view = View::from_game(s.game());
+        assert_eq!((view.terrain(to), view.unit_at(to).is_none()), (None, true));
+        let (x, y) = s.point_of(s.map_layout().sprite_box(to));
+        s.click_at(x, y);
+        let menu = s.menu_now().expect("a menu");
+        assert_eq!((s.menu, menu.entries.len(), menu.entries[0].label.as_str()), (Some(to), 1, "Go"));
+        let (_, ring) = hud::open_menu(&s).unwrap();
+        s.click_rect(ring.boxes[0]);
+        assert!(s.message.starts_with(&format!("Ada goes toward {to}: ")), "{}", s.message);
+        let mut right = fresh();
+        right.right_click_at(x, y);
+        assert_eq!((&right.message, right.campaign.snapshot()), (&s.message, s.campaign.snapshot()));
     }
 
     #[test]
