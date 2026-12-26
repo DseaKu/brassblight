@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Art eye test</title>
+<meta name="claude:search" content="An eye test for the art style of a turn-based hex tactics game with steam mechs, moss and fungus. It shows the same moving pixel-art scene two times. The person selects 1 or 2 in ten steps, and at the end gets the finished style and a code to copy.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Stencil:wght@800&family=Federo&family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1d1626;--deep:#130e1a;--ink:#f1e8d6;--soft:#b9aabf;--brass:#e2a84a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1500px;margin:auto;padding:18px 16px 28px;display:grid;gap:16px;min-height:100vh;align-content:center}
+header{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:end;justify-content:space-between}
+h1{font:400 clamp(32px,4.2vw,50px)/1.05 Federo,serif;margin:0;text-wrap:balance}
+p{margin:0;color:var(--soft);max-width:62ch}
+ol{list-style:none;display:flex;gap:6px;margin:0;padding:0 0 10px}
+li{width:20px;height:6px;border-radius:3px;background:#46374f}li.past{background:var(--brass)}li.now{background:var(--ink)}
+#pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#pair.one{grid-template-columns:minmax(0,1fr);justify-items:center}
+.lens{display:grid;gap:10px;width:100%}
+.view{position:relative;container-type:inline-size;aspect-ratio:16/9;background:var(--deep);cursor:pointer;border-radius:6px;overflow:hidden}
+#pair.one .view{cursor:default}#pair.one .lens{max-width:min(100%,calc((100vh - 330px)*1.78))}
+canvas{width:100%;height:100%;display:block;image-rendering:pixelated}
+button{font:600 17px/1.2 Figtree,system-ui,sans-serif;min-height:48px;padding:10px 20px;border-radius:6px;border:0;background:#3a2c45;color:var(--ink);cursor:pointer}
+button:hover{background:#4d3b5a}button:focus-visible,.view:focus-visible{outline:3px solid var(--brass);outline-offset:3px}
+.pick{background:var(--brass);color:#22160a;font-size:20px;font-weight:800;width:100%}.pick:hover{background:#f3c06a}
+nav{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center}
+button[disabled]{opacity:.35;cursor:default}
+.t{position:absolute;text-align:center;line-height:1.15;color:#f4ead2;pointer-events:none}
+.u1 b{font:800 4.6cqw/1 "Big Shoulders Stencil",Impact,sans-serif}.u1 i{font:800 3cqw/1 "Big Shoulders Stencil",Impact,sans-serif}
+.u2 b{font:400 4.1cqw/1 Federo,serif}.u2 i{font:400 2.7cqw/1 Federo,serif}
+.t i{display:block;color:#f2d37a;margin-bottom:.8cqw}.t span{font:600 1.75cqw/1.25 Figtree,sans-serif}
+.end{display:grid;gap:12px;justify-items:center;text-align:center}.end[hidden]{display:none}
+#code{font:600 16px/1.5 ui-monospace,Menlo,monospace;color:var(--ink);background:var(--deep);padding:12px 18px;border-radius:6px;user-select:all;overflow-wrap:anywhere}
+@media(max-width:760px){#pair{grid-template-columns:minmax(0,1fr);justify-items:center}#pair:not(.one) .lens{width:min(100%,calc((100vh - 330px)*.89))}h1{font-size:30px}main{gap:12px;padding-top:12px}}
+</style></head><body><main>
+<header><div><h1 id="q">Which is better, 1 or 2?</h1><p id="d"></p></div><ol id="steps" aria-label="Progress"></ol></header>
+<section id="pair"></section>
+<div class="end" id="end" hidden><p>Copy this code and send it to Claude in the chat. You can add words, for example “less purple”.</p><div id="code"></div></div>
+<nav><button id="back">Back</button><button id="same">Both are equal</button><button id="copy" hidden>Copy the code</button><button id="again" hidden>Start again</button></nav>
+</main>
+<script src="scene.js"></script>
+<script>{
+const $=i=>document.getElementById(i),still=matchMedia('(prefers-reduced-motion: reduce)').matches
+const start={mood:.3,moss:.65,light:.6,depth:.6,fog:.4,motion:.5,outline:1,res:1,ui:0},near=[34,52,192,108]
+// key, question, what changes, the values of 1 and 2, the value for "equal", a part of the picture
+const steps=[
+ ['mood','Which world is better?','1 is a dark city below the ground. 2 is an old ruin in warm light.',()=>[.12,.88],.5],
+ ['mood','And now, 1 or 2?','The same question again, with a smaller difference.',p=>p.mood<.4?[.12,.4]:p.mood>.6?[.88,.6]:[.35,.65]],
+ ['moss','How much moss and fungus?','1 has only a little. 2 grows on everything.',()=>[.25,1],.65],
+ ['light','Which light is better?','1 is even, and you see everything. 2 is dark with strong lamps.',()=>[.05,1],.5],
+ ['depth','Which ground is better?','1 is almost flat. 2 has high steps between the tiles.',()=>[.05,1],.5],
+ ['fog','How much fog and dust?','1 is clear. 2 has fog and many spores in the air.',()=>[0,1],.5],
+ ['motion','How much movement?','1 is calm. 2 is lively. Look at the mechs, the steam and the water.',()=>[.05,1],.5],
+ ['outline','Which edges are better?','1 has dark lines around each figure. 2 has none.',()=>[1,0],1,near],
+ ['res','Which pixels are better?','1 has large pixels. 2 has small pixels with more detail.',()=>[1,2],1,near],
+ ['ui','Which window is better?','This is the new window for a level-up. 1 is a heavy machine. 2 has thin, curved lines.',()=>[1,2],1],
+].filter(s=>!(still&&s[0]==='motion'))
+let picks=[],views=[]
+const avg=a=>+((a[0]+a[1])/2).toFixed(2)
+const state=n=>{const p={...start};for(let i=0;i<n;i++){const[k,,,f,eq]=steps[i],v=f(p);p[k]=picks[i]===0?(eq??avg(v)):v[picks[i]-1]}return p}
+const words=u=>{const c=['Thick Hide|+4 max HP','Brass Claw|+1 damage','Lens Eye|+10% chance to hit'].map((s,i)=>{const[a,b]=s.split('|');return`<div class="t u${u}" style="left:${(80+i*79)/3.84}%;width:${66/3.84}%;top:51%"><i>${a}</i><span>${b}</span></div>`}).join('');return`<div class="t u${u}" style="left:20%;width:60%;top:14.5%"><b>Ada: level 1</b></div>${c}<div class="t u${u}" style="left:30%;width:40%;top:79.5%"><i style="margin:0">Decline</i></div>`}
+function lens(p,n,crop){
+ const el=document.createElement('div');el.className='lens'
+ el.innerHTML=`<div class="view"${n?` role="button" tabindex="0" aria-label="Select picture ${n}"`:''}><canvas></canvas>${p.ui?words(p.ui):''}</div>${n?`<button class="pick">${n} is better</button>`:''}`
+ if(n){el.onclick=()=>pick(n);el.firstChild.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick(n)}}}
+ const s=Scene.make(p),c=el.querySelector('canvas'),[x,y,w,h]=(crop??[0,0,384,216]).map(v=>v*p.res);c.width=w;c.height=h
+ const g=c.getContext('2d'),img=new ImageData(s.w,s.h)
+ views.push(t=>{img.data.set(s.frame(t));g.putImageData(img,-x,-y,x,y,w,h)});return el}
+function show(){
+ const n=picks.length,done=n>=steps.length,p=state(Math.min(n,steps.length));views=[]
+ $('steps').innerHTML=steps.map((_,i)=>`<li class="${i<n?'past':i===n?'now':''}"></li>`).join('')
+ $('pair').className=done?'one':'';$('end').hidden=$('copy').hidden=$('again').hidden=!done;$('same').hidden=done;$('back').disabled=!n
+ if(done){$('q').textContent='This is your style';$('d').textContent='The picture has all your answers.'
+  $('code').textContent=[...new Set(steps.map(s=>s[0]))].map(k=>k+' '+p[k]).join(', ')+', answers '+picks.join('')
+  $('pair').replaceChildren(lens({...p,ui:0},0))}
+ else{const[k,q,d,f,,crop]=steps[n],v=f(p);$('q').textContent=q;$('d').textContent=d;$('pair').replaceChildren(...v.map((x,i)=>lens({...p,[k]:x},i+1,crop)))}
+ paint()}
+const paint=()=>{const t=still?1.3:performance.now()/1000;for(const f of views)f(t)}
+const pick=n=>{if(picks.length<steps.length){picks.push(n);show()}}
+$('same').onclick=()=>pick(0);$('back').onclick=()=>{picks.pop();show()};$('again').onclick=()=>{picks=[];show()}
+$('copy').onclick=()=>navigator.clipboard.writeText($('code').textContent).then(()=>{$('copy').textContent='Copied';setTimeout(()=>$('copy').textContent='Copy the code',1500)},()=>{$('d').textContent='Select the code below and copy it.'})
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;if(e.key==='1'||e.key==='2')pick(+e.key);else if(e.key==='0')pick(0);else if(e.key==='Backspace'&&picks.length){picks.pop();show()}})
+if(!still)(function loop(){if(!document.hidden)paint();setTimeout(loop,70)})()
+const boot=d=>{picks=Array.isArray(d?.picks)?d.picks:location.hash.startsWith('#p')?[...location.hash.slice(2)].map(Number):[];show()}
+const hot=window.claude?.hot;hot?.snapshot?.(()=>({picks}));hot?.ready?hot.ready(boot):boot(hot?.data)
+}</script></body></html>

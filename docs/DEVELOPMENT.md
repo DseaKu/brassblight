@@ -125,6 +125,7 @@ timeline
                : Cycle 0047 - slice 27, longer marches, aim rule, discard reason - first expeditions 3 wins, 1 stopped
                : Cycle 0048 - slice 28, shorter text output for players - first expeditions 4 retreats
                : Cycle 0049 - slice 29, mutation bonus for each unit in any squad turn - first expeditions 1 retreat, 3 stopped
+               : Cycle 0050 - slice 30, the ranged Spitter - balance tests failed, stopped by the owner, not in the game
 ```
 
 Note: the commit title `cycle NNNN: ...` names the next step that the logic
@@ -141,9 +142,9 @@ reached the time limit while the computer was asleep. Its real cost is not 0.
 ```mermaid
 xychart-beta
     title "Cost per cycle (USD, API-equivalent)"
-    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50]
     y-axis "USD" 0 --> 14
-    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79, 13.25, 10.47, 10.09, 9.15, 0, 8.15, 9.30, 11.91, 7.40, 6.62, 7.13, 5.26, 4.87, 6.60]
+    bar [0.46, 0.76, 1.11, 1.25, 0, 1.07, 1.00, 1.02, 1.36, 1.29, 1.18, 1.75, 1.13, 1.53, 1.18, 7.84, 8.25, 7.95, 5.78, 6.18, 5.98, 5.66, 8.08, 10.72, 8.67, 11.37, 6.77, 7.31, 5.71, 9.09, 9.97, 6.01, 5.70, 11.68, 8.79, 13.25, 10.47, 10.09, 9.15, 0, 8.15, 9.30, 11.91, 7.40, 6.62, 7.13, 5.26, 4.87, 6.60, 7.54]
 ```
 
 Cycles 0016-0018 cost approximately 8 USD each. The builder used
@@ -183,6 +184,7 @@ Cycle 0046 (Opus 5.6): builder 5.39 USD, cycle total 7.13 USD.
 Cycle 0047 (Opus 5.6): builder 2.71 USD, cycle total 5.26 USD.
 Cycle 0048 (Opus 5.6): builder 3.62 USD, cycle total 4.87 USD. The cost of a first builder, stopped by the owner after 12 minutes, is not known.
 Cycle 0049 (Opus 5.6): builder 4.94 USD, cycle total 6.60 USD.
+Cycle 0050 (Opus 5.6): builder 7.54 USD, cycle total 7.54 USD. The gate failed, and the owner stopped the cycle before the second attempt.
 
 ## 6. Where you find the resources
 

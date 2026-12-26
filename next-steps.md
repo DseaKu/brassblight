@@ -1,84 +1,56 @@
-# Next step: Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted
+# Next step: UI 4: the level-up window in the middle, and a bonus or `decline` before any other action
 
 ## Why
-- **MVP 1 to 4, UI 1 to 3 and slices 25 to 29 are complete.** `runs/cycle-0049/build-attempt-1.md` says that the gate passes. No log of this cycle shows a rejected `mutate`.
-- **`aim` can still be wasted.** `runs/cycle-0049/sessions/p3/log.jsonl`, lines 22 to 25:
-  - Ada moves and has 2 AP. The Brassback is 6 hexes away, and Ada's range is 5.
-  - `play aim` is accepted, because Ada holds a `jab`. A jab needs an adjacent enemy.
-  - `attack 10` is rejected, and Ada mines a rock instead. The card and 1 AP are lost.
-  - Slice 27 promised that this cannot happen.
-- **The travel part is empty.** Players 1, 2 and 4 report long stretches with nothing in sight. Players 1, 3 and 4 name the fights as the interesting part. All 6 common enemies are the same melee Blightling, 8 to 10 hexes from the landing zone, on all 3 planets.
-- **Design:** 3.2 asks for other threats on the map, and pillar 2 says that the squad collects advantages before the hunt. A nearer, ranged enemy gives earlier fights, earlier mutation and a reason to use cover.
-- **Not confirmed, so no task:**
-  - Player 1's long `go` route: the straight distance was 9 hexes, not 5 (p1 log, line 54).
-  - Player 3's "distance penalty is in no help text": it is in the rules text of `observe`.
+- **Feedback of the owner, 2026-12-26** (`docs/FEEDBACK.md`, point 1): "If level up, make the selection central and the player has to select one or decline. Otherwise he can't make his action."
+- **Now the offer is easy to miss.** It is a small list at the left, below the squad cards (`game/render/src/hud.rs`, `offers`). The player can ignore it, and `mutate_is_listed_first_and_blocks_nothing` in `mutation_tests.rs` makes this a rule. The owner changes this rule.
+
+## Goal
+When a squad unit has an open offer, the player first selects a bonus or declines. The window shows this in the middle. Text mode has the same rule.
 
 ## Tasks
 
-`game/core/src/game.rs` is too large to read at once, so search it first.
+### A. The rule (`game/core`)
+- **New action `decline`**, with the same forms as `mutate`: `decline` for the active unit, `decline 2` for unit 2. It costs no AP and it is valid in the turn of each squad unit.
+- `decline` closes the open offer. The unit gets no bonus for this level, and the level is used. If the unit has one more unused level, the next offer opens at once, as after `mutate`.
+- `Mutation` counts the declined levels, because `draw_offer` compares the number of bonuses with the level. Without the count, the same level gives a new offer.
+- A decline changes nothing else: no mutation, no HP, no AP.
+- **An open offer blocks.** While a squad unit has an open offer, each action except `mutate` and `decline` is rejected and costs nothing. This includes `end_turn`, `move`, `go`, `march`, `attack` and `play`.
+- The reason is short and names the valid actions, for example: `Brask [2] must choose first: mutate hide 2, mutate claw 2, mutate eye 2, decline 2`.
+- `legal_actions` lists only the `mutate` and `decline` actions while an offer is open: first those of the active unit, then the other units by id.
+- `march`, `go` and a list of several actions stop when a new offer opens. Check that this is already so, and correct it if it is not.
+- An offer ends without a choice only when its unit turns or is lost, or when the expedition ends.
+- The turn of an enemy does not stop. The block applies when the next squad turn starts.
 
-### A. `play aim` only with a target now (`game/core`)
-1. `play aim` is legal only if the unit is not aimed yet and at least one of these is true **from its current hex**:
-   - AP ≥ 3 and an enemy is a legal target of `attack`.
-   - The hand holds `jab`, AP ≥ 2 and an enemy is a legal target of the jab.
-   - The hand holds `harpoon`, AP ≥ 2 and an enemy is a legal target of the harpoon.
-2. A player who wants to move first can move and then play `aim` for the same AP. Say this in the rejection reason, for example `aim needs a target now: move into range first, then play aim`. Keep the clear reasons for "no enemy in sight" and "not enough AP".
-3. Remove the warnings that are now impossible (`[no target in range now: aim ...]` and the AP warning of `later_attack_warning`), unless another card still needs them. Update `Card::Aim.rules_text`, the NOTE and HAND NOTE lines, `tips.rs`, the help screen and `game/render/README.md` where they state the old rule.
+### B. Text mode (`game/headless`)
+- `observe`, `actions` and the rules text name `decline` and the block, in short sentences.
+- The log has one line for a decline, for example `Ada declines the bonus of level 1.`
 
-### B. The Spitter (`game/core`)
-4. Add 2 enemies on every planet:
-
-   | Name | Id | Glyph | HP | Damage | Range | Speed | AP |
-   |---|---|---|---|---|---|---|---|
-   | Spitter s | 11 | `s` | 8 | 3 | 3 | 4 | 3 |
-   | Spitter t | 12 | `t` | 8 | 3 | 3 | 3 | 3 |
-
-   Put the values in named constants. The 6 Blightlings and the apex do not change.
-5. Spawn:
-   - Use their own rng, after wrecks, caches and pods. A seed then keeps its map and the positions of everything that exists now.
-   - The hex is passable and reachable, with no unit, wreck, cache or pod.
-   - It is at most 7 hexes from (0, 0) and **at least 6 hexes from each squad start hex**, so no Spitter is in sight at the start.
-   - Keep `ENEMY_SPACING` to the other enemies.
-   - If there is no candidate, drop the spacing first and then the upper bound. Never drop the minimum distance.
-6. They follow the current enemy rules: dormant at the start, the same wake rules, the existing AI, THREATS, SIGNS, discard, `repair`, `march`, traps, and 1 bio and the same mutation for a kill. Check each of these for code that assumes ids 4 to 9, a range of 1 or the name "Blightling". The comment in `ai.rs` is one example.
-7. Texts: the rules in `observe` describe the Spitter in one or two sentences (range, damage, HP, and that cover and distance lower its hit chance). The ENEMIES count includes them. No fixed text may show the position or state of a hidden Spitter.
-
-### C. Text mode and render
-8. `game/headless/src/main.rs`: update `INSTRUCTIONS` and the tool descriptions where they name the enemies.
-9. `game/sprites`: add an original sprite `spitter` (new module `sprites/spitter.rs`, registered like `blightling`). It must be easy to tell apart from the Blightling at 1280x720.
-10. `game/render`: `sprite_id` returns `spitter` for them, and the glyph is `s` or `t`. Check the hover tip, threat lines, log view and animations for a ranged common enemy.
+### C. The level-up window (`game/render`)
+- A window opens **in the middle of the screen** when a squad unit has an open offer and the animation is complete. The map behind it is darker.
+- It shows the sprite and the name of the unit, the level, and three large cards side by side. Each card has the name of the bonus and its full effect. Below them is one button `Decline`, with the text `No bonus for this level`.
+- One click on a card or on `Decline` makes the choice. The window then shows the next open offer, or it closes. With more than one open offer, it shows for example `1 of 3`.
+- The player cannot close it: a right click, `Esc` and a click outside do nothing. `Log`, `Help` and `Menu` still work.
+- While it is open, the map, the cards of the bottom bar and `End turn` do not react.
+- Remove the old offer list at the left. Keep the mark `+ BONUS` on the squad card and the mark on the map.
+- Put the window in its own file, for example `game/render/src/choice.rs`, with a title, a list of cards (name, text, cost, reason when locked), an optional button and a flag `can close`. The next step uses the same window on the ship, so it must hold 1 to 8 cards. Do not change the ship in this step.
+- Update the tip and the help text about the offer.
 
 ### D. Tests and balance
-11. Existing tests of single rules must stay about their rule. Make `test_without_apex` and the other quiet test setups also remove ids 11 and 12, or move them far away.
-12. The measurement and balance tests keep the Spitters. Report the results before and after in your summary. If an assertion fails, you may lower only the Spitter values (HP not below 6, damage not below 2). If it still fails, say so clearly. Do not change other numbers.
+- Replace `mutate_is_listed_first_and_blocks_nothing` with tests for the new rule.
+- The automatic players of the measurement tests choose a bonus at once. Do not let them use `decline`. The balance targets stay the same. If a value moves out of its range, find the cause and report it. Do not change a target range.
 
 ## Acceptance criteria
 - The gate passes:
-  - `cargo build --workspace`
-  - `cargo clippy --workspace --all-targets -- -D warnings`
-  - `cargo test --workspace`
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and the build.
 - Do not run `cargo fmt`.
-- Update the tests that search many seeds for a changed text before the first full test run. They do not fail quickly.
-- The tool names stay `observe`, `actions`, `act`, `log`.
-- **Aim tests:**
-  - The p3 case (`jab` in hand, 2 AP, the only enemy in sight 6 hexes away): `play aim` is not listed, `act` gives the reason, and hand and AP do not change.
-  - It is legal for each of the three follow-ups in task 1.
-  - After the unit moves into range, it becomes legal.
-- **Spitter tests:**
-  - For seeds 1 to 200 on all 3 planets: both Spitters spawn, the distance rules hold, and no Spitter is in sight at the start.
-  - For the same seeds, the Blightlings, apex, wrecks, caches and pods are on the same hexes as without the Spitters.
-  - An awake Spitter attacks a squad unit 3 hexes away, and THREATS says so before the attack. It does not attack from 4 hexes.
-  - Cover lowers the hit chance of its attack.
-  - A dormant Spitter wakes like a Blightling, and a kill gives 1 bio and the mutation of a kill.
-  - A turned pilot and the apex keep their ids and glyphs.
-  - The same seed and actions give the same state.
-- **Render tests:** the sprite id and glyph of a Spitter, and the sprite list in `game/sprites` includes `spitter`.
-- **Screenshot** at 1920x1080 and 1280x720 with a Spitter and a Blightling in sight, if a short action file can reach such a state. Look at it and report what you see. If none can, say so.
+- Run the tests of the changed module first, and the full test run after that. Tests with fixed action lists can fail now, because an open offer rejects the next action. Correct the lists, not the rule.
+- **Rule tests:** each other action is rejected with an open offer and changes nothing; `decline` uses the level and gives no bonus; a unit with two unused levels gets the second offer after a `decline`; the offer of a unit that is not active also blocks; a turned unit does not block.
+- **Window tests:** one, two and three open offers; a click on each card; `Decline`; right click, `Esc` and a click outside do nothing; no overlap and no cut text at 1280x720 and 1920x1080.
+- **Screenshots** at 1280x720 and 1920x1080 with the window open. Look at them and report what you see.
 
 ## Out of scope
-- Changes to the values of the squad, Blightlings, apex, cards, mutation, blight or research.
-- Changes to the AI rules (no keeping distance and no retreat).
-- More enemy types, or different enemies for each planet.
-- Changes to mutation choice, `march`, `go` or discard rules.
-- Changes to the JSONL log format or the `log` tool.
+- The menus of the ship and the market. This is the next step.
+- New bonuses, new levels, and changes to the mutation values.
+- New enemies and changes to the balance values.
+- New sprites, colours and fonts.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.
