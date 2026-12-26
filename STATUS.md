@@ -2,7 +2,7 @@
 
 _Updated 2026-12-26 04:20 (local time on the dev PC). Written by the harness; do not edit._
 
-🟢 **RUNNING**: cycle 0046, commit (since 04:20, 0 min)
+🔴 **STOPPED** at 2026-12-26 04:20: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
 
 **Next step:** Slice 27: `march` passes old tracks, `aim` cannot be wasted, discards say why
 
