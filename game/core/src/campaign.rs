@@ -255,6 +255,10 @@ pub struct ExpeditionReport {
     /// The pay of the planet for a VICTORY; nothing after a RETREAT or a DEFEAT. Not in `materials`.
     pub pay: Materials,
     pub apex_destroyed: bool,
+    /// The number of hexes on which the squad found a track of the apex.
+    pub tracks_found: u32,
+    /// The first round with the apex in sight. `None` when the squad never saw it.
+    pub apex_seen_round: Option<u32>,
     /// Names of the pilots that extracted at the landing zone.
     pub extracted: Vec<String>,
     /// Names of the pilots that came back with the escape device.
@@ -620,6 +624,8 @@ impl Campaign {
             materials,
             pay,
             apex_destroyed: game.apex_destroyed(),
+            tracks_found: game.tracks_found(),
+            apex_seen_round: game.apex_seen_round(),
             extracted,
             escaped,
             lost,

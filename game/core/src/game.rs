@@ -5,7 +5,8 @@
 //! the attacker's range with a hit chance (cover, flanking, height, distance, aim, brace), cards
 //! (see `cards`), personal mutation with bonuses to choose (see `mutation`), complete mutation (a
 //! pilot with too much mutation becomes an enemy, see `TURN_LIMIT`), end turn, death,
-//! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), wrecks
+//! extraction at the landing zone, the apex monster that the squad must destroy (see `apex`), its tracks (see
+//! `track`), wrecks
 //! that the squad can salvage for strong cards (see `wreck`), supply caches that the squad can search for
 //! one-use items and perks (see `cache`), blight pods that give mutation to the unit that absorbs them (see
 //! `pod`), steam traps that stop enemies (see `trap`), leaps over one hex
@@ -30,6 +31,7 @@ use crate::mutation::{self, Bonus, KILL_MUTATION, MUTATION_LEVELS, Mutation, bon
 use crate::pod::{self, POD_BIO, POD_GLYPH, POD_MUTATION, Pod};
 use crate::report::{Fate, UnitReport};
 use crate::rng::Rng;
+use crate::track::{self, TRACK_GLYPH, TRACKS_SHOWN, Track, Tracks};
 use crate::trap::{TRAP_GLYPH, Trap};
 use crate::vision::{self, Fog, SENSE_RANGE, Sight, VISION_RANGE};
 use crate::wreck::{self, SALVAGE_CARDS, WRECK_GLYPH, Wreck};
@@ -836,6 +838,8 @@ struct Snapshot {
     signs: Vec<Sign>,
     /// The far sign; `null` when there is none (see `Game::far_sign`).
     far_sign: Option<FarSign>,
+    /// All known tracks of the apex, the newest first. Empty after the death of the apex.
+    tracks: Vec<Track>,
     /// Squad units that turn into enemies soon or before they reach the landing zone, by id.
     blight_warnings: Vec<BlightWarning>,
     /// All wrecks, salvaged or not, sorted by hex. The squad knows them from the start.
@@ -880,6 +884,10 @@ pub struct Game {
     apex_rng: Rng,
     /// False after the death of the apex.
     apex_alive: bool,
+    /// The tracks of the apex, and what the squad knows about them.
+    tracks: Tracks,
+    /// The first round with the apex in sight.
+    apex_seen_round: Option<u32>,
     map: HexMap,
     events: Vec<Event>,
     outcome: Option<Outcome>,
@@ -1111,6 +1119,8 @@ impl Game {
             offer_rng: Rng::new(seed ^ Self::OFFER_SEED),
             apex_rng,
             apex_alive: true,
+            tracks: Tracks::default(),
+            apex_seen_round: None,
             map,
             events: Vec::new(),
             outcome: None,
@@ -1142,6 +1152,8 @@ impl Game {
              {apex_name} and extract at the landing zone.",
             Self::ENEMIES.len()
         ));
+        game.lay_old_trail(at);
+        game.learn_tracks();
         game.check_outcome();
         game.start_round();
         game.run_enemy_turns();
@@ -1325,6 +1337,91 @@ impl Game {
         for e in near {
             self.wake_seen(e, "notices the squad", seen_before.contains(&e));
         }
+        self.learn_tracks();
+    }
+
+    /// Lays the old trail to the spawn hex of the apex (`track::old_trail`), with its own rng.
+    fn lay_old_trail(&mut self, spawn: Hex) {
+        let visible: BTreeSet<Hex> = self.map.iter().map(|(h, _)| h).filter(|h| self.fog.is_visible(*h)).collect();
+        let mut path = track::old_trail(&self.map, spawn, &visible, &mut track::track_rng(self.seed));
+        path.push(spawn);
+        for step in path.windows(2) {
+            self.tracks.lay(step[0], step[1], 0);
+        }
+    }
+
+    /// After a step of unit `e` from `from`: the apex leaves a track there. Nothing for the other units.
+    fn leave_track(&mut self, e: Entity, from: Hex) {
+        if self.is_apex(e) {
+            self.tracks.lay(from, self.pos(e), self.round);
+            // A trap can kill the apex before the next `refresh`.
+            self.note_apex_seen();
+        }
+    }
+
+    /// True when the squad sees the living apex now.
+    fn apex_in_sight(&self) -> bool {
+        self.apex().is_some_and(|e| self.in_sight(e))
+    }
+
+    /// Remembers the first round with the apex in sight.
+    fn note_apex_seen(&mut self) {
+        if self.apex_seen_round.is_none() && self.apex_in_sight() {
+            self.apex_seen_round = Some(self.round);
+        }
+    }
+
+    /// The squad learns the tracks that it sees now. Logged when the newest of them is newer than all known
+    /// tracks, but not while the apex is in sight. Nothing after the death of the apex.
+    fn learn_tracks(&mut self) {
+        if !self.apex_alive {
+            return;
+        }
+        self.note_apex_seen();
+        let newest = self.tracks.learn(|h| self.fog.is_visible(h));
+        if let Some(t) = newest.filter(|_| !self.apex_in_sight()) {
+            self.log(format!(
+                "The squad finds tracks of the {} at {}: it went {}, {}.",
+                self.apex_name(),
+                t.pos,
+                t.direction,
+                track::age_text(t.round, self.round)
+            ));
+        }
+    }
+
+    /// The tracks of the apex that the squad knows, the newest first. Empty after the death of the apex.
+    pub fn tracks(&self) -> Vec<Track> {
+        if self.apex_alive { self.tracks.known() } else { Vec::new() }
+    }
+
+    /// The number of hexes on which the squad found a track, also after the death of the apex.
+    pub fn tracks_found(&self) -> u32 {
+        self.tracks.found()
+    }
+
+    /// The first round with the apex in sight. `None` when the squad never saw it.
+    pub fn apex_seen_round(&self) -> Option<u32> {
+        self.apex_seen_round
+    }
+
+    /// `TRACKS: the Brassback went NE at (2, -3), 1 round ago; E at (1, -3), before the landing (+2 more known)` with a
+    /// newline: the newest `TRACKS_SHOWN` known tracks. Empty without a known track and when the game is over.
+    fn tracks_text(&self) -> String {
+        let tracks = self.tracks();
+        if tracks.is_empty() || self.outcome.is_some() {
+            return String::new();
+        }
+        let parts: Vec<String> = tracks
+            .iter()
+            .take(TRACKS_SHOWN)
+            .map(|t| format!("{} at {}, {}", t.direction, t.pos, track::age_text(t.round, self.round)))
+            .collect();
+        let more = match tracks.len().saturating_sub(TRACKS_SHOWN) {
+            0 => String::new(),
+            n => format!(" (+{n} more known)"),
+        };
+        format!("TRACKS: the {} went {}{more}\n", self.apex_name(), parts.join("; "))
     }
 
     /// Wakes a dormant or roaming enemy: it hunts for the rest of the game. See `wake_seen` for the log.
@@ -4378,6 +4475,7 @@ impl Game {
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} moves to {to}. AP left: {ap}.");
                 self.log_step(e, from, &msg);
+                self.leave_track(e, from);
                 self.snap_trap(e);
                 msg
             }
@@ -4387,6 +4485,7 @@ impl Game {
                 let ap = self.spend_ap(e, action.ap_cost());
                 let msg = format!("{name} climbs onto the ridge at {to}. AP left: {ap}.");
                 self.log_step(e, from, &msg);
+                self.leave_track(e, from);
                 self.snap_trap(e);
                 msg
             }
@@ -4700,6 +4799,7 @@ impl Game {
         self.world.get_mut::<Apex>(e).expect("the apex").waypoint = Some(goal);
         self.world.get_mut::<Pos>(e).expect("pos").0 = to;
         self.log_step(e, here, &format!("The {} roams to {to}.", self.apex_name()));
+        self.leave_track(e, here);
         let alive = self.snap_trap(e);
         self.refresh();
         alive
@@ -4839,7 +4939,11 @@ impl Game {
              as in SENSING) and distance band (1-3, 4-6, 7-9, 10-12 or 13+ hexes) from the nearest squad unit. ', hidden by \
              rock or ridge' in this line: the apex is at most {VISION_RANGE} hexes from this unit, but the terrain \
              blocks the line of sight. With the ship upgrade {} this line also gives the exact hex, for example 'seismograph: at (5, -4)', and 'go q r' \
-             accepts this hex, also when it is unseen.\n",
+             accepts this hex, also when it is unseen. The {apex_name} leaves a track on each hex that it leaves, and an old \
+             trail leads from the area of the landing zone to the place where it was at the landing. The squad learns a track \
+             when it sees the hex, and remembers the last data that it saw. The TRACKS line gives the newest known tracks: \
+             where the {apex_name} went from the hex, the hex and the age. On the map '{TRACK_GLYPH}' marks a known track on \
+             plain terrain. Tracks show where the {apex_name} went, and newer tracks are nearer to it: follow the newest ones.\n",
             kind.hp,
             kind.damage,
             kind.speed,
@@ -5100,6 +5204,7 @@ impl Game {
                 .collect(),
             signs: self.signs(),
             far_sign: self.far_sign(),
+            tracks: self.tracks(),
             blight_warnings: self.blight_warnings(),
             wrecks: self.wrecks.clone(),
             caches: self.caches.clone(),
@@ -5136,7 +5241,7 @@ impl Game {
     /// The text-map glyph of hex `h`: a unit in sight, else `T` on a steam trap, else `W` on a wreck that is not salvaged (also
     /// on an unseen hex), else `C` on a supply cache that is not searched (also unseen), else `*` on a full
     /// blight pod (also unseen), else `L` on the landing zone, else the terrain (full glyph when visible,
-    /// remembered glyph when remembered), else a space (unseen).
+    /// remembered glyph when remembered; `:` for a known track of the apex on plain terrain), else a space (unseen).
     fn map_glyph(&self, h: Hex) -> char {
         if let Some(e) = self.unit_at(h).filter(|e| self.in_sight(*e)) {
             return self.glyph(e);
@@ -5157,6 +5262,10 @@ impl Game {
             return 'L';
         }
         let Some(t) = self.map.get(h) else { return ' ' };
+        // The squad saw each hex with a known track.
+        if t == Terrain::Plain && self.apex_alive && self.tracks.is_known(h) {
+            return TRACK_GLYPH;
+        }
         match self.fog.sight(h) {
             Sight::Visible => t.glyph(),
             Sight::Remembered => t.remembered_glyph(),
@@ -5173,7 +5282,7 @@ impl Game {
     /// The text view without the fixed rules (RULES, HIT CHANCE, CARDS, VISION, DORMANT, SENSING, APEX,
     /// BLIGHT, TURNING, MUTATION and Goal lines), for the result of each action: the first line, the
     /// ENEMIES line, the turn order, UNITS, blight warnings, minerals, THREATS, SIGNS or FAR SIGN, APEX
-    /// SIGN, the map and the LANDING ZONE line, then `Rules: call observe.`.
+    /// SIGN, TRACKS, the map and the LANDING ZONE line, then `Rules: call observe.`.
     /// Every line that changes during play is the same as in `render_text`.
     pub fn render_text_compact(&self) -> String {
         self.head_text() + &self.play_text() + "Rules: call observe.\n"
@@ -5290,7 +5399,7 @@ impl Game {
     }
 
     /// The part of `render_text` that changes during play: the turn order, UNITS, blight warnings,
-    /// minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, the map and the LANDING ZONE line.
+    /// minerals, THREATS, SIGNS or FAR SIGN, APEX SIGN, TRACKS, the map and the LANDING ZONE line.
     fn play_text(&self) -> String {
         let apex_name = self.apex_name();
         let active = self.outcome.is_none().then(|| self.active_unit());
@@ -5387,6 +5496,8 @@ impl Game {
         }
         // Always while the apex is alive and out of sight.
         out += &self.apex_sign_text();
+        // The known tracks of the apex; no line without one.
+        out += &self.tracks_text();
         // The crash sites, known from the start.
         out += &self.wrecks_text();
         // The supply caches, known from the start too.
@@ -5406,7 +5517,8 @@ impl Game {
              not salvaged (passable, not a ridge; a unit on it hides the {WRECK_GLYPH})   {CACHE_GLYPH} supply cache, not searched \
              (passable, not a ridge; a unit on it hides the {CACHE_GLYPH})   {POD_GLYPH} full blight \
              pod (passable, not a ridge; a unit on it hides the {POD_GLYPH})   {TRAP_GLYPH} steam trap of the squad (see TRAPS; \
-             a unit on it hides the {TRAP_GLYPH}); the UNITS list shows the terrain under each unit; \
+             a unit on it hides the {TRAP_GLYPH})   {TRACK_GLYPH} known track of the {apex_name} on plain terrain (see TRACKS; \
+             other terrain keeps its glyph); the UNITS list shows the terrain under each unit; \
              repair ({REPAIR_AP} AP, {:+} HP for the active unit itself) needs no special hex\n",
             active.map_or(REPAIR_HP, |e| self.repair_max(e))
         );
@@ -5788,6 +5900,8 @@ impl Game {
             offer_rng: self.offer_rng.clone(),
             apex_rng: self.apex_rng.clone(),
             apex_alive: self.apex_alive,
+            tracks: self.tracks.clone(),
+            apex_seen_round: self.apex_seen_round,
             map: self.map.clone(),
             events: self.events.clone(),
             outcome: self.outcome,
@@ -5859,6 +5973,9 @@ mod tests {
 
     /// Slice 22: the card leap of the upgrade springs, the seismograph and the text fixes.
     mod leap_tests;
+
+    /// Slice 24: the tracks of the apex.
+    mod track_tests;
 
     /// UI 3: the cues, the warning about the last AP on the landing zone, the route text.
     mod cue_tests;
@@ -7135,7 +7252,9 @@ mod tests {
         assert_eq!(active_name(&g), "Ada");
         g.test_act("move -1 0");
         assert!(!g.is_dormant(b));
-        assert_eq!(g.test_event_texts().last(), Some(&"Blightling b [5] at (-5, 0) notices the squad and starts hunting."));
+        // Only the event of a newer track of the Brassback can come after it.
+        let last = g.test_event_texts().into_iter().rfind(|t| !t.contains(" finds tracks "));
+        assert_eq!(last, Some("Blightling b [5] at (-5, 0) notices the squad and starts hunting."));
         assert_eq!(g.statuses(b), ["hunting"]);
         assert!(!threat_line(&g.render_text(), "Blightling b [5]").contains("dormant"));
 
@@ -7818,7 +7937,8 @@ mod tests {
         let msg = g.test_act("climb 1 -1");
         assert_eq!(msg, "Ada climbs onto the ridge at (1, -1). AP left: 1.");
         assert!(g.test_event_texts().iter().any(|t| t.starts_with("Ada climbs onto the ridge at ")));
-        assert_eq!(g.test_event_texts().last(), Some(&msg.as_str()));
+        // From the ridge the squad sees a newer track of the Brassback: this event comes after the climb.
+        assert_eq!(g.test_event_texts().iter().rfind(|t| !t.contains(" finds tracks ")), Some(&msg.as_str()));
         assert_eq!((g.pos(ada), g.vitals(ada).ap), (RIDGE, 1));
         assert_eq!(g.terrain_under(ada), Terrain::Ridge);
 
@@ -9302,7 +9422,7 @@ mod tests {
         assert!(lines[header].ends_with(&format!("enemy attack = {} AP)", Action::ATTACK_AP)));
 
         // Right after SQUAD MATERIALS: the header, one line per enemy by id, the SIGNS or FAR SIGN line
-        // of the hidden enemies, the WRECKS, CACHES and PODS lines, a blank line, MAP.
+        // of the hidden enemies, the TRACKS line, the WRECKS, CACHES and PODS lines, a blank line, MAP.
         let minerals = lines.iter().position(|l| l.starts_with("SQUAD MATERIALS:")).expect("SQUAD MATERIALS");
         let map = lines.iter().position(|l| l.starts_with("MAP ")).expect("MAP");
         assert!(minerals < header && header < map, "{text}");
@@ -9310,10 +9430,11 @@ mod tests {
         assert_eq!(lines[header + 1..header + 4], [a_line, b_line, c_line], "{text}");
         let sign = if g.signs().is_empty() { "FAR SIGN: " } else { "SIGNS: " };
         assert!(lines[header + 4].starts_with(sign), "{text}");
-        assert!(lines[header + 5].starts_with("WRECKS: "), "{text}");
-        assert!(lines[header + 6].starts_with("CACHES: "), "{text}");
-        assert!(lines[header + 7].starts_with("PODS: "), "{text}");
-        assert_eq!(lines[header + 8..map], [""], "{text}");
+        assert!(lines[header + 5].starts_with("TRACKS: "), "{text}");
+        assert!(lines[header + 6].starts_with("WRECKS: "), "{text}");
+        assert!(lines[header + 7].starts_with("CACHES: "), "{text}");
+        assert!(lines[header + 8].starts_with("PODS: "), "{text}");
+        assert_eq!(lines[header + 9..map], [""], "{text}");
 
         // JSON: one entry per living enemy, by id.
         let snap = g.snapshot();
@@ -9704,7 +9825,9 @@ mod tests {
         let msg = g.test_act("go -5 0");
         assert_eq!(msg, "Ada goes toward (-5, 0): 3 steps, now at (-3, 0), AP left: 0. Stopped: out of AP.");
         // One move event per step (the same code as 'move'), the summary, then the automatic end.
-        let texts = &g.test_event_texts()[first..];
+        // Without the event of a newer track of the Brassback.
+        let texts: Vec<&str> =
+            g.test_event_texts()[first..].iter().copied().filter(|t| !t.contains(" finds tracks ")).collect();
         assert_eq!(
             texts[..5],
             [
@@ -9800,7 +9923,9 @@ mod tests {
             "Ada goes toward (-3, 0): 1 step, now at (-1, 0), AP left: 2. Stopped: enemy woke: Blightling a [4]."
         );
         assert!(!g.is_dormant(a));
-        let texts = &g.test_event_texts()[first..];
+        // Without the event of a newer track of the Brassback.
+        let texts: Vec<&str> =
+            g.test_event_texts()[first..].iter().copied().filter(|t| !t.contains(" finds tracks ")).collect();
         assert_eq!(texts[1], "Blightling a [4] at (-5, 0) notices the squad and starts hunting.");
         assert_eq!(texts[2], msg);
     }

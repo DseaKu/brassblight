@@ -64,6 +64,8 @@ pub struct Menu {
     pub entries: Vec<Entry>,
     /// Only without entries: a short reason, for example `Out of range`, and the full text of the core.
     pub reason: Option<(String, String)>,
+    /// The known track of the apex on this hex, for example `Tracks: the Brassback went NE, 2 rounds ago`.
+    pub note: Option<String>,
 }
 
 /// The short name of an action.
@@ -209,7 +211,7 @@ pub fn menu(game: &Game, view: &View, hex: Hex) -> Menu {
         entries.extend(on_hex.map(|(a, info)| entry(a, &info)));
     }
     let reason = entries.is_empty().then(|| reason(game, view, hex));
-    Menu { title: None, entries, reason }
+    Menu { title: None, entries, reason, note: view.track_text(hex) }
 }
 
 impl Menu {
@@ -253,6 +255,14 @@ impl Ring {
     pub fn entry_at(&self, x: f32, y: f32) -> Option<usize> {
         self.boxes.iter().position(|b| b.has(x, y))
     }
+
+    /// The rectangle around all entries and the place in the middle. A menu with one entry has the middle outside of
+    /// `bounds`.
+    fn with_middle(&self) -> Rect {
+        let (a, b) = (self.bounds, self.middle);
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+    }
 }
 
 /// Places `count` entries with the size `entry` (points) around the hex with the sprite `hex`, from the top on
@@ -291,16 +301,23 @@ fn ring(frame: &Frame, hex: Rect, count: usize, entry: (i32, i32), area: Rect) -
     Ring { boxes: boxes.into_iter().map(shifted).collect(), bounds: moved, middle: shifted(hex) }
 }
 
-/// The box with the full description of an entry, near the ring.
-fn detail_box(frame: &Frame, entry: &Entry, bounds: Rect) -> (Rect, Vec<(String, char)>) {
+/// The box near the ring: the note of the menu, and the full description of the entry under the mouse. `None` without
+/// a text.
+fn detail_box(frame: &Frame, note: Option<&str>, entry: Option<&Entry>, bounds: Rect) -> Option<(Rect, Vec<(String, char)>)> {
     let pad = frame.px(8);
     let w = frame.px(DETAIL_W);
-    let mut lines = vec![(entry.detail.clone(), 'w')];
-    lines.extend(entry.warning.iter().map(|text| (format!("! {text}"), 'C')));
-    lines.extend(entry.locked.iter().map(|why| (not_now(why), 'C')));
+    let mut lines: Vec<(String, char)> = note.map(|text| (text.to_string(), 'H')).into_iter().collect();
+    if let Some(entry) = entry {
+        lines.push((entry.detail.clone(), 'w'));
+        lines.extend(entry.warning.iter().map(|text| (format!("! {text}"), 'C')));
+        lines.extend(entry.locked.iter().map(|why| (not_now(why), 'C')));
+    }
+    if lines.is_empty() {
+        return None;
+    }
     let rows = wrapped(frame, w - 2 * pad, NORMAL, &lines);
     let h = row_h(frame, NORMAL) * rows.len() as i32 + 2 * pad;
-    (place_near(bounds, (w, h), frame.px(8), frame.rect().grown(-frame.px(4))), rows)
+    Some((place_near(bounds, (w, h), frame.px(8), frame.rect().grown(-frame.px(4))), rows))
 }
 
 /// Draws the menu around `hex`: the sprite of a hex, or the title. `hovered` is the entry under the mouse.
@@ -314,6 +331,8 @@ pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: O
         let w = frame.px(280);
         let mut lines = wrapped(&frame, w - 2 * pad, LARGE, &[(short.clone(), 'B')]);
         lines.extend(wrapped(&frame, w - 2 * pad, LARGE, &[(text.clone(), 's')]));
+        let note: Vec<(String, char)> = menu.note.iter().map(|text| (text.clone(), 'H')).collect();
+        lines.extend(wrapped(&frame, w - 2 * pad, LARGE, &note));
         let h = canvas.row_h(LARGE) * lines.len() as i32 + 2 * pad;
         let place = place_near(hex, (w, h), frame.px(6), area);
         canvas.boxed(place, 'C');
@@ -349,8 +368,8 @@ pub fn paint(canvas: &mut Canvas, menu: &Menu, hex: Rect, area: Rect, hovered: O
             canvas.centered(*b, b.y + frame.px(35), SMALL, if hot { 'w' } else { 'C' }, &short_warning(text));
         }
     }
-    if let Some(entry) = hovered.and_then(|i| menu.entries.get(i)) {
-        let (place, rows) = detail_box(&frame, entry, ring.bounds);
+    let entry = hovered.and_then(|i| menu.entries.get(i));
+    if let Some((place, rows)) = detail_box(&frame, menu.note.as_deref(), entry, ring.with_middle()) {
         canvas.boxed(place, 'b');
         canvas.rows(place.x + pad, place.y + pad, NORMAL, rows);
     }
@@ -411,9 +430,17 @@ mod tests {
         for hex in [(12, 0), (12, -12), (0, -12), (-12, 0), (-12, 12), (0, 12), (0, 0)].map(|(q, r)| Hex::new(q, r)) {
             for (count, entry_h) in (1..=12).flat_map(|n| [(n, ENTRY_H), (n, TALL_H)]) {
                 let ring = ring(&frame, l.sprite_box(hex), count, (ENTRY_W, entry_h), frame.middle());
-                let (place, rows) = detail_box(&frame, &info("A long description. ".repeat(12)), ring.bounds);
-                assert!(rows.len() > 6 && frame.rect().contains(&place), "{hex} {count}: {place:?}");
-                assert!(!place.overlaps(&ring.bounds), "{hex} {count}: {place:?} {ring:?}");
+                let entry = info("A long description. ".repeat(12));
+                let note = Some("Tracks: the Brassback went NE, before the landing");
+                // With the note of a track, and only the note.
+                for (note, entry, least) in [(None, Some(&entry), 7), (note, Some(&entry), 8), (note, None, 1)] {
+                    let (place, rows) = detail_box(&frame, note, entry, ring.with_middle()).unwrap();
+                    assert!(rows.len() >= least && frame.rect().contains(&place), "{hex} {count}: {place:?}");
+                    // The note does not hide the track on the hex.
+                    assert!(!place.overlaps(&ring.middle), "{hex} {count}: {place:?} {ring:?}");
+                    assert!(!place.overlaps(&ring.bounds), "{hex} {count}: {place:?} {ring:?}");
+                }
+                assert_eq!(detail_box(&frame, None, None, ring.bounds), None);
             }
         }
     }

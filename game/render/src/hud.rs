@@ -266,6 +266,7 @@ pub fn hex_tip(session: &Session, view: &View, hex: Hex) -> Vec<(String, char)> 
     if view.traps.iter().any(|t| t.pos == hex) {
         out.push(("Steam trap: snaps when an enemy comes next to it".to_string(), 'B'));
     }
+    out.extend(view.track_text(hex).map(|text| (text, 'H')));
     if let Some(u) = view.unit_at(hex) {
         let key = if u.is_squad() { 'T' } else { 'C' };
         out.push((format!("{}  HP {}/{}  AP {}", u.label(), u.hp, u.max_hp, u.ap_text()), key));

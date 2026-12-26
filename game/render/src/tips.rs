@@ -13,6 +13,8 @@ use std::collections::VecDeque;
 pub enum Tip {
     /// The first turn.
     Start,
+    /// The first known track of the apex.
+    Tracks,
     /// The first enemy is in sight.
     Enemy,
     /// The first mutation offer is open.
@@ -26,11 +28,12 @@ pub enum Tip {
 }
 
 impl Tip {
-    pub const ALL: [Tip; 6] = [Tip::Start, Tip::Enemy, Tip::Offer, Tip::Blight, Tip::Apex, Tip::Return];
+    pub const ALL: [Tip; 7] = [Tip::Start, Tip::Tracks, Tip::Enemy, Tip::Offer, Tip::Blight, Tip::Apex, Tip::Return];
 
     pub fn text(self) -> String {
         match self {
             Tip::Start => "Click a hex to see the actions.".to_string(),
+            Tip::Tracks => "Tracks show where the apex went. Follow the newest ones.".to_string(),
             Tip::Enemy => format!(
                 "An enemy is in sight. Cover: {COVER_SCRUB:+} to hit a unit on scrub. Flank: {FLANK_BONUS:+} to hit when another \
                  squad unit is next to the target."
@@ -55,6 +58,7 @@ impl Tip {
     fn applies(self, view: &View) -> bool {
         match self {
             Tip::Start => true,
+            Tip::Tracks => !view.tracks.is_empty(),
             Tip::Enemy => view.units.iter().any(|u| !u.is_squad()),
             Tip::Offer => view.units.iter().any(|u| u.has_offer()),
             Tip::Blight => view.blight.level > 0,
@@ -94,8 +98,8 @@ impl Tips {
             }
         }
         if Tip::Return.applies(view) {
-            // It has no use any more.
-            self.waiting.retain(|t| *t != Tip::Apex);
+            // They have no use any more.
+            self.waiting.retain(|t| !matches!(t, Tip::Apex | Tip::Tracks));
         }
     }
 
@@ -192,9 +196,45 @@ mod tests {
             }
             shown.extend(here);
         }
-        for tip in [Tip::Start, Tip::Enemy, Tip::Offer, Tip::Blight, Tip::Apex] {
+        for tip in [Tip::Start, Tip::Tracks, Tip::Enemy, Tip::Offer, Tip::Blight, Tip::Apex] {
             assert!(shown.contains(&tip), "{tip:?}: {shown:?}");
         }
+    }
+
+    #[test]
+    fn the_tip_of_the_tracks_shows_one_time_and_only_in_expedition_1() {
+        let mut s = with_tips(1);
+        assert!(!s.game().tracks().is_empty());
+        let mut shown = 0;
+        for _ in 0..40 {
+            while let Some(tip) = s.tips.now() {
+                if tip == Tip::Tracks {
+                    shown += 1;
+                    assert!(tip.text().starts_with("Tracks show where the apex went.") && tip_box(&s).is_some());
+                }
+                s.click_button(&Button::TipOk);
+            }
+            if s.campaign.expedition().is_some() {
+                play(&mut s);
+            }
+        }
+        assert_eq!(shown, 1);
+        // Without a known track there is no tip.
+        let mut view = View::from_game(&brassblight_core::Game::new(1));
+        view.tracks.clear();
+        let mut tips = Tips::new(true);
+        tips.update(Some(&view));
+        assert!(!tips.seen.contains(&Tip::Tracks));
+        // Expedition 2 does not show it, also when it never showed before.
+        let mut s = with_tips(1);
+        for _ in 0..3 {
+            s.key(Key::Extract);
+        }
+        (s.tips.seen, s.tips.waiting) = (Vec::new(), VecDeque::new());
+        s.key(Key::Other);
+        s.key(Key::Launch);
+        assert!(!s.game().tracks().is_empty());
+        assert_eq!((s.tips.now(), s.tips.seen.len()), (None, 0));
     }
 
     #[test]

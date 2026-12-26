@@ -44,6 +44,7 @@ pub fn sections() -> Vec<Section> {
             &[
                 "Destroy the apex monster of the planet. Then bring the squad back to the landing zone and extract it.".to_string(),
                 "VICTORY: the apex is dead, and at least 1 unit extracted.".to_string(),
+                "The top bar shows the direction of the apex: this is its sign. Tracks show where it went, and newer tracks are nearer to it.".to_string(),
             ],
         ),
         section(

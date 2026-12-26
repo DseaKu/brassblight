@@ -115,7 +115,8 @@ outside of the box, a right click or `Esc` closes it and does nothing else.
 
 ### Tips
 
-The first expedition of a campaign has short tips in a small box: at the first turn, the first enemy in sight, the first
+The first expedition of a campaign has short tips in a small box: at the first turn, the first known track of the apex,
+the first enemy in sight, the first
 mutation offer, the start of the blight, the apex in sight and the death of the apex. Each tip shows one time, and one
 tip shows at a time. `OK` closes a tip, and `No more tips` stops all of them, also after a restart. A tip never blocks the
 map, and its box hides no squad unit and no button. The box is not there while a radial menu is open.
@@ -232,6 +233,10 @@ same menu as on the ship.
   or a leap waits for a target, teal = a hex where you can place the trap or to which the unit can leap.
 - **Wrecks, supply caches, blight pods:** the sprites `wreck`, `cache` and `blight_pod`, from the start and also on hexes
   never seen, until a unit salvages, searches or absorbs them. A unit on the hex hides the sprite.
+- **Tracks:** the sprite `tracks` on each hex with a known track of the apex, also when the hex is under the fog. The
+  arrow head shows where the apex went from this hex. The squad learns a track when it sees the hex, and the sprite keeps
+  the last data that the squad saw. At the landing there is an old trail near the landing zone. Newer tracks are nearer to
+  the apex. The sprite is below the units and all other objects. All tracks disappear when the apex dies.
 - **Steam traps:** the sprite `trap` on the hex of each trap that the squad placed. It stays until an enemy triggers it.
 - **Threats:** a red line from each enemy in sight (or from the hex it will step to first, shown
   with a purple ring) to the squad unit it will attack on its next turn, with the hit chance on a dark
@@ -252,7 +257,8 @@ The menu has all actions that the active unit can do now for the hex:
 Each entry shows its name and its AP cost. An entry with a warning also has a third row with the short reason, for
 example `3 AP lost` or `wakes an enemy`. `no extract after` means that the action uses the last AP and ends the turn on
 the landing zone, so the unit cannot extract in this turn. The mouse on an entry shows the full description and the full warning. A hex
-without an action shows the reason, for example `Out of range`.
+without an action shows the reason, for example `Out of range`. The menu of a hex with a known track also shows the line
+of the track, for example `Tracks: the Brassback went NE, 2 rounds ago`.
 
 ### The HUD
 
@@ -268,11 +274,11 @@ without an action shows the reason, for example `Out of range`.
   card does not work now: its tooltip and a click on it show the reason, for example `Not now: no target.`
 - **Right side:** the warnings (a `BLIGHT WARNING`, a lethal attack, the way back) and, for a short time, the last events
   and messages. The messages have at most 4 rows. The log has all events.
-- **Tooltips:** the mouse on a hex shows the terrain and its effect, the content (wreck, cache, pod, trap) and the unit
-  with its values. For an enemy it also shows the next attack.
+- **Tooltips:** the mouse on a hex shows the terrain and its effect, the content (wreck, cache, pod, trap), the
+  known track of the apex and the unit with its values. For an enemy it also shows the next attack.
 - **Log:** all events of the expedition with a heading for each round. The newest event is at the bottom. The colours
   show squad actions, enemy actions, damage and warnings.
-- **Details:** the full state as text, for example the units with perks and items, the threats, the signs of hidden
+- **Details:** the full state as text, for example the 2 newest tracks of the apex below the goal, the units with perks and items, the threats, the signs of hidden
   enemies, the wrecks, caches, pods and traps with their hexes, the notes of the text mode for the active unit, all legal
   actions with their warnings, the last 10 events and the result of the last input.
 

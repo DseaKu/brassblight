@@ -1,63 +1,49 @@
-# Next step: Slice 24: apex tracks, so that the squad can follow the apex
+# Next step: Slice 25: `go` walks into the fog and around new obstacles, plus three clear warnings
 
 ## Why
-- **MVP 4 is complete.** `runs/cycle-0043/build-attempt-1.md` says that all parts of UI 3 are done and that build, clippy and all tests pass. UI 1 to UI 3 are built, so the postponed slice 24 is next.
-- **Tracks are an open part of the design.** §3.2 says: "Knowledge of its location is valuable (tracks, signs, sensors)." The build has signs and the seismograph, but no tracks.
-- **Pillar 1 says "track and kill".** At this time, the squad gets only a direction and a distance band.
-  - Player 2 ends with RETREAT after 14 rounds. The squad never saw the Brassback, and the Brassback never noticed the squad. `runs/cycle-0043/sessions/p2/log.jsonl` agrees.
-  - Player 1 says that the apex location was known only from the sign.
-- **The first rounds are empty.** Players 1, 2 and 3 report rounds with only walking and `end_turn`. An old trail near the landing zone gives these rounds a direction.
-- **No balance change.** This cycle has 1 VICTORY and 3 RETREAT. Cycle 42 had 3 VICTORY and 1 RETREAT with the same values.
-- **No rule bug is confirmed.** One claim is wrong: `salvage` does report the discarded cards. The action text and the event both name them.
+- **MVP 1 to 4, UI 1 to 3 and slice 24 are complete.** `runs/cycle-0044/build-attempt-1.md` says that the gate passes. Tracks work: all four logs have track events in round 1.
+- **`go` stops at a ridge that it did not know about.** In `runs/cycle-0044/sessions/p1/log.jsonl`, line 6, `go 0 -5` does 2 of 6 steps and stops with "(1, -3) is a ridge". The walk to an open site treats unseen hexes as open (`go_path`, `game/core/src/game.rs`), but `go` does not make a new path when the ground comes into sight.
+- **Travel into the fog is slow.** `go` rejects an unseen hex that is not a site. The squad gets the apex direction from APEX SIGN and TRACKS, but it must walk into the fog with single `move` actions.
+  - All 4 players report empty or long walking rounds.
+  - Player 3 says that rounds 6 to 12 had nothing to do. The log shows that Brask and Cog only end their turns, with all AP unused.
+- **Aim can be wasted with no warning.** `p2/log.jsonl`, lines 22 and 23: Ada plays Aim, and then the only enemy is out of range.
+- **Salvage can waste cards with no warning.** `p3/log.jsonl`, line 35: Cog salvages with the last AP, gets `patch, patch`, and discards both at once.
+- **FAR SIGN looks like an apex sign.** Player 3 saw FAR SIGN (NE, 7–9 hexes) and APEX SIGN (NW, 10–12 hexes) and could not tell which one was the apex. Only the long rules text says that FAR SIGN never shows the apex.
+- **No balance change.** This cycle has 1 VICTORY, 1 RETREAT and 2 unfinished runs. In one unfinished run, the apex had 4 of 28 HP left.
 
 ## Tasks
 
-Do the parts in the order A, B, C. The gate must pass at the end. If the step is too large, report clearly which parts are open. Do not leave a part half done.
+Do the parts in the order A, B, C.
 
-### A. Apex tracks (`game/core`, new module `track.rs`)
-1. A track has these values:
-   - the hex
-   - the direction of the next apex step (use `vision::direction`)
-   - the round (0 means "before the landing")
-   - a sequence number that gives the order. It does not show in the text.
-2. **Old trail at launch:**
-   - Make a shortest passable path from a start hex to the apex spawn hex.
-   - The start hex is 3 to 4 hexes from (0, 0). If some of these hexes are visible at the start, select only from them.
-   - Put a track on each hex of the path, but not on the spawn hex.
-   - If there is no such start hex, there is no trail.
-3. Use a separate random stream for the trail, as `apex_rng` does. For the same seed, the map, units, items, apex moves and attack rolls do not change.
-4. **New tracks:** each change of the apex hex (roam, move, climb) puts a track on the hex that the apex leaves. A new track replaces the old track on the same hex.
-5. **Squad knowledge:**
-   - The squad learns a track when its hex is visible.
-   - The squad keeps the last known data while the hex is not visible.
-   - Text, JSON, events and the window never show data that the squad does not know.
-6. **Event:** log a line only when the squad finds its first track, or a track that is newer than all known tracks. When several tracks become known at the same time, log only the newest.
-   - Example: `The squad finds tracks of the Brassback at (2, -3): it went NE, before the landing.`
-   - Do not log it while the apex is in sight.
-   - Do not add a batch stop.
-7. **Text:** add a `TRACKS:` line after the `APEX SIGN` line, with a maximum of 3 known tracks.
-   - Put the newest first.
-   - Use these ages: `before the landing`, `this round`, `1 round ago`, `N rounds ago`.
-   - Add `(+N more known)` when there are more.
-8. **Text map:** show `:` for a known track on plain terrain, if no other glyph uses the hex. Other terrain keeps its glyph. Add `:` to the legend.
-9. **JSON:** add a list `tracks` with all known tracks (`pos`, `direction`, `round`).
-10. After the apex dies, remove the line, the map marks and the list entries.
-11. Update the rules text, the `INSTRUCTIONS` string and the tool descriptions. Say that tracks show where the apex went, and that newer tracks are nearer to it.
+### A. `go` into the fog (`game/core`)
+1. `go <q> <r>` accepts each hex on the map, seen or unseen. It still rejects:
+   - a hex off the map
+   - the unit's own hex
+   - a known rock or ridge
+   - a hex with a unit in sight
+2. The path search of `go` treats **each** unseen hex as open, not only on the way to a site. It never reads the terrain or the units of an unseen hex.
+3. **New path during the walk:** after each step, if the new knowledge blocks a later step of the path, search a new path and continue. Blocks are rock, ridge and a unit in sight.
+4. If the target itself turns out to be rock or a ridge, stop and give that reason. If there is no path, stop with the text of `go_blocked_reason`. Remove the branch "the way passes hexes not seen yet", which can no longer occur.
+5. All other stop reasons stay the same: enemy in sight, enemy woke, apex starts hunting, out of AP, target reached.
+6. The result line says when the route changed, for example `The route changed: new ground came into sight.` Keep `Whole route:` correct: steps done plus steps of the newest path.
+7. `GoPreview` gets a flag that says that the path crosses unseen ground.
+8. Do **not** change `go_search` for the landing walk, the extract warnings or the walk home. Those still use known hexes only.
+9. Update `GO_HELP`, the rules text, `INSTRUCTIONS` and the tool descriptions. Say that `go` can walk into unseen ground, for example toward the APEX SIGN, and that it stops when an enemy comes into sight.
 
-### B. Results
-12. Add two values to the expedition report (`report.rs`) and to the `game_over` log entry (`game/headless/src/main.rs`):
-    - `tracks_found`: the number of known track hexes.
-    - `apex_seen_round`: the first round with the apex in sight, or `null`.
+### B. Warnings and FAR SIGN (`game/core`)
+10. **Aim:** set `ActionInfo::warning` on `play aim` when no enemy in sight is in the range of this unit. Say that Aim ends with this turn, so the unit must move into range first.
+    - Aim stays legal.
+    - If a move would leave too few AP for an attack or a jab, do not suggest the move.
+11. **Salvage:** set a warning on `salvage` when both conditions are true:
+    - The unit has no AP for any of the new cards after the salvage.
+    - The hand would be discarded at the end of this turn, by the same rule that `end_turn` uses.
+12. **FAR SIGN:** while the apex lives, add `(not the Brassback)` to the line, with the apex name of the planet. The text and the window use `far_sign_line`, so change it there.
 
-### C. Window mode (`game/render`, `game/sprites`)
-13. Add a sprite `tracks` and its entry in `assets/manifest.toml` with status `draft`. It must show the direction of the track, for example with a turned sprite or a small arrow. Draw it under units and other objects.
-14. Show one short line when the mouse is on a known track hex, or when the radial menu is open on it. Example: `Tracks: the Brassback went NE, 2 rounds ago`.
-15. Add the 2 newest tracks to the details panel, near the apex goal and sign. All lines stay visible. Do not make the font smaller.
-16. Help screen: add one or two short sentences about signs and tracks.
-17. Add a tip `Tracks` for the first known track, only in expedition 1. Example: `Tracks show where the apex went. Follow the newest ones.`
-18. Update `game/render/README.md`.
-
-The UI goals of the owner still apply: XCOM from the top, the mouse alone is sufficient, few key bindings. Add no new key.
+### C. Window mode (`game/render`)
+13. A click or radial menu on an unseen hex offers `Go`, as on a known hex. The mouse alone must be sufficient. Add no key.
+14. When the path crosses unseen ground, the hover or menu text says so, for example `Go: 6 steps, into unseen ground`. The text must not cover the target hex.
+15. The new warnings show in the window as the other warnings do.
+16. Update the help screen if it says that `go` needs a seen hex. Update `game/render/README.md`.
 
 ## Acceptance criteria
 - The gate passes:
@@ -67,35 +53,37 @@ The UI goals of the owner still apply: XCOM from the top, the mouse alone is suf
 - Do not run `cargo fmt`.
 - The tool names stay `observe`, `actions`, `act`, `log`.
 - `slice11_measurements_rush_and_grow` and `slice15_measurements` pass with no change to their ranges.
-- Change old test expectations only for the new line, event, glyph, fields and tip.
+- Change old test expectations only where they depend on the new behaviour or texts. Examples:
+  - "has not been seen yet" for `go`, in `game.rs` and in the cache, leap, pod and wreck tests
+  - the `go` sentence in the headless instructions test
+  - the unseen-hex tests in `render/src/radial.rs` and `session.rs`
+  - Rejections of `move` and of other actions stay the same.
 - **Core tests to add:**
-  - For seeds 1 to 20 on all planets, the old trail is connected and passable. It starts 3 to 4 hexes from (0, 0) and ends next to the spawn hex.
-  - Each track direction agrees with the next step of the apex.
-  - A roaming step and a hunting step each leave a track with the current round.
-  - An unknown track is not in the text, the JSON or the events.
-  - A remembered track keeps its old data until the hex is visible again.
-  - The event shows for the first track and for a newer track, but not for an older track.
-  - The `TRACKS:` line has the correct order and a maximum of 3 entries.
-  - `:` shows only on plain terrain without another glyph.
-  - After the apex dies, no track data shows.
-  - `apex_seen_round` is `null` if the squad never sees the apex.
+  - `go` to an unseen hex walks toward it and reveals ground.
+  - An unseen ridge or rock on the straight way: `go` takes a new path in the same action and reaches the target.
+  - An unseen target that is rock or a ridge: `go` stops with that reason. The unit never stands on it.
+  - **Fog safety:** two games that differ only in unseen terrain give the same `go_preview` and the same acceptance or rejection of `go`.
+  - `go` still stops when an enemy comes into sight or the apex starts to hunt.
+  - The case of p1 (`go` to a site with a hidden ridge on the way) does not stop at the ridge while AP and a path remain.
+  - The Aim warning shows with no enemy in range, and not with an enemy in range.
+  - The salvage warning shows only when both conditions are true.
+  - FAR SIGN has `(not the …)` while the apex lives, and not after it dies.
   - Two runs with the same seed and actions give the same result.
-- **Headless tests to add:**
-  - The `act` result shows the `TRACKS:` line.
-  - The `game_over` entry has `tracks_found` and `apex_seen_round`.
+- **Headless test to add:** `act` with `go` to an unseen hex is accepted and the result shows the walk.
 - **Render tests to add** (no window):
-  - A known track hex gets the sprite. An unknown track hex does not.
-  - The hover line and the panel line show the known data.
-  - The `Tracks` tip shows one time, and not in expedition 2.
-  - The help box still fits at all the tested sizes.
-- **Measure** seeds 1 to 20 on all planets. Report how many starts show a track in round 1.
-- **Screenshots** at 1920x1080 and 1280x720: a map with tracks, and the help screen. Look at each one and report what you see.
+  - The radial menu on an unseen hex has `Go`.
+  - The preview text names unseen ground.
+- **Screenshot** at 1280x720: the menu on an unseen hex. Look at it and report what you see.
+- **Measure** seeds 1 to 20 on all planets. From the start, the first unit repeats `go` toward the apex spawn hex, and the other units end their turns. Report:
+  - how many runs bring the apex into sight by round 8
+  - how many `go` actions stop with "no path"
+  - This is a report, not a test with ranges. Stop a run when it ends or the unit dies.
 
 ## Out of scope
-- Changes to apex movement, apex AI, apex values, the APEX SIGN rules or the seismograph.
-- Changes to values of the squad, Blightlings, pods, caches, wrecks, traps, market or blight.
-- Changes to the hand size, the keep rule, the decks or the mutation rules.
-- Tracks of Blightlings.
+- Balance changes of any kind: squad, enemies, apex, cards, cost of actions, market, blight.
+- Travel orders that continue over several turns, or an action that moves the whole squad.
+- Changes to the vision range, the sign rules, tracks or the apex AI.
+- Changes to the keep and discard rule, or to what Aim and salvage do.
+- Text changes about flank, distance, carapace or the boiler. The full rules text and the perk text already explain them.
 - New research, cards, enemy types, saved games, animations and sound.
-- A shorter `observe` output.
 - Changes to `docs/`, `harness/`, `tools/`, `harness.toml`.

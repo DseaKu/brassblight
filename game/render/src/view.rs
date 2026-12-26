@@ -3,6 +3,8 @@
 
 use brassblight_core::cards::ItemUses;
 use brassblight_core::game::turned_glyph;
+use brassblight_core::track::age_text;
+use brassblight_core::vision::DIRECTION_NAMES;
 use brassblight_core::{Action, ActionInfo, Bonus, Card, Game, HitChance, Hex, apex};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -314,6 +316,27 @@ pub struct TrapView {
     pub owner: u32,
 }
 
+/// The sprite id of each hex of `View::track_marks`.
+pub const TRACK_SPRITE: &str = "tracks";
+
+/// A track of the apex as the squad knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TrackView {
+    pub pos: Hex,
+    /// Where the apex went from this hex: `E`, `NE`, `NW`, `W`, `SW` or `SE`.
+    pub direction: String,
+    /// The round of the step. 0 means before the landing.
+    pub round: u32,
+}
+
+impl TrackView {
+    /// The angle of the direction on the screen: counter-clockwise in radians, 0 is right (`E`).
+    pub fn angle(&self) -> f32 {
+        let sector = DIRECTION_NAMES.iter().position(|d| *d == self.direction).unwrap_or(0);
+        sector as f32 * std::f32::consts::FRAC_PI_3
+    }
+}
+
 impl TileView {
     pub fn hex(&self) -> Hex {
         Hex::new(self.q, self.r)
@@ -368,6 +391,9 @@ pub struct View {
     /// The steam traps on the map. Empty when the JSON has no `traps` (older states).
     #[serde(default)]
     pub traps: Vec<TrapView>,
+    /// The known tracks of the apex, the newest first. Empty when the JSON has no `tracks` (older states).
+    #[serde(default)]
+    pub tracks: Vec<TrackView>,
     pub map_radius: i32,
     pub tiles: Vec<TileView>,
 }
@@ -439,6 +465,18 @@ impl View {
     /// unit in sight on it.
     pub fn trap_marks(&self) -> Vec<Hex> {
         self.traps.iter().map(|t| t.pos).filter(|h| self.unit_at(*h).is_none()).collect()
+    }
+
+    /// The hexes that show the sprite `TRACK_SPRITE`, each with the angle of its direction (`TrackView::angle`): each
+    /// known track of the apex. Units and other objects are above it.
+    pub fn track_marks(&self) -> Vec<(Hex, f32)> {
+        self.tracks.iter().map(|t| (t.pos, t.angle())).collect()
+    }
+
+    /// `Tracks: the Brassback went NE, 2 rounds ago` for a hex with a known track.
+    pub fn track_text(&self, h: Hex) -> Option<String> {
+        let t = self.tracks.iter().find(|t| t.pos == h)?;
+        Some(format!("Tracks: the {} went {}, {}", self.apex.name, t.direction, age_text(t.round, self.round)))
     }
 
     /// The hexes known to be rock (seen or remembered).

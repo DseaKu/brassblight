@@ -803,9 +803,9 @@ fn an_extracted_pilot_keeps_the_trait_and_the_mech_and_a_lost_one_does_not() {
 fn only_ship_events_have_the_ship_tag() {
     let mut c = Campaign::new(1);
     act(&mut c, "launch");
-    let tags: Vec<String> = c.events()[..4].iter().map(Event::tag).collect();
-    // The start and the launch on the ship, the landing (also round 0), and the first turn.
-    assert_eq!(tags, ["[ship]", "[ship]", "[round 0]", "[round 1]"]);
+    let tags: Vec<String> = c.events()[..5].iter().map(Event::tag).collect();
+    // The start and the launch on the ship, the landing and the first tracks (also round 0), and the first turn.
+    assert_eq!(tags, ["[ship]", "[ship]", "[round 0]", "[round 0]", "[round 1]"]);
     assert_eq!(c.events()[0].round, 0);
     extract_all(&mut c);
     assert_eq!(c.events().last().unwrap().tag(), "[ship]");

@@ -1,20 +1,20 @@
 # Brassblight harness status
 
-_Updated 2026-12-25 23:34 (local time on the dev PC). Written by the harness; do not edit._
+_Updated 2026-12-26 03:23 (local time on the dev PC). Written by the harness; do not edit._
 
-🟡 **WAITING** for the usage limit: cycle 0044, session usage 85% >= threshold 85%; waiting until 2026-12-26 03:02 (since 23:34)
+🟢 **RUNNING**: cycle 0044, commit (since 03:23, 0 min)
 
-**Next step:** Slice 24: apex tracks, so that the squad can follow the apex
+**Next step:** Slice 25: `go` walks into the fog and around new obstacles, plus three clear warnings
 
-**This run:** started 2026-12-25 23:34, 0 cycles finished, usage $0.00 of $40, time 1 min of 8 h.  
-**Today:** usage $59.07.  
-**Subscription:** session 85% (resets 2026-12-26 03:00, threshold 85%), week 79% (resets 2026-12-29 04:00, threshold 90%). Measured 23:34.
+**This run:** started 2026-12-25 23:34, 1 cycles finished, usage $7.40 of $40, time 3 h 48 min of 8 h.  
+**Today:** usage $7.40.  
+**Subscription:** session 20% (resets 2026-12-26 08:00, threshold 85%), week 80% (resets 2026-12-29 04:00, threshold 90%). Measured 03:23.
 
 ## Last cycles
 
 | Cycle | Start | Duration | Result | Builder | Players | Lead | Total | Next step planned |
 |---|---|---|---|---|---|---|---|---|
-| 0044 | - | running | … | - | $0.00 | $0.00 | **$-0.00** |  |
+| 0044 | 2026-12-26 03:02 | 22 min | ok | $5.41 (1x) | $1.41 | $0.58 | **$7.40** | Slice 25: `go` walks into the fog and around new obstacles, plus three clear warnings |
 | 0043 | 2026-12-25 23:01 | 33 min | ok | $9.75 (1x) | $1.46 | $0.71 | **$11.91** | Slice 24: apex tracks, so that the squad can follow the apex |
 | 0042 | 2026-12-25 22:30 | 30 min | ok | $7.17 (1x) | $1.48 | $0.65 | **$9.30** | UI 3: animations for moves and attacks, a help screen, tips, and four clear texts |
 | 0041 | 2026-12-25 22:04 | 26 min | ok | $6.30 (1x) | $1.33 | $0.53 | **$8.15** | UI 2: a new ship screen and market with tiles and radial menus |
@@ -31,6 +31,7 @@ _Updated 2026-12-25 23:34 (local time on the dev PC). Written by the harness; do
 
 | Day | Cycles | Usage | Agent time | Waiting for the limit |
 |---|---|---|---|---|
+| 2026-12-26 | 1 | $7.40 | 23 min | - |
 | 2026-12-25 | 6 | $59.07 | 3 h 40 min | 7 h 35 min |
 | 2026-12-24 | 13 | $115.04 | 5 h 22 min | 23 h 30 min |
 | 2026-12-23 | 2 | $13.73 | 45 min | 8 h 34 min |
@@ -44,13 +45,13 @@ _Updated 2026-12-25 23:34 (local time on the dev PC). Written by the harness; do
 
 | Role | Model / effort | Calls | Usage | Share | Average time |
 |---|---|---|---|---|---|
-| builder | claude-opus-5-6 / medium | 22 | $148.16 | 60% | 18 min |
+| builder | claude-opus-5-6 / medium | 23 | $153.57 | 61% | 18 min |
 | builder | not recorded (before the ledger) | 3 | $21.75 | 9% | 16 min |
-| builder | opus / medium | 3 | $13.83 | 6% | 11 min |
-| logic-lead | claude-sonnet-5-6 / high | 22 | $13.73 | 6% | 2 min |
+| builder | opus / medium | 3 | $13.83 | 5% | 11 min |
+| logic-lead | claude-sonnet-5-6 / high | 23 | $14.31 | 6% | 2 min |
 | logic-lead | not recorded (before the ledger) | 17 | $14.57 | 6% | 3 min |
 | logic-lead | sonnet / high | 3 | $1.03 | 0% | 2 min |
-| player | haiku / low | 100 | $29.04 | 12% | 2 min |
+| player | haiku / low | 104 | $30.44 | 12% | 2 min |
 | player | not recorded (before the ledger) | 67 | $3.80 | 2% | 1 min |
 
 ---

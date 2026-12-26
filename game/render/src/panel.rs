@@ -8,6 +8,7 @@ use crate::view::{ThreatView, UnitView, View, actions_of};
 use brassblight_core::apex::APEX_ID;
 use brassblight_core::cards::{card_keys, item_text};
 use brassblight_core::game::MUTATION_LIMIT;
+use brassblight_core::track::age_text;
 use brassblight_core::{Action, ActionInfo, ApexKind, Card, Game, Hex};
 
 /// How many of the last events the panel shows at most. The log shows all events.
@@ -98,6 +99,18 @@ pub fn pods_line(view: &View) -> Option<String> {
 pub fn traps_line(view: &View) -> Option<String> {
     let traps: Vec<String> = view.traps.iter().map(|t| t.pos.to_string()).collect();
     (!traps.is_empty()).then(|| format!("Traps (T): {}", traps.join(", ")))
+}
+
+/// How many tracks of the apex the panel shows.
+const TRACKS_IN_PANEL: usize = 2;
+
+/// The newest known tracks of the apex, for example `Tracks: the Brassback went NE at (2, -3), 1 round ago; E at
+/// (1, -3), before the landing`. `None` without a known track.
+pub fn tracks_line(view: &View) -> Option<String> {
+    let newest = view.tracks.iter().take(TRACKS_IN_PANEL);
+    let tracks: Vec<String> =
+        newest.map(|t| format!("{} at {}, {}", t.direction, t.pos, age_text(t.round, view.round))).collect();
+    (!tracks.is_empty()).then(|| format!("Tracks: the {} went {}", view.apex.name, tracks.join("; ")))
 }
 
 /// The goal, with the apex sign while the apex is alive and out of sight, for example `goal:
@@ -224,6 +237,10 @@ fn game_lines(game: &Game, head: &str, pending: Option<Card>) -> Vec<Line> {
         ),
         Style::Accent,
     ));
+    // Directly below the goal with the apex sign.
+    if let Some(text) = tracks_line(&view) {
+        out.push(line(text, Style::Accent));
+    }
 
     // Enemies out of sight are `?` (the order keeps its size).
     let order: Vec<String> = view

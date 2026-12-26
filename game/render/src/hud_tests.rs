@@ -821,6 +821,89 @@ fn the_tooltip_has_the_terrain_the_content_and_the_values_of_the_unit() {
     panic!("no enemy with an attack");
 }
 
+/// Only a hex with a known track has the sprite, the line of the tooltip and the line of the radial menu.
+#[test]
+fn only_known_tracks_have_a_sprite_and_a_text() {
+    let mut new_later = 0;
+    for seed in 1..=4 {
+        let mut s = Session::flying(seed);
+        let mut rng = Rng::new(seed);
+        let mut before: BTreeSet<Hex> = BTreeSet::new();
+        for step in 0..60 {
+            let Some(game) = s.campaign.expedition() else { break };
+            let v = view(&s);
+            let known: Vec<(Hex, String, u32)> =
+                game.tracks().iter().map(|t| (t.pos, t.direction.to_string(), t.round)).collect();
+            let shown: Vec<(Hex, String, u32)> = v.tracks.iter().map(|t| (t.pos, t.direction.clone(), t.round)).collect();
+            assert_eq!(known, shown);
+            let marks: BTreeSet<Hex> = v.track_marks().into_iter().map(|(h, _)| h).collect();
+            assert_eq!(marks, known.iter().map(|(h, _, _)| *h).collect());
+            assert!(marks.iter().all(|h| v.fog(*h) != crate::view::Fog::Unseen));
+            // A hex that the squad learns now had no sprite before.
+            new_later += marks.difference(&before).filter(|_| step > 0).count();
+            before = marks.clone();
+            for t in v.tiles.iter().map(|t| t.hex()) {
+                let line = hex_tip(&s, &v, t).into_iter().map(|(text, _)| text).find(|text| text.starts_with("Tracks: "));
+                assert_eq!((line.is_some(), &line), (marks.contains(&t), &v.track_text(t)));
+            }
+            let action = pick(game, &mut rng);
+            s.apply_all(&[action.to_string()]).unwrap();
+        }
+    }
+    assert!(new_later > 5, "{new_later}");
+}
+
+#[test]
+fn the_texts_of_the_tracks_have_the_known_data() {
+    use crate::view::TrackView;
+    let texts = |s: &Session| -> Vec<String> {
+        let text = |p: Paint| if let Shape::Text { text, .. } = p.shape { Some(text) } else { None };
+        overlay(s).into_iter().filter_map(text).collect()
+    };
+    let mut v = view(&Session::flying(1));
+    let track = |q: i32, direction: &str, round: u32| TrackView { pos: Hex::new(q, 0), direction: direction.to_string(), round };
+    v.round = 6;
+    v.tracks = vec![track(5, "NE", 4), track(4, "E", 0), track(3, "SW", 0)];
+    assert_eq!(v.track_text(Hex::new(5, 0)).unwrap(), "Tracks: the Brassback went NE, 2 rounds ago");
+    assert_eq!(v.track_text(Hex::new(3, 0)).unwrap(), "Tracks: the Brassback went SW, before the landing");
+    let line = "Tracks: the Brassback went NE at (5, 0), 2 rounds ago; E at (4, 0), before the landing";
+    assert_eq!(crate::panel::tracks_line(&v).unwrap(), line);
+    let third = std::f32::consts::FRAC_PI_3;
+    assert_eq!(v.track_marks(), [(Hex::new(5, 0), third), (Hex::new(4, 0), 0.0), (Hex::new(3, 0), 4.0 * third)]);
+    v.tracks.clear();
+    assert_eq!((crate::panel::tracks_line(&v), v.track_text(Hex::new(5, 0))), (None, None));
+
+    // In the window: the panel, the mouse on the hex, and the radial menu of the hex, with and without an entry.
+    let (mut with_entries, mut with_reason) = (0, 0);
+    for seed in 1..=6 {
+        for frame in frames() {
+            let mut s = Session::flying(seed);
+            s.set_frame(frame);
+            let v = view(&s);
+            let line = crate::panel::tracks_line(&v).unwrap();
+            let lines = crate::panel::panel_lines(&s);
+            let at = lines.iter().position(|l| l.text == line).expect("the line of the tracks");
+            assert!(lines[at - 1].text.contains("goal: destroy the Brassback"), "{lines:#?}");
+            for t in &v.tracks {
+                s.center_on(t.pos);
+                let start: String = v.track_text(t.pos).unwrap().chars().take(24).collect();
+                let (x, y) = s.point_of(hex_rect(&s, t.pos));
+                s.mouse_move(Some((x, y)));
+                assert_eq!(s.hover(), Some(t.pos));
+                assert!(texts(&s).iter().any(|text| text.starts_with(&start)), "{start}: {:?}", texts(&s));
+                s.open_menu(t.pos).unwrap();
+                s.mouse_move(None);
+                assert!(texts(&s).iter().any(|text| text.starts_with(&start)), "{start}: {:?}", texts(&s));
+                let entries = open_menu(&s).0.entries.len();
+                (with_entries, with_reason) = (with_entries + entries.min(1), with_reason + usize::from(entries == 0));
+                s.key(Key::Cancel);
+            }
+        }
+    }
+    println!("{with_entries} menus with an entry, {with_reason} without one");
+    assert!(with_entries > 0);
+}
+
 /// The texts of the UI name no key other than `Esc`.
 #[test]
 fn the_ui_names_no_key_other_than_esc() {

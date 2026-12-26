@@ -57,6 +57,12 @@ size = "16x16"
 status = "draft"
 
 [[asset]]
+id = "tracks"
+description = "Tracks: a marker for the tracks of the apex monster on a hex, two dark footprints and a light arrow head in the direction of the step (text-mode glyph :). The sprite points to the east (right), and the renderer turns it to one of the 6 hex directions, so it must stay clear at each angle. It lies directly on a terrain tile, under units and all other objects, and it must not look like a unit or an object."
+size = "16x16"
+status = "draft"
+
+[[asset]]
 id = "ridge"
 description = "Ridge: a hex terrain tile of raised high ground on the alien planet, a rocky crest that units can climb onto (text-mode glyph ^). It must read clearly as higher than plain and scrub tiles and as different from impassable rock (#)."
 size = "16x16"

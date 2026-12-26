@@ -107,7 +107,7 @@ pub fn tile_menu(campaign: &Campaign, tile: Tile) -> Option<Menu> {
         Tile::Pilot(pilot) => market::pilot_menu(campaign, pilot),
         Tile::Market | Tile::LastExpedition | Tile::Planet(_) | Tile::Launch | Tile::Back => return None,
     };
-    Some(Menu { title: Some(title), entries, reason: None })
+    Some(Menu { title: Some(title), entries, reason: None, note: None })
 }
 
 /// The places of the current screen. The result view is above the ship. `None` in an expedition.

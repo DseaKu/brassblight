@@ -166,7 +166,9 @@ fn the_start_of_the_hunt_out_of_sight_is_logged_without_a_position() {
     let (events, watch) = (g.events().len(), g.batch_watch());
     g.test_act("move -1 0");
     assert!(!g.is_dormant(g.test_entity(9)) && !g.in_sight(g.test_entity(9)));
-    assert_eq!(g.events().len(), events + 1, "{:?}", g.test_event_texts());
+    // Only the move, and the event of a newer track of the Brassback.
+    let texts = &g.test_event_texts()[events..];
+    assert_eq!(texts.iter().filter(|t| !t.contains(" finds tracks ")).count(), 1, "{texts:?}");
     assert_eq!(g.batch_stop_reason(&watch), None);
 }
 

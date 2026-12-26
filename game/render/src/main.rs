@@ -30,7 +30,7 @@ use brassblight_render::paint::Shape;
 use brassblight_render::session::{Grab, Options, Session, parse_actions};
 use brassblight_render::sheet::{SHEET_FONT, SheetCell, sheet_cells};
 use brassblight_render::tips::Tips;
-use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
+use brassblight_render::view::{CACHE_SPRITE, Fog, POD_SPRITE, TRACK_SPRITE, TRAP_SPRITE, View, WRECK_SPRITE, legal_actions};
 use brassblight_sprites::palette;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -658,6 +658,13 @@ fn draw_map(commands: &mut Commands, session: &Session, game: &Game, sprites: &S
         if t.landing {
             commands.spawn(on_hex(h, ring.clone(), pal('w').with_alpha(0.7), 0.9));
         }
+    }
+
+    // The known tracks of the apex, turned to their direction: above the fog, below all other marks and the units.
+    for (h, angle) in view.track_marks() {
+        let at = Transform::from_translation(place.center(layout.sprite_box(h), 0.92)).with_rotation(Quat::from_rotation_z(angle));
+        let size = Some(place.size(layout.sprite_box(h)));
+        commands.spawn((Sprite { image: sprites.get(TRACK_SPRITE), custom_size: size, ..default() }, at, ChildOf(root)));
     }
 
     // Wrecks that are not salvaged, caches that are not searched and full blight pods, also on unseen hexes:
