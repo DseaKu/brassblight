@@ -1,0 +1,30 @@
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=2s
+  [cycle-start] session usage 85% >= threshold 85% - waiting until 2026-12-26 03:02
+git: status: cycle 0044 waits for the usage limit
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=1s
+
+=== cycle 0044 (1/1) ===
+build: attempt 1
+  [builder-1] start (claude-opus-5-6 / medium)
+  [builder-1] done: ok=true turns=174 time=910s
+build: gate passed
+director: logic
+logic: building the headless game
+  [player-1] start (haiku / low)
+  [player-2] start (haiku / low)
+  [player-4] start (haiku / low)
+  [player-3] start (haiku / low)
+  [player-3] done: ok=true turns=32 time=64s
+  [player-2] done: ok=true turns=56 time=87s
+  [player-1] done: ok=true turns=38 time=87s
+  [player-4] done: ok=true turns=52 time=105s
+logic lead: planning the next step
+  [logic-lead] start (claude-sonnet-5-6 / high)
+  [logic-lead] done: ok=true turns=38 time=120s
+git: cycle 0044: logic: Slice 25: `go` walks into the fog and around new obstacles, plus three clear warnings
+
+STOP: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+git: status: run stopped: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+EXIT 0

@@ -1,0 +1,11 @@
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=1s
+  [cycle-start] session usage 77% + about 19% for a cycle > threshold 85% - waiting until 2026-12-26 08:02
+git: status: cycle 0048 waits for the usage limit
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=2s
+
+=== cycle 0048 (1/1) ===
+build: attempt 1
+  [builder-1] start (claude-opus-5-6 / medium)
+EXIT 143

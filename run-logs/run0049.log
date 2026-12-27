@@ -1,0 +1,26 @@
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=2s
+
+=== cycle 0049 (1/1) ===
+build: attempt 1
+  [builder-1] start (claude-opus-5-6 / medium)
+  [builder-1] done: ok=true turns=199 time=720s
+build: gate passed
+director: logic
+logic: building the headless game
+  [player-1] start (haiku / low)
+  [player-2] start (haiku / low)
+  [player-3] start (haiku / low)
+  [player-4] start (haiku / low)
+  [player-3] done: ok=true turns=27 time=72s
+  [player-2] done: ok=true turns=36 time=79s
+  [player-1] done: ok=true turns=42 time=95s
+  [player-4] done: ok=true turns=53 time=109s
+logic lead: planning the next step
+  [logic-lead] start (claude-sonnet-5-6 / high)
+  [logic-lead] done: ok=true turns=54 time=164s
+git: cycle 0049: logic: Slice 30: a second enemy, the ranged Spitter, and `aim` that cannot be wasted
+
+STOP: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+git: status: run stopped: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+EXIT 0

@@ -1,0 +1,4 @@
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=1s
+  [cycle-start] weekly usage 92% >= threshold 90% - waiting until 2026-12-29 04:02
+git: status: cycle 0051 waits for the usage limit

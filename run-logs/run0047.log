@@ -1,0 +1,26 @@
+  [usage-probe] start (haiku / low)
+  [usage-probe] done: ok=true turns=1 time=1s
+
+=== cycle 0047 (1/1) ===
+build: attempt 1
+  [builder-1] start (claude-opus-5-6 / medium)
+  [builder-1] done: ok=true turns=1 time=1341s
+build: gate passed
+director: logic
+logic: building the headless game
+  [player-2] start (haiku / low)
+  [player-1] start (haiku / low)
+  [player-3] start (haiku / low)
+  [player-4] start (haiku / low)
+  [player-3] done: ok=true turns=47 time=84s
+  [player-2] done: ok=true turns=51 time=100s
+  [player-1] done: ok=true turns=52 time=103s
+  [player-4] done: ok=true turns=51 time=115s
+logic lead: planning the next step
+  [logic-lead] start (claude-sonnet-5-6 / high)
+  [logic-lead] done: ok=true turns=40 time=147s
+git: cycle 0047: logic: Slice 28: short `act` results and rejections, and four unclear lines
+
+STOP: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+git: status: run stopped: human gate after 1 cycles: read STATUS.md and next-steps.md, then run the harness again
+EXIT 0
